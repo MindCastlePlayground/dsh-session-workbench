@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { analyzeMoveSource, filterMoveWorkspaces, formatSingleMoveResult, isMoveDestinationBlocked, summarizeBatchMoveResult } from '../src/manager/client/logic.js'
+import { analyzeMoveSource, filterMoveWorkspaces, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, splitSessionIdPrefix, summarizeBatchMoveResult } from '../src/manager/client/logic.js'
 import { aliveSessionCount, applyTagFilter, ascBranchTime, authoritativeTitleForFirstPaint, branchTimeKey, canDropOnWorkspace, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, matchWorkspaceFilter, moveNoticeText, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, remainingRows, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, tagDeleteConfirm, titleBackfillDecision, TOAST_MAX_MS, TOAST_MIN_MS, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from '../src/manager/client/logic.js'
 
 test('blocks the current workspace only when all selected sessions are already there', () => {
@@ -971,4 +971,32 @@ test('saved filters round-trip the #29 sentinels without degradation', () => {
     assert.equal(shape.workspace, ws)
     assert.deepEqual(shape.degraded, [])
   }
+})
+
+test('splitSessionIdPrefix strips session prefix and extracts hash prefix cleanly', () => {
+  assert.deepEqual(splitSessionIdPrefix('session-8f3c1e2a-9b4d-4c11', 8), {
+    full: 'session-8f3c1e2a-9b4d-4c11',
+    prefix: '8f3c1e2a',
+  })
+  assert.deepEqual(splitSessionIdPrefix('sess_1234567890abcdef', 8), {
+    full: 'sess_1234567890abcdef',
+    prefix: '12345678',
+  })
+  assert.deepEqual(splitSessionIdPrefix('abcdef12-3456', 8), {
+    full: 'abcdef12-3456',
+    prefix: 'abcdef12',
+  })
+  assert.deepEqual(splitSessionIdPrefix('short', 8), { full: 'short', prefix: 'short' })
+  assert.deepEqual(splitSessionIdPrefix('', 8), { full: '', prefix: '' })
+})
+
+test('formatStorageBytes handles zero, readable units, and invalid inputs without faking 0 B', () => {
+  assert.equal(formatStorageBytes(null), null)
+  assert.equal(formatStorageBytes(undefined), null)
+  assert.equal(formatStorageBytes(-1), null)
+  assert.equal(formatStorageBytes(Number.NaN), null)
+  assert.equal(formatStorageBytes(0), '0 B')
+  assert.equal(formatStorageBytes(512), '512 B')
+  assert.equal(formatStorageBytes(1536), '1.5 KB')
+  assert.equal(formatStorageBytes(2.4 * 1024 * 1024), '2.4 MB')
 })

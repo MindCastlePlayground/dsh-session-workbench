@@ -2546,6 +2546,49 @@ export function apply(ctx) {
       },
     }))
 
+    // Single-session disk footprint for the conversation header badge.
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/session-size',
+      handler: async (req, res) => {
+        try {
+          const body = await readJsonBody(req)
+          const sid = requireSessionId(body && body.sessionId)
+          let sizeBytes = null
+          let header = null
+          try {
+            const st = await persistence.statSession(sid)
+            if (st) {
+              if (Number.isFinite(st.sizeBytes)) sizeBytes = Number(st.sizeBytes)
+              if (st.header) header = st.header
+            }
+          } catch (e) { /* fall through */ }
+          if (sizeBytes === null) {
+            try {
+              if (!header) {
+                const entries = await persistence.listEntries()
+                const hit = Array.isArray(entries) ? entries.find((entry) => entry && String(entry.id) === sid) : null
+                if (hit) {
+                  if (Number.isFinite(hit.sizeBytes)) sizeBytes = Number(hit.sizeBytes)
+                  if (hit.header) header = hit.header
+                }
+              }
+              if (sizeBytes === null && header) {
+                const loc = await persistence.locateVerified(header)
+                if (loc && typeof loc.path === 'string' && loc.path) {
+                  const fsStat = await stat(loc.path)
+                  if (fsStat && typeof fsStat.size === 'number') sizeBytes = fsStat.size
+                }
+              }
+            } catch (e) { sizeBytes = null }
+          }
+          json(res, { ok: true, sessionId: sid, sizeBytes })
+        } catch (e) {
+          json(res, { ok: false, error: String((e && e.message) || e) }, errorStatus(e))
+        }
+      },
+    }))
+
     // Star / unstar one or many sessions (收藏, schema v3).
     disposers.push(registerRoute({
       kind: 'exact',

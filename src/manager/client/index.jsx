@@ -11,7 +11,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { aliveSessionCount, analyzeMoveSource, applyTagFilter, buildForkTreeIndex, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
+import { aliveSessionCount, analyzeMoveSource, applyTagFilter, buildForkTreeIndex, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
 import { installBranchPointsIntegration } from './branch-points.jsx'
 import { installHeaderActionsIntegration } from './header-actions.jsx'
 
@@ -285,13 +285,7 @@ function fmtDate(iso) {
 }
 
 function fmtBytes(n) {
-  if (!n && n !== 0) return null
-  if (n < 1024) return `${n} B`
-  const units = ['KB', 'MB', 'GB', 'TB']
-  let v = n
-  let u = -1
-  do { v /= 1024; u++ } while (v >= 1024 && u < units.length - 1)
-  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[u]}`
+  return formatStorageBytes(n)
 }
 
 function pathName(p) {
@@ -3392,22 +3386,56 @@ const SIDEBAR_AUG_CSS = `
 @media (max-width:640px){.dsm-storage-bar{display:none}.dsm-storage-count{max-width:40%}}
 `
 
-// Shared status-dot state so the ⋯-menu "标记未读" action can toggle the
-// manual flag and trigger a repaint without coupling the two installers.
+// Shared status-dot state so the ⋯-menu / header unread action can toggle the
+// fallback manual flag and trigger a repaint without coupling the installers.
 const DSM_KEY_MANUAL = 'dsm-manual-unread-v1'
 let dsmManualUnread = null
 let dsmRepaintDots = null
+const dsmManualUnreadListeners = new Set()
 function dsmLoadManual() {
   if (dsmManualUnread) return dsmManualUnread
   try { dsmManualUnread = new Set(JSON.parse(localStorage.getItem(DSM_KEY_MANUAL) || '[]')) } catch (e) { dsmManualUnread = new Set() }
   return dsmManualUnread
 }
 function dsmSaveManual() { try { localStorage.setItem(DSM_KEY_MANUAL, JSON.stringify([...dsmLoadManual()])) } catch (e) {} }
-function dsmToggleManual(id) {
+function dsmEmitManualChange() {
+  for (const fn of dsmManualUnreadListeners) {
+    try { fn() } catch (e) { /* isolate listener */ }
+  }
+}
+function dsmSubscribeManual(fn) {
+  if (typeof fn !== 'function') return () => {}
+  dsmManualUnreadListeners.add(fn)
+  return () => dsmManualUnreadListeners.delete(fn)
+}
+function dsmSetManual(id, unread) {
+  const sid = String(id || '')
+  if (!sid) return
   const s = dsmLoadManual()
-  if (s.has(id)) s.delete(id); else s.add(id)
+  const had = s.has(sid)
+  if (unread && !had) s.add(sid)
+  else if (!unread && had) s.delete(sid)
+  else return
   dsmSaveManual()
   if (dsmRepaintDots) dsmRepaintDots()
+  dsmEmitManualChange()
+}
+function dsmToggleManual(id) {
+  const sid = String(id || '')
+  if (!sid) return
+  dsmSetManual(sid, !dsmLoadManual().has(sid))
+}
+function dsmNativeSessionStatus(ctx) {
+  try {
+    if (!ctx || typeof ctx.get !== 'function') return null
+    const direct = ctx.get('uiSession.sessionStatus')
+    if (direct && typeof direct.mark === 'function') return direct
+    const uiSession = ctx.get('uiSession')
+    if (uiSession && uiSession.sessionStatus && typeof uiSession.sessionStatus.mark === 'function') {
+      return uiSession.sessionStatus
+    }
+  } catch (e) { /* optional */ }
+  return null
 }
 
 // Recycle-bin membership (session ids currently in 回收站). The sidebar
@@ -3434,11 +3462,14 @@ function dsmHydrateSessionMeta(items) {
   if (!Array.isArray(items)) return
   for (const it of items) {
     if (!it || it.sessionId == null) continue
-    dsmSessionMetaCache.set(String(it.sessionId), {
+    const id = String(it.sessionId)
+    const prev = dsmSessionMetaCache.get(id)
+    dsmSessionMetaCache.set(id, {
       workspacePath: typeof it.workspacePath === 'string' ? it.workspacePath : null,
       workspaceTitle: typeof it.workspaceTitle === 'string' ? it.workspaceTitle : null,
       archived: Boolean(it.archived),
       title: typeof it.title === 'string' ? it.title : null,
+      sizeBytes: Number.isFinite(it.sizeBytes) ? Number(it.sizeBytes) : (prev && Number.isFinite(prev.sizeBytes) ? prev.sizeBytes : null),
     })
   }
   dsmSessionMetaAt = Date.now()
@@ -3461,6 +3492,16 @@ function dsmEnsureSessionMeta() {
 function dsmGetSessionCwd(id) {
   const rec = dsmSessionMetaCache.get(String(id || ''))
   return rec && rec.workspacePath ? rec.workspacePath : null
+}
+function dsmGetSessionSizeBytes(id) {
+  const rec = dsmSessionMetaCache.get(String(id || ''))
+  return rec && Number.isFinite(rec.sizeBytes) ? rec.sizeBytes : null
+}
+function dsmSetSessionSizeBytes(id, bytes) {
+  const sid = String(id || '')
+  if (!sid || !Number.isFinite(Number(bytes))) return
+  const prev = dsmSessionMetaCache.get(sid) || {}
+  dsmSessionMetaCache.set(sid, { ...prev, sizeBytes: Number(bytes) })
 }
 
 // 分支血缘变化订阅：当某个父会话的非子代理分支列表变化时，通知对话内分支点组件刷新。
@@ -3887,6 +3928,57 @@ function createSidebarAdapter() {
 const sidebarAdapter = createSidebarAdapter()
 
 // apply(ctx) 可能被再次调用（HMR / profile 重载）：用模块级守卫保证观察器、
+function dsmDeleteSession(id) {
+  const sid = String(id || '')
+  if (!sid) return Promise.resolve(false)
+  return postJSON('/archived-sessions/delete', { sessionId: sid })
+    .then(() => {
+      if (dsmTrashIds) dsmTrashIds.add(sid)
+      if (dsmRepaintDots) dsmRepaintDots()
+      dsmShowFloatingToast('已移入回收站')
+      return true
+    })
+    .catch((e) => {
+      dsmShowFloatingToast('删除失败：' + String((e && e.message) || e), 'err')
+      return false
+    })
+}
+
+function dsmOpenDeleteConfirm(id) {
+  if (typeof document === 'undefined' || !document.body) return
+  dsmEnsureSidebarAugStyle()
+  const sid = String(id || '')
+  if (!sid) return
+  const backdrop = document.createElement('div')
+  backdrop.className = 'dsm-backdrop'
+  const dlg = document.createElement('div')
+  dlg.className = 'dsm-dlg'
+  dlg.setAttribute('role', 'alertdialog')
+  dlg.setAttribute('aria-modal', 'true')
+  dlg.setAttribute('aria-label', '删除会话')
+  dlg.innerHTML = '<h3 class="dsm-title">删除会话</h3><p class="dsm-text">确认将该会话移入回收站？可在「设置 → 会话管理 → 回收站」中恢复或彻底删除。</p><div class="dsm-actions"><button type="button" class="dsm-btn" data-role="cancel">取消</button><button type="button" class="dsm-btn dsm-del" data-role="ok">移入回收站</button></div>'
+  backdrop.appendChild(dlg)
+  document.body.appendChild(backdrop)
+  const close = () => {
+    document.removeEventListener('keydown', onKeyDown, true)
+    backdrop.remove()
+  }
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      close()
+    }
+  }
+  document.addEventListener('keydown', onKeyDown, true)
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close() })
+  dlg.querySelector('[data-role=cancel]').addEventListener('click', close)
+  dlg.querySelector('[data-role=ok]').addEventListener('click', () => {
+    close()
+    dsmDeleteSession(sid)
+  })
+}
+
 // 定时器与 document 级监听器只装一份，绝不叠加（叠加会造成重复提示与后台 CPU 增长）。
 let sidebarMenuAugInstalled = false
 function installSidebarSessionMenuAug(ctx) {
@@ -4120,29 +4212,7 @@ function installSidebarSessionMenuAug(ctx) {
       placeSub()
     })
   }
-  const openDeleteConfirm = (id) => {
-    ensureStyle()
-    const backdrop = document.createElement('div')
-    backdrop.className = 'dsm-backdrop'
-    const dlg = document.createElement('div')
-    dlg.className = 'dsm-dlg'
-    dlg.innerHTML = '<h3 class="dsm-title">删除会话</h3><p class="dsm-text">确认将该会话移入回收站？可在「设置 → 会话管理 → 回收站」中恢复或彻底删除。</p><div class="dsm-actions"><button type="button" class="dsm-btn" data-role="cancel">取消</button><button type="button" class="dsm-btn dsm-del" data-role="ok">移入回收站</button></div>'
-    backdrop.appendChild(dlg)
-    document.body.appendChild(backdrop)
-    const close = () => backdrop.remove()
-    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close() })
-    dlg.querySelector('[data-role=cancel]').addEventListener('click', close)
-    dlg.querySelector('[data-role=ok]').addEventListener('click', () => {
-      close()
-      postJSON('/archived-sessions/delete', { sessionId: id })
-        .then(() => {
-          if (dsmTrashIds) dsmTrashIds.add(String(id))
-          if (dsmRepaintDots) dsmRepaintDots()
-          toast('已移入回收站')
-        })
-        .catch((e) => toast('删除失败：' + String((e && e.message) || e)))
-    })
-  }
+  const openDeleteConfirm = (id) => { dsmOpenDeleteConfirm(id) }
   // ── 0.2.2+：官方 contextMenus 数据注册 ────────────────────────────────
   //
   // DSH 0.2.2 把会话菜单换成「数据注册 + portal 渲染」：弹层挂在 body 下是一棵
@@ -4207,6 +4277,22 @@ function installSidebarSessionMenuAug(ctx) {
       resolve: ({ sessionId }) => {
         const id = String(sessionId)
         const marked = dsmLoadManual().has(id)
+        const nativeStatus = dsmNativeSessionStatus(ctx)
+        if (nativeStatus) {
+          // DSH 原生已提供「标为未读 (Ctrl+Shift+U)」并直连未读计数与消息视图：
+          // 不再重复渲染插件的「标记未读」入口；仅对历史遗留的手动蓝点保留一次清除入口。
+          if (!marked) return []
+          return [{
+            id: 'toggle',
+            label: '标记已读',
+            run: () => {
+              dsmSetManual(id, false)
+              if (nativeStatus.getSnapshot?.()?.get?.(id)?.completionUnread === true) {
+                nativeStatus.mark(id, false).catch(() => {})
+              }
+            },
+          }]
+        }
         return [{
           id: 'toggle',
           label: marked ? '标记已读' : '标记未读',
@@ -5911,6 +5997,33 @@ export function apply(ctx) {
     isTrashedOrPurged: (id) => Boolean((dsmTrashIds && dsmTrashIds.has(String(id))) || dsmLoadPurged().has(String(id))),
     getLineage: (id) => dsmLineage.get(String(id)) || null,
     recognizeGroupQuiet: (row) => sidebarAdapter.recognizeGroupQuiet(row),
+    moveSession: ({ sessionId, targetPath, targetLabel }) => dsmRunSidebarMove({
+      sessionId,
+      targetPath,
+      targetLabel,
+      onSuccess: (r) => {
+        if (!(r && r.already)) {
+          const sid = String(sessionId)
+          const prev = dsmSessionMetaCache.get(sid) || {}
+          dsmSessionMetaCache.set(sid, {
+            ...prev,
+            workspacePath: (r && r.workspacePath) || targetPath,
+            workspaceTitle: (r && r.workspaceTitle) || targetLabel,
+          })
+        }
+      },
+    }),
+    getMoveCapability: () => dsmActionCapability('relocateSession') || dsmActionCapability('move'),
+    deleteSession: dsmDeleteSession,
+    openDeleteConfirm: dsmOpenDeleteConfirm,
+    isManualUnread: (id) => dsmLoadManual().has(String(id)),
+    setManualUnread: (id, flag) => dsmSetManual(String(id), flag),
+    subscribeManualUnread: dsmSubscribeManual,
+    getSessionCwd: dsmGetSessionCwd,
+    getSessionSizeBytes: dsmGetSessionSizeBytes,
+    setSessionSizeBytes: dsmSetSessionSizeBytes,
+    getAuthoritativeTitle: (id) => dsmAuthoritativeTitles.get(String(id)) || null,
+    setAuthoritativeTitle: (id, title) => { if (id && title) dsmAuthoritativeTitles.set(String(id), String(title)) },
   })
   const workspacesSvc = ctx.get('workspaces')
   // 设置左导航图标：id 必须与下面 `settings.section` 的贡献一致，外壳按 id 配对

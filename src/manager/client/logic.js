@@ -1180,3 +1180,32 @@ export function computeRevealScrollTop({
   const desiredOffset = Math.max(stickyClearance, Math.round((listHeight - rowHeight) / 2))
   return Math.max(0, Math.min(maxTop, Math.round(rowOffset - desiredOffset)))
 }
+
+/**
+ * 提取会话 ID 的哈希前缀与完整值：优先剥离 `session-` / `sess_` 前缀，
+ * 仅保留哈希片段前 `prefixLen` 位供标题栏紧凑标签外显。
+ */
+export function splitSessionIdPrefix(sessionId, prefixLen = 8) {
+  const full = String(sessionId == null ? '' : sessionId).trim()
+  if (!full) return { full: '', prefix: '' }
+  const stripped = full.replace(/^(?:session|sess)[-_]/i, '')
+  const hashPart = stripped || full
+  const len = Number.isInteger(prefixLen) && prefixLen > 0 ? prefixLen : 8
+  const prefix = hashPart.length <= len ? hashPart : hashPart.slice(0, len)
+  return { full, prefix }
+}
+
+/**
+ * 格式化字节数为可读体积文案；非有限数值或负数返回 null，避免伪造 0 B。
+ */
+export function formatStorageBytes(bytes) {
+  if (bytes === null || bytes === undefined || bytes === '') return null
+  const n = Number(bytes)
+  if (!Number.isFinite(n) || n < 0) return null
+  if (n < 1024) return `${Math.round(n)} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let v = n
+  let u = -1
+  do { v /= 1024; u++ } while (v >= 1024 && u < units.length - 1)
+  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[u]}`
+}

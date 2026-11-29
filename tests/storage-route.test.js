@@ -241,3 +241,16 @@ test('disabling auto-archive stops every sweep', async () => {
   assert.equal(result.body.skipped, 'disabled')
   assert.deepEqual(domainState.archivedSessionIds, [])
 })
+
+test('session-size returns per-session disk bytes without error for missing ids', async () => {
+  const hit = await call('/archived-sessions/session-size', { sessionId: 'new-1' })
+  assert.equal(hit.status, 200)
+  assert.equal(hit.body.ok, true)
+  assert.equal(hit.body.sessionId, 'new-1')
+  assert.equal(hit.body.sizeBytes, 3000)
+
+  const miss = await call('/archived-sessions/session-size', { sessionId: 'missing-session' })
+  assert.equal(miss.status, 200)
+  assert.equal(miss.body.ok, true)
+  assert.equal(miss.body.sizeBytes, null)
+})
