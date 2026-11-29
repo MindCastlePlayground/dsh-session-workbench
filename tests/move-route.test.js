@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { Readable } from 'node:stream'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -346,6 +346,8 @@ test('getter-based WorkspaceEntity detaches before sessionPaths flips and unpatc
   const sessDirB = join(isoRoot, projectKeyFor(dirB), encodeSegmentFor(sid))
   await mkdir(sessDirA, { recursive: true })
   await writeFile(join(sessDirA, 'session.v2.jsonl.zstd'), Buffer.from('zstd-frame-placeholder'))
+  await mkdir(join(sessDirA, 'attachments'))
+  await writeFile(join(sessDirA, 'attachments', 'sample.txt'), 'attachment contents')
 
   const currentCwd = () => {
     if (existsSync(join(sessDirB, 'session.v2.jsonl.zstd'))) return dirB
@@ -416,26 +418,25 @@ test('getter-based WorkspaceEntity detaches before sessionPaths flips and unpatc
   const entB = makeGetterEntity(dirB, [])
 
   const liveAgents = new Map()
-  const agentHandles = new Map()
-  const liveAgent = {
-    id: sid,
-    status: 'running',
-    async cancel() { this.status = 'idle' },
-    async whenIdle() { this.status = 'idle' },
-  }
-  liveAgents.set(sid, liveAgent)
-  agentHandles.set(sid, {
-    async dispose() {
-      liveAgents.delete(sid)
-      agentHandles.delete(sid)
+  const agents = {
+    get ctx() { throw new Error('must not inspect the agent registry context') },
+    get: (id) => liveAgents.get(id),
+    async resume(id, status = 'idle') {
+      assert.equal(this, agents)
+      const agent = { id, status }
+      liveAgents.set(id, agent)
+      return { agent, async dispose() { liveAgents.delete(id) } }
     },
-  })
+  }
 
   let controllerSynced = 0
+  const sidebarEvents = []
+  let observationsDisposed = 0
   const isoRoutes = new Map()
   const domainState = { archivedSessionIds: [] }
   const { apply } = await import(`../src/manager/index.js?iso=${Date.now()}`)
   apply({
+    get scope() { throw new Error('cannot get property "scope" without inject') },
     workspaceRegistry: {
       list: () => [entA, entB],
       get: (id) => (id === dirA ? entA : id === dirB ? entB : null),
@@ -450,26 +451,32 @@ test('getter-based WorkspaceEntity detaches before sessionPaths flips and unpatc
     workspaceController: {
       async refresh() { controllerSynced += 1 },
     },
+    sessionController: {
+      listState: { summarizeCold: ({ header }) => ({ sessionId: header.id, cwd: header.cwd }) },
+    },
     sessionPersistence: sp,
     sessionQuery: {
       readTitleSnapshots: async (ids) => ids.map(() => ({ status: 'fulfilled', value: { session: header, title: { title: 'Held' } } })),
+      async observeSession(id) {
+        assert.equal(liveAgents.has(id), false)
+        assert.deepEqual(entB.sessionIds, [id])
+        return {
+          header: (await sp.stat(id)).header,
+          [Symbol.dispose]() { observationsDisposed += 1 },
+        }
+      },
     },
     storageDomain: { get: () => ({ global: { get: () => domainState, set: async (next) => Object.assign(domainState, next) } }) },
     webServer: { register: (route) => { isoRoutes.set(route.path, route.handler); return () => {} } },
-    agents: {
-      // Deliberately omit withSessionRelocation to simulate DSH Desktop / unpatched Web.
-      get: (id) => liveAgents.get(id),
-    },
-    sessionController: {
-      agents: { handles: agentHandles },
-      async cancel({ sessionId }) {
-        const a = liveAgents.get(sessionId)
-        if (a) a.status = 'idle'
-      },
+    agents,
+    inject(services, callback) {
+      assert.deepEqual(services, ['agents'])
+      callback(this)
     },
     get(key) {
       return this[key] ?? null
     },
+    emit(event, summary) { sidebarEvents.push({ event, summary }) },
     effect: (fn) => fn(),
   })
 
@@ -484,14 +491,16 @@ test('getter-based WorkspaceEntity detaches before sessionPaths flips and unpatc
 
   const beforeState = await isoCall('/archived-sessions/sidebar-state', {})
   assert.equal(beforeState.body.moveRevision, 0)
+  await agents.resume(sid, 'running')
 
   // Running agent without stopRunning returns DSM_SESSION_RUNNING so UI offers "停止并移动".
   const runningRes = await isoCall('/archived-sessions/move', { sessionId: sid, targetPath: dirB })
   assert.equal(runningRes.status, 409)
   assert.equal(runningRes.body.code, 'DSM_SESSION_RUNNING')
 
-  // With stopRunning: true, stops agent, disposes handle, detaches entA BEFORE flipping sessionPaths, moves, and syncs.
-  const movedRes = await isoCall('/archived-sessions/move', { sessionId: sid, targetPath: dirB, stopRunning: true })
+  // An idle agent still holds the write lease. Release its handle and move without stopRunning.
+  liveAgents.get(sid).status = 'idle'
+  const movedRes = await isoCall('/archived-sessions/move', { sessionId: sid, targetPath: dirB })
   assert.equal(movedRes.status, 200, JSON.stringify(movedRes.body))
   assert.equal(movedRes.body.moved, true)
   assert.equal(movedRes.body.releasedLiveAgent, true)
@@ -499,6 +508,9 @@ test('getter-based WorkspaceEntity detaches before sessionPaths flips and unpatc
   assert.deepEqual(entA.recordIds, [], 'old workspace underlying recordIds must no longer retain sid')
   assert.deepEqual(entB.sessionIds, [sid])
   assert.ok(controllerSynced >= 1)
+  assert.deepEqual(sidebarEvents, [{ event: 'api-session/added', summary: { sessionId: sid, cwd: dirB } }])
+  assert.equal(observationsDisposed, 1)
+  assert.equal(await readFile(join(sessDirB, 'attachments', 'sample.txt'), 'utf8'), 'attachment contents')
 
   const afterState = await isoCall('/archived-sessions/sidebar-state', {})
   assert.equal(afterState.body.moveRevision, 1)

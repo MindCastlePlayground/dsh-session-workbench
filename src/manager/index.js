@@ -31,6 +31,7 @@ import { pathOwnsSession } from './path-guard.js'
 import { purgeSessionArtifacts, moveSessionToCwd } from './handle-era-ops.js'
 import { classifyLineage, groupBranchPoints, emptyScanCandidate, isEmptyEventTypes, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
 import { cachedTitleOf, readCachedHints } from './projection-hints.js'
+import { trackAgentHandles } from './agent-handles.js'
 
 // 构建指纹：build.mjs 以 define 在编译期注入；直接以源码运行（测试）时为 'dev'。
 // 用途：capabilities 带出 buildStamp，一眼判断「运行中的 host 是不是这份构建」——
@@ -181,6 +182,10 @@ export function apply(ctx) {
   // 活跃会话（客户端心跳上报，见 src/active-session.js）：0.1.7+ host 侧无法
   // 自行判断「用户正在看哪个会话」，靠客户端周期性上报。过期即失效。
   const activeTracker = createActiveSessionTracker()
+  const agentHandles = new WeakMap()
+  ctx.inject?.(['agents'], (scope) => {
+    scope.effect(() => trackAgentHandles(scope.agents, agentHandles), 'session-workbench: track agent handles')
+  })
   let moveRevision = 0
   const EMPTY_VERDICT_TTL_MS = 14 * 24 * 3600 * 1000
 
@@ -1179,145 +1184,18 @@ export function apply(ctx) {
     return Object.assign(new Error(message), { status: 409, code })
   }
 
-  async function waitForCondition(predicate, timeoutMs = 400, stepMs = 20) {
-    if (predicate()) return true
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, stepMs))
-      if (predicate()) return true
-    }
-    return predicate()
-  }
-
-  async function waitWithTimeout(promise, timeoutMs) {
-    if (!promise || typeof promise.then !== 'function') return true
-    let timer = null
-    try {
-      return await Promise.race([
-        promise.then(() => true, () => true),
-        new Promise((resolve) => {
-          timer = setTimeout(() => resolve(false), timeoutMs)
-          if (typeof timer.unref === 'function') timer.unref()
-        }),
-      ])
-    } finally {
-      if (timer !== null) clearTimeout(timer)
-    }
-  }
-
-  /**
-   * Release a live local Agent and its persistence write lease on hosts without
-   * `AgentRegistry.withSessionRelocation` (e.g., DSH Desktop or unpatched Web).
-   */
   async function releaseHeldAgentForMove(sid, agentRegistry, agent, { stopRunning }) {
-    const status = agent?.status
-    const sc = ctx.get('sessionController')
-    if (status !== undefined && status !== 'idle') {
-      if (!stopRunning) {
-        throw moveConflict('DSM_SESSION_RUNNING', '会话正在运行。可以停止这一条会话后移动。')
-      }
-      try {
-        if (sc && typeof sc.cancel === 'function') await sc.cancel({ sessionId: sid })
-        else if (typeof agent.cancel === 'function') await agent.cancel({ kind: 'user' })
-      } catch (e) { /* fall through to idle check */ }
-      if (typeof agent.whenIdle === 'function') {
-        const settled = await waitWithTimeout(agent.whenIdle(), 5000)
-        if (!settled && agent.status !== undefined && agent.status !== 'idle') {
-          throw moveConflict('DSM_SESSION_BUSY', '会话仍在运行且未能及时停止，请稍后重试。')
-        }
-      } else {
-        const stopped = await waitForCondition(() => agent.status === undefined || agent.status === 'idle', 5000, 25)
-        if (!stopped) {
-          throw moveConflict('DSM_SESSION_BUSY', '会话仍在运行且未能及时停止，请稍后重试。')
-        }
-      }
+    if (agent.status !== 'idle' && !stopRunning) {
+      throw moveConflict('DSM_SESSION_RUNNING', '会话正在运行。可以停止这一条会话后移动。')
     }
-
-    const sessions = ctx.get('sessions')
-    const liveSession = sessions && typeof sessions.get === 'function' ? sessions.get(sid) : null
-    if (liveSession && typeof sessions.flush === 'function') {
-      try { await sessions.flush(liveSession) } catch (e) { /* best-effort flush */ }
+    const handle = agentHandles.get(agent)
+    if (!handle) {
+      throw moveConflict('DSM_SESSION_BUSY', '当前宿主仍持有此会话。请关闭该会话后重试。')
     }
-
-    const ownScopes = new Set([ctx?.scope, agentRegistry?.ctx?.scope].filter(Boolean))
-    const disposeScope = async (scope) => {
-      if (!scope || ownScopes.has(scope) || typeof scope.dispose !== 'function') return
-      await scope.dispose()
-    }
-    const tryDisposeHandle = async (candidate) => {
-      if (!candidate || typeof candidate !== 'object') return
-      if (typeof candidate.dispose === 'function') { await candidate.dispose(); return }
-      if (candidate.handle && typeof candidate.handle.dispose === 'function') { await candidate.handle.dispose(); return }
-      if (typeof candidate.close === 'function') { await candidate.close(); return }
-      if (candidate.scope) await disposeScope(candidate.scope)
-      if (typeof candidate.detach === 'function') await candidate.detach()
-    }
-
-    for (const [hostObj, methods] of [
-      [agentRegistry, ['disposeSession', 'closeSession', 'releaseSession', 'evictSession', 'dispose', 'close', 'release']],
-      [sc, ['disposeSession', 'closeSession', 'releaseSession', 'unloadSession', 'closeAgent', 'disposeAgent']],
-    ]) {
-      if (!hostObj) continue
-      for (const method of methods) {
-        if (!agentRegistry.get(sid)) break
-        if (typeof hostObj[method] === 'function') {
-          try { await hostObj[method](sid) } catch (e) { /* try next */ }
-        }
-      }
-    }
-
-    if (agentRegistry.get(sid) && sc) {
-      const containers = [sc.agents, sc.agentController, sc.handles, sc.sessions].filter(Boolean)
-      for (const container of containers) {
-        if (!agentRegistry.get(sid)) break
-        for (const map of [container, container.handles, container.agents, container.entries, container.store]) {
-          if (!map || typeof map.get !== 'function') continue
-          try { await tryDisposeHandle(map.get(sid)) } catch (e) { /* try next */ }
-        }
-      }
-    }
-
-    if (agentRegistry.get(sid)) {
-      const entry = agentRegistry.store && typeof agentRegistry.store.get === 'function'
-        ? agentRegistry.store.get(sid)
-        : null
-      if (entry) {
-        try { await tryDisposeHandle(entry) } catch (e) { /* try next */ }
-      }
-    }
-
-    if (agentRegistry.get(sid) === agent) {
-      try {
-        if (typeof agent.dispose === 'function') await agent.dispose()
-        else if (typeof agent.close === 'function') await agent.close()
-      } catch (e) { /* try next */ }
-      try {
-        if (agentRegistry.get(sid) === agent && typeof agent.cancel === 'function') {
-          await agent.cancel({ kind: 'disposed' })
-        }
-      } catch (e) { /* try next */ }
-      try {
-        if (agentRegistry.get(sid) === agent && agent.scope) {
-          await disposeScope(agent.scope)
-        }
-      } catch (e) { /* try next */ }
-    }
-
-    const entered = sessions && sessions.store && typeof sessions.store.get === 'function'
-      ? sessions.store.get(sid)
-      : null
-    if (entered && typeof entered.detach === 'function') {
-      try { entered.detach() } catch (e) { /* best-effort */ }
-    }
-    const retirement = sp && sp.retirements && typeof sp.retirements.get === 'function'
-      ? sp.retirements.get(sid)
-      : null
-    if (retirement && typeof retirement.then === 'function') {
-      await waitWithTimeout(retirement, 2000)
-    }
-
-    const cleared = await waitForCondition(() => !agentRegistry.get(sid), 400, 20)
-    if (!cleared) {
+    // The handle drains the driver and closes persistence before unregistering
+    // this exact agent and its session. Agent.scope alone cannot release it.
+    await handle.dispose()
+    if (agentRegistry.get(sid) || ctx.get('sessions')?.get(sid)) {
       throw moveConflict('DSM_SESSION_BUSY', '当前宿主仍持有此会话。请关闭该会话后重试。')
     }
   }
@@ -1635,7 +1513,27 @@ export function apply(ctx) {
     try {
       const result = await moveOne(sid, targetPath, scope, { stopRunning, callerId, transaction })
       metaCache.invalidate(sid)
-      if (result?.moved) moveRevision += 1
+      if (result?.moved) {
+        moveRevision += 1
+        // Disposing a live Session removes its row from the host's list feed.
+        // The persistence-only move publishes no creation event. Send the updated
+        // summary through that same feed without reopening the Session or its Agent.
+        const list = ctx.get('sessionController')?.listState
+        if (typeof list?.summarizeCold === 'function' && typeof sq.observeSession === 'function') {
+          try {
+            const observation = await sq.observeSession(sid)
+            try {
+              const summary = list.summarizeCold({ header: observation.header, formatStatus: 'current' })
+              ctx.emit('api-session/added', summary)
+            } finally {
+              observation[Symbol.dispose]()
+            }
+          } catch (error) {
+            ctx.logger?.warn?.('Could not publish relocated session ' + sid + ': ' + error)
+            result.notes = [...(result.notes ?? []), '会话已移动，侧栏同步失败，请刷新会话列表。']
+          }
+        }
+      }
       try {
         if (await pendingMoves.has(sid)) await pendingMoves.remove([sid])
       } catch (error) {

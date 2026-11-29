@@ -3,8 +3,8 @@
 // 2026-09-06 用户决策：这两类能力在 legacy 时代本就是「官方 locate 查路径 +
 // 直接文件系统操作」的半官方实现；handle 时代官方收走 locate 后，改为由
 // src/handle-era-paths.js 的三层守卫推导路径。本模块实现两个操作核心，主路径
-// 尽量走官方公共 API（create/append/flush/close/stat/open），文件系统操作仅限
-// 于「把旧日志改名备份 / 删除会话目录」这两步，并且全部有备份回滚或前置探测：
+// 尽量走官方公共 API（create/append/flush/close/stat/open）。目录备份、迁移
+// 会话附属文件和删除会话目录时直接操作文件系统，并使用备份回滚或前置探测：
 //
 //   - moveSessionToCwd: revision 前后校验（调用方）→ 官方 create+append 重放
 //     为主路径；后端已有同 id 幽灵时回退到 frame0 cwd 改写搬运（复用
@@ -17,7 +17,7 @@
 // 移动由调用方先通过宿主释放可迁移的本地 Agent。持有持久层写句柄
 // 后才接触会话文件，其他宿主的锁仍由 DSH 持久层处理。
 
-import { link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { rewriteFrame0CwdInMemory, scanZstdFrames } from './zstd-frame.js'
@@ -391,6 +391,13 @@ export async function moveSessionToCwd({ sp, sid, header, canonical, events = []
       }
       await writer?.close()
       writer = null
+      const targetDir = deriveSessionDir(artifacts.root, canonical, sid)
+      for (const name of await readdir(backupDir)) {
+        if (artifacts.generationFiles.includes(name) || SESSION_LOCAL_JUNK_RE.test(name) || MOVE_TEMP_RE.test(name)) continue
+        await cp(join(backupDir, name), join(targetDir, name), {
+          recursive: true, force: false, errorOnExist: true, preserveTimestamps: true, verbatimSymlinks: true,
+        })
+      }
       transaction?.signal.throwIfAborted()
       await onRelocated?.(after.header)
       transaction?.signal.throwIfAborted()
