@@ -40,7 +40,7 @@ const {
   installWorkspaceMenuIcons,
   registerWorkspaceContextMenus,
   resolveWorkspaceFolderPath,
-} = await import('../src/manager/client/workspace-menus.jsx')
+} = await import('../src/manager/client/workspace-menus.js')
 
 function makeObservable(initial) {
   let value = initial

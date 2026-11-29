@@ -14,7 +14,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { aliveSessionCount, analyzeMoveSource, applyTagFilter, buildForkTreeIndex, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
 import { installBranchPointsIntegration } from './branch-points.jsx'
 import { installHeaderActionsIntegration } from './header-actions.jsx'
-import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.jsx'
+import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.js'
 
 export const inject = ['slots']
 

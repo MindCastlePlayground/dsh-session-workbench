@@ -6,6 +6,8 @@
 
 import React from 'react'
 
+const h = React.createElement
+
 export const WORKSPACE_MENU_IDS = Object.freeze({
   NEW_SESSION: 'dsm.workspace-new-session',
   COPY_PATH: 'dsm.workspace-copy-path',
@@ -106,29 +108,45 @@ export async function copyTextToClipboard(text) {
 }
 
 function NewSessionMenuIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-      <path
-        d="M8.5 2.5H4.2A1.7 1.7 0 0 0 2.5 4.2v7.6a1.7 1.7 0 0 0 1.7 1.7h7.6a1.7 1.7 0 0 0 1.7-1.7V7.5"
-        stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"
-      />
-      <path
-        d="M11.6 2.2a1.25 1.25 0 0 1 1.77 1.77L8.1 9.24l-2.3.53.53-2.3 5.27-5.27z"
-        stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"
-      />
-    </svg>
+  return h(
+    'svg',
+    { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true', focusable: 'false' },
+    h('path', {
+      d: 'M8.5 2.5H4.2A1.7 1.7 0 0 0 2.5 4.2v7.6a1.7 1.7 0 0 0 1.7 1.7h7.6a1.7 1.7 0 0 0 1.7-1.7V7.5',
+      stroke: 'currentColor',
+      strokeWidth: '1.35',
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+    }),
+    h('path', {
+      d: 'M11.6 2.2a1.25 1.25 0 0 1 1.77 1.77L8.1 9.24l-2.3.53.53-2.3 5.27-5.27z',
+      stroke: 'currentColor',
+      strokeWidth: '1.35',
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+    }),
   )
 }
 
 function CopyPathMenuIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.35" />
-      <path
-        d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"
-        stroke="currentColor" strokeWidth="1.35" strokeLinecap="round"
-      />
-    </svg>
+  return h(
+    'svg',
+    { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true', focusable: 'false' },
+    h('rect', {
+      x: 5.5,
+      y: 5.5,
+      width: 8,
+      height: 8,
+      rx: 1.5,
+      stroke: 'currentColor',
+      strokeWidth: '1.35',
+    }),
+    h('path', {
+      d: 'M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5',
+      stroke: 'currentColor',
+      strokeWidth: '1.35',
+      strokeLinecap: 'round',
+    }),
   )
 }
 
