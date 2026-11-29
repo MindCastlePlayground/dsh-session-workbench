@@ -14,6 +14,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { aliveSessionCount, analyzeMoveSource, applyTagFilter, buildForkTreeIndex, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
 import { installBranchPointsIntegration } from './branch-points.jsx'
 import { installHeaderActionsIntegration } from './header-actions.jsx'
+import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.jsx'
 
 export const inject = ['slots']
 
@@ -4375,6 +4376,7 @@ function installSidebarSessionMenuAug(ctx) {
         run: () => { openDeleteConfirm(String(sessionId)) },
       }],
     }), 'dsm: delete session menu')
+    registerWorkspaceContextMenus(ctx, svc, { notify: dsmShowFloatingToast })
   }
   const activateDataMenus = () => {
     const svc = contextMenuSvc()
@@ -5960,6 +5962,7 @@ export function apply(ctx) {
   }
   ctx.effect(() => () => { clearInterval(beatTimer); if (beatAc) beatAc.abort() })
   installSettingsNavIcons(ctx)
+  installWorkspaceMenuIcons(ctx)
   // 会话 ⋯ 菜单：0.2.2+ 走官方 contextMenus 数据注册，旧版回退 DOM 注入。
   // 返回的 disposer 挂到 cordis effect，插件停用 / HMR 时把 MutationObserver
   // 与注入节点一并摘干净（数据菜单那条路自带 ctx.effect，不需要额外清理）。
