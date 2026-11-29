@@ -522,10 +522,18 @@ function findCurrentTitleTarget(navEl) {
   if (!children.length) return { scopeEl: null, titleSpan: null }
   const lastEl = children[children.length - 1]
   if (lastEl.children && lastEl.children.length > 0) {
-    const titleSpan = [...lastEl.children].find(
-      (el) => el.tagName === 'SPAN' && !el.hasAttribute(HEADER_ATTRS.RENAME_HOST) && (el.textContent || '').trim() !== '/',
+    const isTitleSpan = (el) => (
+      el
+      && el.tagName === 'SPAN'
+      && !el.hasAttribute(HEADER_ATTRS.RENAME_HOST)
+      && !el.hasAttribute('data-slot')
+      && (el.textContent || '').trim() !== '/'
+    )
+    const directSpan = [...lastEl.children].find(isTitleSpan) || null
+    const nestedSpan = directSpan || [...lastEl.querySelectorAll('span')].find(
+      (el) => isTitleSpan(el) && (typeof el.className === 'string' && el.className.includes('crumbCurrent') || el.children.length === 0),
     ) || null
-    return { scopeEl: titleSpan ? lastEl : null, titleSpan }
+    return { scopeEl: nestedSpan ? lastEl : null, titleSpan: nestedSpan }
   }
   if (lastEl.tagName === 'SPAN') {
     return { scopeEl: navEl, titleSpan: lastEl }
@@ -1114,9 +1122,20 @@ export function installHeaderActionsIntegration(ctx, {
       }
       const toolbar = toolbarRef.current
       if (!toolbar) return undefined
-      const actionsWrap = toolbar.parentElement
-      const titleCluster = actionsWrap ? actionsWrap.parentElement : null
-      const navEl = titleCluster ? [...titleCluster.children].find((el) => el.tagName === 'NAV') : null
+      // Real DSH SlotOutlet wraps slot output in `[data-slot="..."]` (and optional boundary wrappers),
+      // so walk upward from `.dsm-hdr-acts` until finding the `.titleCluster` row holding `<nav>`.
+      let titleCluster = null
+      let navEl = null
+      let cursor = toolbar.parentElement
+      while (cursor && cursor !== document.body && cursor !== document.documentElement) {
+        const directNav = [...cursor.children].find((el) => el.tagName === 'NAV')
+        if (directNav) {
+          titleCluster = cursor
+          navEl = directNav
+          break
+        }
+        cursor = cursor.parentElement
+      }
       if (!titleCluster || !navEl) {
         setPinHostEl(null)
         setRenameHostEl(null)
@@ -1172,12 +1191,16 @@ export function installHeaderActionsIntegration(ctx, {
           currentTitleSpan = titleSpan
           titleSpanRef.current = titleSpan
           currentScope.setAttribute(HEADER_ATTRS.TITLE_SCOPE, 'true')
-          currentScope.insertBefore(renameHost, titleSpan.nextSibling)
+          const hostParent = titleSpan.parentElement || currentScope
+          hostParent.insertBefore(renameHost, titleSpan.nextSibling)
           currentScope.addEventListener('mouseenter', onEnter)
           currentScope.addEventListener('mouseleave', onLeave)
           setRenameHostEl(renameHost)
-        } else if (renameHost.parentNode !== currentScope || currentTitleSpan.nextElementSibling !== renameHost) {
-          currentScope.insertBefore(renameHost, currentTitleSpan.nextSibling)
+        } else {
+          const hostParent = currentTitleSpan.parentElement || currentScope
+          if (renameHost.parentNode !== hostParent || currentTitleSpan.nextElementSibling !== renameHost) {
+            hostParent.insertBefore(renameHost, currentTitleSpan.nextSibling)
+          }
         }
       }
 
