@@ -2138,6 +2138,7 @@ function SessionPanel({ workspacesSvc }) {
       ? ((selectedObj && (selectedObj.title || pathName(selectedObj.path))) || pathName(targetPath) || targetPath)
       : (pathTail(targetPath) || targetPath)
     const stopRunning = opts && opts.stopRunning === true
+    const activeBeforeMove = dsmActiveSessionId()
     setBusy(it.sessionId)
     setError(null)
     setMoveInlineError(null)
@@ -2172,6 +2173,10 @@ function SessionPanel({ workspacesSvc }) {
           : x)))
         if (moveMode === 'new') {
           postJSON('/archived-sessions/workspaces', {}).then((works) => setWorkspaces((works && works.items) || [])).catch(() => {})
+        }
+        dsmRefreshClientWorkspaces()
+        if (r && r.releasedLiveAgent && activeBeforeMove && String(activeBeforeMove) === String(it.sessionId)) {
+          setTimeout(() => { dsmOpenSessionById(String(it.sessionId)).catch(() => {}) }, 80)
         }
       })
       .catch((e) => {
@@ -2229,6 +2234,7 @@ function SessionPanel({ workspacesSvc }) {
       ? ((selectedObj && (selectedObj.title || pathName(selectedObj.path))) || pathName(targetPath) || targetPath)
       : (pathTail(targetPath) || targetPath)
     const stopRunning = opts && opts.stopRunning === true
+    const activeBeforeMove = dsmActiveSessionId()
     setBusy('__batch__')
     setError(null)
     setMoveInlineError(null)
@@ -2258,6 +2264,7 @@ function SessionPanel({ workspacesSvc }) {
           setBatchMoveOutcome({ summary, failedEntries })
           showToast(summary.text, summary.kind)
           refresh({ keepSelection: true })
+          dsmRefreshClientWorkspaces()
           return
         }
         closeMovePanel({ restoreFocus: true })
@@ -2266,6 +2273,10 @@ function SessionPanel({ workspacesSvc }) {
         showToast(summary.text, summary.kind)
         if (queued.length) {
           postJSON('/archived-sessions/pending-moves', {}).then((q) => setPendingQueue((q && q.items) || [])).catch(() => {})
+        }
+        dsmRefreshClientWorkspaces()
+        if (activeBeforeMove && Array.isArray(r?.releasedSessionIds) && r.releasedSessionIds.includes(String(activeBeforeMove))) {
+          setTimeout(() => { dsmOpenSessionById(String(activeBeforeMove)).catch(() => {}) }, 80)
         }
         refresh()
       })
@@ -3609,9 +3620,21 @@ function dsmShowFloatingToast(msg, kind, action) {
   document.body.appendChild(t)
 }
 
+function dsmRefreshClientWorkspaces() {
+  try {
+    if (!dsmClientCtx || typeof dsmClientCtx.get !== 'function') return
+    const ws = dsmClientCtx.get('workspaces')
+    if (!ws) return
+    if (typeof ws.refresh === 'function') ws.refresh()
+    else if (ws.list && typeof ws.list.refresh === 'function') ws.list.refresh()
+    else if (typeof ws.reload === 'function') ws.reload()
+  } catch (e) { /* best-effort client workspace refresh */ }
+}
+
 // 侧栏统一立即移动入口（菜单 / 拖拽共用）：无重启文案、无排队成功；仅 DSM_SESSION_RUNNING 提供「停止并移动」。
 async function dsmRunSidebarMove({ sessionId, targetPath, targetLabel, stopRunning = false, onSuccess }) {
   const sid = String(sessionId || '')
+  const wasActive = dsmActiveSessionId() === sid
   try {
     const result = await postActiveAware('/archived-sessions/move', {
       sessionId: sid,
@@ -3627,8 +3650,12 @@ async function dsmRunSidebarMove({ sessionId, targetPath, targetLabel, stopRunni
     if (typeof onSuccess === 'function') {
       try { await onSuccess(result) } catch (e) {}
     }
+    dsmRefreshClientWorkspaces()
     await dsmLoadTrashIds().catch(() => {})
     dsmShowFloatingToast(outcome.text, outcome.kind)
+    if (result && result.moved && result.releasedLiveAgent && wasActive) {
+      setTimeout(() => { dsmOpenSessionById(sid).catch(() => {}) }, 80)
+    }
     return result
   } catch (err) {
     const classified = classifyMoveError(err)
@@ -3657,11 +3684,18 @@ async function dsmRunSidebarMove({ sessionId, targetPath, targetLabel, stopRunni
 // 面板只补刷一次（而不是 warm/refine 各刷一遍）。
 let dsmWarmPending = false
 let dsmRefinePending = false
+let dsmLastMoveRevision = null
 let dsmTrashRetryTimer = null
 const dsmWarmDoneHooks = new Set()
+const dsmMoveRevisionHooks = new Set()
 function dsmOnWarmDone(fn) {
   dsmWarmDoneHooks.add(fn)
   return () => dsmWarmDoneHooks.delete(fn)
+}
+function dsmOnMoveRevision(fn) {
+  if (typeof fn !== 'function') return () => {}
+  dsmMoveRevisionHooks.add(fn)
+  return () => dsmMoveRevisionHooks.delete(fn)
 }
 // T2（3.7.0）：排队移动终局通知。已见集合只为本浏览器多 tab 即时去重；服务端
 // 保留到 ack（pop 式会被「没弹就关页面」丢通知），ack 失败无害、7 天 TTL 兜底。
@@ -3769,6 +3803,14 @@ async function dsmLoadTrashIds() {
     dsmWarmPending = !!(r && r.warmPending)
     dsmRefinePending = !!(r && r.refinePending)
     if (wasBusy && !(dsmWarmPending || dsmRefinePending)) { try { for (const fn of dsmWarmDoneHooks) fn() } catch (e) { /* hook 出错不断主流程 */ } }
+    if (r && Number.isFinite(r.moveRevision)) {
+      if (dsmLastMoveRevision !== null && r.moveRevision !== dsmLastMoveRevision) {
+        dsmSessionMetaCache.clear()
+        dsmRefreshClientWorkspaces()
+        try { for (const fn of dsmMoveRevisionHooks) fn(r.moveRevision) } catch (e) { /* hook isolated */ }
+      }
+      dsmLastMoveRevision = r.moveRevision
+    }
     // T2：投递计划（最多 2 条 + 省略句）——先同步写已见再弹（同浏览器第二个 tab
     // 立刻看不到重复），ack 尽力清理（旧 host 无此路由 → 404 静默）。
     {
@@ -4268,6 +4310,9 @@ function installSidebarSessionMenuAug(ctx) {
   const registerDataMenus = (svc) => {
     if (dataMenusRegistered) return
     dataMenusRegistered = true
+    ctx.effect(() => dsmOnMoveRevision(() => {
+      menuSnapshot = { ...menuSnapshot, at: 0 }
+    }), 'dsm: invalidate move menu on relocation')
     // 官方会话项 order：pin 100 / rename 200 / fork 300 / 复制 ID 450 / 归档 600
     // （归档带 afterContent，渲染在同级 footer）。标记未读排最前；移动与删除
     // 同样走 afterContent，按「归档 → 移动 → 删除」的危险度递增顺序排在后面。
@@ -5615,11 +5660,44 @@ function installSidebarStatusDots() {
     characterData: true,
   })
   const tickTimer = setInterval(tick, FALLBACK_TICK_MS)
+  let unsubSessionSync = null
+  let sessionSyncTimer = null
+  try {
+    const sessionsSvc = dsmClientCtx && typeof dsmClientCtx.get === 'function' ? dsmClientCtx.get('sessions') : null
+    if (sessionsSvc && sessionsSvc.list && typeof sessionsSvc.list.subscribe === 'function' && typeof sessionsSvc.list.getSnapshot === 'function') {
+      const prevById = new Map()
+      const seed = sessionsSvc.list.getSnapshot()?.byId || {}
+      for (const [id, row] of Object.entries(seed)) {
+        if (row) prevById.set(String(id), { cwd: row.cwd ?? null, running: Boolean(row.running) })
+      }
+      unsubSessionSync = sessionsSvc.list.subscribe(() => {
+        const byId = sessionsSvc.list.getSnapshot()?.byId || {}
+        let changed = false
+        for (const [id, row] of Object.entries(byId)) {
+          if (!row) continue
+          const key = String(id)
+          const prev = prevById.get(key)
+          const cwd = row.cwd ?? null
+          const running = Boolean(row.running)
+          if (prev && (prev.cwd !== cwd || (prev.running && !running))) changed = true
+          prevById.set(key, { cwd, running })
+        }
+        if (changed && sessionSyncTimer === null) {
+          sessionSyncTimer = setTimeout(() => {
+            sessionSyncTimer = null
+            dsmLoadTrashIds().catch(() => {})
+          }, 250)
+        }
+      })
+    }
+  } catch (e) { /* optional session list observer */ }
   // 插件卸载（HMR / 停用）时整场清退：没有这一步，interval 和 observer 会
   // 跟着旧闭包活到页面关闭，注入节点也会留在侧栏上。
   return () => {
     clearInterval(tickTimer)
     clearTimeout(coldSecondBeat)
+    if (sessionSyncTimer !== null) clearTimeout(sessionSyncTimer)
+    if (typeof unsubSessionSync === 'function') { try { unsubSessionSync() } catch (e) {} }
     obs.disconnect()
     dsmNotifySink = null
     dsmTeardownSidebarAug()
@@ -5790,6 +5868,9 @@ function installSidebarWorkspaceDrag() {
     if (Date.now() - lastRefreshAt < REFRESH_MS) return
     maybeRefresh()
   }, REFRESH_MS)
+  dsmOnMoveRevision(() => {
+    maybeRefresh()
+  })
   if (typeof document !== 'undefined' && document.addEventListener) {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) return

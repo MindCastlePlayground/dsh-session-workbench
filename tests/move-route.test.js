@@ -325,3 +325,188 @@ test('a writer that finishes closing during the request can be moved immediately
     sp.open = open
   }
 })
+
+test('getter-based WorkspaceEntity detaches before sessionPaths flips and unpatched held agents can move', async (t) => {
+  const isoRoot = await mkdtemp(join(tmpdir(), 'dsm-move-iso-'))
+  t.after(() => rm(isoRoot, { recursive: true, force: true }))
+  process.env.DSH_SESSIONS_MANAGER_TRASH_DIR = join(isoRoot, 'trash')
+  process.env.DSH_SESSIONS_MANAGER_STAR_DIR = join(isoRoot, 'state')
+  process.env.DSH_SESSIONS_MANAGER_PENDING_DIR = join(isoRoot, 'pending')
+  await mkdir(join(isoRoot, 'trash'), { recursive: true })
+  await mkdir(join(isoRoot, 'ws-a'), { recursive: true })
+  await mkdir(join(isoRoot, 'ws-b'), { recursive: true })
+  const dirA = await realpath(join(isoRoot, 'ws-a'))
+  const dirB = await realpath(join(isoRoot, 'ws-b'))
+  const sid = 'held-1'
+  const header = { id: sid, cwd: dirA, createdAt: 1, version: 2, isSeeded: false, delegationDepth: 0 }
+  const events = [
+    { type: 'user/message', data: { id: 'm-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] }, seq: 0 },
+  ]
+  const sessDirA = join(isoRoot, projectKeyFor(dirA), encodeSegmentFor(sid))
+  const sessDirB = join(isoRoot, projectKeyFor(dirB), encodeSegmentFor(sid))
+  await mkdir(sessDirA, { recursive: true })
+  await writeFile(join(sessDirA, 'session.v2.jsonl.zstd'), Buffer.from('zstd-frame-placeholder'))
+
+  const currentCwd = () => {
+    if (existsSync(join(sessDirB, 'session.v2.jsonl.zstd'))) return dirB
+    if (existsSync(join(sessDirA, 'session.v2.jsonl.zstd'))) return dirA
+    return null
+  }
+  const sp = {
+    root: isoRoot,
+    retirements: new Map(),
+    async list() {
+      const c = currentCwd()
+      return c ? [{ header: { ...header, cwd: c }, revision: 'r1', eventCount: events.length }] : []
+    },
+    async stat(id) {
+      if (String(id) !== sid) return undefined
+      const c = currentCwd()
+      return c ? { header: { ...header, cwd: c }, revision: 'r1', eventCount: events.length } : undefined
+    },
+    async open(id, access) {
+      if (String(id) !== sid) throw new Error('not found')
+      if (access === 'write' && liveAgents.has(sid)) {
+        throw Object.assign(new Error('already owned'), { name: 'SessionAlreadyOwnedError' })
+      }
+      return {
+        header: { ...header, cwd: currentCwd() || dirA },
+        inheritedEventCount: 0,
+        async read(offset) { return offset === 0 ? events : [] },
+        async close() {},
+      }
+    },
+    async create(newHeader) {
+      const dir = join(isoRoot, projectKeyFor(newHeader.cwd), encodeSegmentFor(newHeader.id))
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'session.v2.jsonl.zstd'), Buffer.from('zstd-frame-placeholder'))
+      return { async append() {}, async flush() {}, async close() {} }
+    },
+  }
+
+  const headers = new Map([[sid, header]])
+  const sessionPaths = new Map([[sid, dirA]])
+  const detachEvents = []
+  const attachEvents = []
+  const makeGetterEntity = (dir, initialIds = []) => {
+    const recordIds = [...initialIds]
+    return {
+      id: dir,
+      title: dir,
+      path: dir,
+      recordIds,
+      get sessionIds() {
+        return recordIds.filter((id) => sessionPaths.get(id) === dir)
+      },
+      async attachSession(id) {
+        if (!recordIds.includes(id)) recordIds.push(id)
+        attachEvents.push({ dir, id })
+      },
+      async detachSession(id) {
+        // Real DSH WorkspaceEntity guards on its sessionIds getter; if sessionPaths
+        // flipped before detachSession, this guard skips removing id and skips events.
+        if (!this.sessionIds.includes(id)) return
+        const idx = recordIds.indexOf(id)
+        if (idx >= 0) recordIds.splice(idx, 1)
+        detachEvents.push({ dir, id })
+      },
+    }
+  }
+  const entA = makeGetterEntity(dirA, [sid])
+  const entB = makeGetterEntity(dirB, [])
+
+  const liveAgents = new Map()
+  const agentHandles = new Map()
+  const liveAgent = {
+    id: sid,
+    status: 'running',
+    async cancel() { this.status = 'idle' },
+    async whenIdle() { this.status = 'idle' },
+  }
+  liveAgents.set(sid, liveAgent)
+  agentHandles.set(sid, {
+    async dispose() {
+      liveAgents.delete(sid)
+      agentHandles.delete(sid)
+    },
+  })
+
+  let controllerSynced = 0
+  const isoRoutes = new Map()
+  const domainState = { archivedSessionIds: [] }
+  const { apply } = await import(`../src/manager/index.js?iso=${Date.now()}`)
+  apply({
+    workspaceRegistry: {
+      list: () => [entA, entB],
+      get: (id) => (id === dirA ? entA : id === dirB ? entB : null),
+      state: domainState,
+      archiveSession: async () => {},
+      create: async (path) => (path === dirA ? entA : entB),
+      headers,
+      sessionPaths,
+      replaceHeaderIndex: async () => {},
+      rebuildEntities() {},
+    },
+    workspaceController: {
+      async refresh() { controllerSynced += 1 },
+    },
+    sessionPersistence: sp,
+    sessionQuery: {
+      readTitleSnapshots: async (ids) => ids.map(() => ({ status: 'fulfilled', value: { session: header, title: { title: 'Held' } } })),
+    },
+    storageDomain: { get: () => ({ global: { get: () => domainState, set: async (next) => Object.assign(domainState, next) } }) },
+    webServer: { register: (route) => { isoRoutes.set(route.path, route.handler); return () => {} } },
+    agents: {
+      // Deliberately omit withSessionRelocation to simulate DSH Desktop / unpatched Web.
+      get: (id) => liveAgents.get(id),
+    },
+    sessionController: {
+      agents: { handles: agentHandles },
+      async cancel({ sessionId }) {
+        const a = liveAgents.get(sessionId)
+        if (a) a.status = 'idle'
+      },
+    },
+    get(key) {
+      return this[key] ?? null
+    },
+    effect: (fn) => fn(),
+  })
+
+  const isoCall = async (path, body = {}) => {
+    const req = Readable.from([Buffer.from(JSON.stringify(body))])
+    let status = 200
+    let text = ''
+    const res = { writeHead: (v) => { status = v }, end: (v) => { text += v || '' } }
+    await isoRoutes.get(path)(req, res)
+    return { status, body: JSON.parse(text) }
+  }
+
+  const beforeState = await isoCall('/archived-sessions/sidebar-state', {})
+  assert.equal(beforeState.body.moveRevision, 0)
+
+  // Running agent without stopRunning returns DSM_SESSION_RUNNING so UI offers "停止并移动".
+  const runningRes = await isoCall('/archived-sessions/move', { sessionId: sid, targetPath: dirB })
+  assert.equal(runningRes.status, 409)
+  assert.equal(runningRes.body.code, 'DSM_SESSION_RUNNING')
+
+  // With stopRunning: true, stops agent, disposes handle, detaches entA BEFORE flipping sessionPaths, moves, and syncs.
+  const movedRes = await isoCall('/archived-sessions/move', { sessionId: sid, targetPath: dirB, stopRunning: true })
+  assert.equal(movedRes.status, 200, JSON.stringify(movedRes.body))
+  assert.equal(movedRes.body.moved, true)
+  assert.equal(movedRes.body.releasedLiveAgent, true)
+  assert.deepEqual(detachEvents, [{ dir: dirA, id: sid }], 'old workspace must detach while sessionPaths still points to dirA')
+  assert.deepEqual(entA.recordIds, [], 'old workspace underlying recordIds must no longer retain sid')
+  assert.deepEqual(entB.sessionIds, [sid])
+  assert.ok(controllerSynced >= 1)
+
+  const afterState = await isoCall('/archived-sessions/sidebar-state', {})
+  assert.equal(afterState.body.moveRevision, 1)
+
+  // Unreleasable agent still refuses cleanly with 409 DSM_SESSION_BUSY instead of corrupting live state.
+  liveAgents.set(sid, { id: sid, status: 'idle' })
+  const stuckRes = await isoCall('/archived-sessions/move', { sessionId: sid, targetPath: dirA })
+  assert.equal(stuckRes.status, 409)
+  assert.equal(stuckRes.body.code, 'DSM_SESSION_BUSY')
+  assert.match(stuckRes.body.error, /关闭该会话/)
+})

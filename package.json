@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-workbench",
-  "version": "1.10.2",
+  "version": "1.10.3",
   "description": "DeepSeek Harness 会话管理、全文搜索、Agent 项目管理与跨会话协作",
   "type": "module",
   "license": "MIT",
@@ -38,6 +38,7 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "node --test tests/*.test.js && node tests/search-host.mjs && node tests/search-client.mjs",
+    "verify:patches": "node patches/verify-relocation-patches.mjs",
     "prepack": "npm run build"
   },
   "devDependencies": {

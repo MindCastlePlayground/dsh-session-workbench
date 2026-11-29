@@ -1,7 +1,7 @@
 /**
  * Current-conversation header controls (`conversation.session.header.actions` + title anchors):
  * - Pin button docked to the left of the session title (accent highlight when pinned)
- * - Inline hover-to-input rename directly on the session title breadcrumb element
+ * - Inline click-to-rename control on the session title breadcrumb element (icon-only trigger with zero hover layout shift)
  * - Compact metadata & action toolbar grouped by functional affinity:
  *   1) Identity & Footprint: interactive Session ID prefix pill (hover shows full ID, click copies w/ floating toast) + storage size badge
  *   2) State & Navigation: Read / Unread toggle + GPS locate button
@@ -32,7 +32,9 @@ const HEADER_ATTRS = Object.freeze({
   REVEAL: 'data-dsm-reveal',
   PIN_HOST: 'data-dsm-hdr-pin-host',
   RENAME_HOST: 'data-dsm-hdr-rename-host',
+  RENAME_EDITING: 'data-dsm-editing',
   TITLE_SCOPE: 'data-dsm-title-scope',
+  TITLE_EDITABLE: 'data-dsm-title-editable',
   TITLE_HIDDEN: 'data-dsm-title-hidden',
   SIDEBAR_COLLAPSED: 'data-sidebar-collapsed',
   SIDEBAR_SCROLLPORT: '[data-sidebar-scrollport]',
@@ -83,9 +85,9 @@ const COPY = Object.freeze({
     pinNoAccess: '当前权限不允许置顶或取消置顶此会话',
     pinFailed: '置顶失败，请稍后重试',
     unpinFailed: '取消置顶失败，请稍后重试',
-    renameButtonLabel: '重命名',
-    renameButtonSave: '保存',
     renameButtonTooltip: '重命名会话 (Ctrl+Alt+G)',
+    renameSaveTooltip: '保存重命名 (Enter)',
+    renameSaveDisabledTooltip: '修改标题后保存',
     renameCancelTooltip: '取消重命名 (Esc)',
     renameInputLabel: '会话标题',
     renamePlaceholder: '输入会话名称',
@@ -141,9 +143,9 @@ const COPY = Object.freeze({
     pinNoAccess: 'Permission denied to pin or unpin this session',
     pinFailed: 'Could not pin session. Try again later.',
     unpinFailed: 'Could not unpin session. Try again later.',
-    renameButtonLabel: 'Rename',
-    renameButtonSave: 'Save',
     renameButtonTooltip: 'Rename session (Ctrl+Alt+G)',
+    renameSaveTooltip: 'Save rename (Enter)',
+    renameSaveDisabledTooltip: 'Edit title to save',
     renameCancelTooltip: 'Cancel rename (Esc)',
     renameInputLabel: 'Session title',
     renamePlaceholder: 'Session name',
@@ -200,7 +202,9 @@ function activeLanguage() {
 const HEADER_ACTIONS_CSS = `
 [${HEADER_ATTRS.TITLE_HIDDEN}="true"]{display:none!important}
 [${HEADER_ATTRS.PIN_HOST}]{display:inline-flex;align-items:center;flex:none;margin-right:-4px;-webkit-app-region:no-drag}
-[${HEADER_ATTRS.RENAME_HOST}]{display:inline-flex;align-items:center;min-width:0;max-width:100%;-webkit-app-region:no-drag}
+[${HEADER_ATTRS.RENAME_HOST}]{display:inline-flex;align-items:center;flex:0 0 auto;min-width:0;max-width:100%;margin-left:4px;vertical-align:middle;-webkit-app-region:no-drag}
+[${HEADER_ATTRS.RENAME_HOST}][${HEADER_ATTRS.RENAME_EDITING}="true"]{flex:0 1 auto;margin-left:0}
+[${HEADER_ATTRS.TITLE_EDITABLE}="true"]{-webkit-app-region:no-drag;cursor:text}
 .dsm-hdr-pin{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:1px solid transparent;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));cursor:pointer;flex:none;-webkit-app-region:no-drag;transition:background-color 140ms ease,color 140ms ease,border-color 140ms ease,transform 80ms ease}
 @media (hover:hover){.dsm-hdr-pin:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .dsm-hdr-pin:active:not(:disabled){transform:scale(.94)}
@@ -208,18 +212,31 @@ const HEADER_ACTIONS_CSS = `
 .dsm-hdr-pin:disabled{opacity:.42;cursor:not-allowed}
 .dsm-hdr-pin--active{color:var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7));background:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 15%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 38%,transparent)}
 @media (hover:hover){.dsm-hdr-pin--active:hover:not(:disabled){color:var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7));background:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 23%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 52%,transparent)}}
-.dsm-hdr-rename-bar{display:inline-flex;align-items:center;gap:4px;height:28px;max-width:min(340px,42vw);padding:0 3px 0 8px;box-sizing:border-box;border-radius:var(--dsw-radius-md,8px);border:1px solid color-mix(in srgb,var(--dsw-alias-border-l3) 90%,transparent);background:var(--dsw-alias-bg-layer-1);box-shadow:0 1px 4px rgb(0 0 0/.08);-webkit-app-region:no-drag;transition:border-color 140ms ease,box-shadow 140ms ease,background-color 140ms ease}
+.dsm-hdr-rename-trigger{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));opacity:.72;cursor:pointer;flex:none;-webkit-app-region:no-drag;transition:background-color 140ms ease,color 140ms ease,opacity 140ms ease,transform 80ms ease}
+.dsm-hdr-rename-trigger--hover{opacity:1;color:var(--dsw-alias-label-secondary)}
+@media (hover:hover){.dsm-hdr-rename-trigger:hover:not(:disabled){opacity:1;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
+.dsm-hdr-rename-trigger:active:not(:disabled){transform:scale(.94)}
+.dsm-hdr-rename-trigger:focus-visible{opacity:1;outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:1px}
+.dsm-hdr-rename-trigger:disabled{opacity:.38;cursor:not-allowed}
+.dsm-hdr-rename-trigger svg{flex:none;display:block}
+.dsm-hdr-rename-bar{display:inline-flex;align-items:center;gap:2px;height:28px;max-width:min(340px,42vw);padding:0 2px 0 8px;box-sizing:border-box;border-radius:var(--dsw-radius-md,8px);border:1px solid color-mix(in srgb,var(--dsw-alias-border-l3) 90%,transparent);background:var(--dsw-alias-bg-layer-1);box-shadow:0 1px 4px rgb(0 0 0/.08);-webkit-app-region:no-drag;transition:border-color 140ms ease,box-shadow 140ms ease,background-color 140ms ease}
 .dsm-hdr-rename-bar--focus{border-color:var(--dsw-alias-state-business-primary,#4f6ef7);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 18%,transparent)}
-.dsm-hdr-rename-input{appearance:none;min-width:64px;max-width:220px;height:22px;padding:0;margin:0;border:0;outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-weight:500;line-height:20px;flex:1 1 auto}
+.dsm-hdr-rename-input{appearance:none;min-width:56px;max-width:220px;height:22px;padding:0 4px 0 0;margin:0;border:0;outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-weight:500;line-height:20px;flex:1 1 auto}
 .dsm-hdr-rename-input::placeholder{color:var(--dsw-alias-label-tertiary);font-weight:400}
-.dsm-hdr-rename-btn{appearance:none;display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 7px;border:0;border-radius:6px;background:color-mix(in srgb,var(--dsw-alias-interactive-bg-hover) 90%,transparent);color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;flex:none;transition:background-color 120ms ease,color 120ms ease}
+.dsm-hdr-rename-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);line-height:1;cursor:pointer;flex:none;transition:background-color 120ms ease,color 120ms ease,transform 80ms ease}
 @media (hover:hover){.dsm-hdr-rename-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
+.dsm-hdr-rename-btn:active:not(:disabled){transform:scale(.94)}
 .dsm-hdr-rename-btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
-.dsm-hdr-rename-btn:disabled{opacity:.45;cursor:not-allowed}
+.dsm-hdr-rename-btn:disabled{opacity:.38;cursor:not-allowed}
+.dsm-hdr-rename-btn svg{flex:none;display:block}
 .dsm-hdr-rename-btn--save{background:var(--dsw-alias-state-business-primary,#4f6ef7);color:var(--dsw-alias-label-primary-foreground,#fff)}
 @media (hover:hover){.dsm-hdr-rename-btn--save:hover:not(:disabled){filter:brightness(1.08);background:var(--dsw-alias-state-business-primary,#4f6ef7);color:var(--dsw-alias-label-primary-foreground,#fff)}}
-.dsm-hdr-rename-cancel{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--dsw-alias-label-tertiary);font-size:14px;line-height:1;cursor:pointer;flex:none}
+.dsm-hdr-rename-cancel{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);line-height:1;cursor:pointer;flex:none;transition:background-color 120ms ease,color 120ms ease,transform 80ms ease}
 @media (hover:hover){.dsm-hdr-rename-cancel:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
+.dsm-hdr-rename-cancel:active:not(:disabled){transform:scale(.94)}
+.dsm-hdr-rename-cancel:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
+.dsm-hdr-rename-cancel:disabled{opacity:.4;cursor:not-allowed}
+.dsm-hdr-rename-cancel svg{flex:none;display:block}
 .dsm-hdr-acts{display:inline-flex;align-items:center;height:28px;padding:2px;gap:2px;box-sizing:border-box;flex:none;border-radius:var(--dsw-radius-sm,8px);border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l2) 85%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 68%,transparent);-webkit-app-region:no-drag}
 .dsm-hdr-idchip{appearance:none;position:relative;display:inline-flex;align-items:center;gap:3px;height:22px;max-width:96px;padding:0 6px;border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l2) 90%,transparent);border-radius:6px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)) 80%,transparent);color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;overflow:hidden;cursor:pointer;flex:none;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease}
 .dsm-hdr-idchip:hover,.dsm-hdr-idchip:focus-visible{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l3);color:var(--dsw-alias-label-primary)}
@@ -278,8 +295,8 @@ const HEADER_ACTIONS_CSS = `
 }
 [role="treeitem"][${HEADER_ATTRS.REVEAL}="true"]{animation:dsm-reveal-flash ${TIMING.HIGHLIGHT_MS}ms cubic-bezier(.16,1,.3,1) forwards}
 @media (prefers-reduced-motion:reduce){
-  .dsm-hdr-pin,.dsm-hdr-rename-bar,.dsm-hdr-rename-btn,.dsm-hdr-idchip,.dsm-hdr-act,.dsm-hdr-chev,.dsm-hdr-pop-item{transition:none}
-  .dsm-hdr-pin:active:not(:disabled),.dsm-hdr-idchip:active,.dsm-hdr-act:active:not(:disabled){transform:none}
+  .dsm-hdr-pin,.dsm-hdr-rename-trigger,.dsm-hdr-rename-bar,.dsm-hdr-rename-btn,.dsm-hdr-rename-cancel,.dsm-hdr-idchip,.dsm-hdr-act,.dsm-hdr-chev,.dsm-hdr-pop-item{transition:none}
+  .dsm-hdr-pin:active:not(:disabled),.dsm-hdr-rename-trigger:active:not(:disabled),.dsm-hdr-rename-btn:active:not(:disabled),.dsm-hdr-rename-cancel:active:not(:disabled),.dsm-hdr-idchip:active,.dsm-hdr-act:active:not(:disabled){transform:none}
   .dsm-hdr-spin,.dsm-hdr-pop,.dsm-hdr-float{animation:none}
   [role="treeitem"][${HEADER_ATTRS.REVEAL}="true"]{animation:none;box-shadow:inset 0 0 0 1.5px var(--dsw-alias-state-business-primary,#4f6ef7);background-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 12%,transparent)}
 }
@@ -313,6 +330,14 @@ function CheckIcon({ size = 12 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path d="M3.2 8.4l3.1 3.1 6.5-6.6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function CloseIcon({ size = 12 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
   )
 }
@@ -425,7 +450,7 @@ function estimateInputCh(text) {
   for (const ch of s) {
     units += ch.charCodeAt(0) > 255 ? 1.85 : 1
   }
-  return Math.max(8, Math.min(26, Math.ceil(units + 1.5)))
+  return Math.max(7, Math.min(26, Math.ceil(units + 1)))
 }
 
 function escapeAttrVal(value) {
@@ -884,6 +909,7 @@ export function installHeaderActionsIntegration(ctx, {
     const [titleEditing, setTitleEditing] = useState(false)
     const [titleSaving, setTitleSaving] = useState(false)
     const [titleDraft, setTitleDraft] = useState('')
+    const [editBaseWidthPx, setEditBaseWidthPx] = useState(null)
 
     const mountedRef = useRef(true)
     const toolbarRef = useRef(null)
@@ -893,6 +919,7 @@ export function installHeaderActionsIntegration(ctx, {
     const renameInputRef = useRef(null)
     const composingRef = useRef(false)
     const titleSpanRef = useRef(null)
+    const titleClickHandlerRef = useRef(null)
     const copiedTimerRef = useRef(null)
     const deleteArmTimerRef = useRef(null)
 
@@ -931,6 +958,7 @@ export function installHeaderActionsIntegration(ctx, {
       setTitleHovered(false)
       setTitleEditing(false)
       setTitleSaving(false)
+      setEditBaseWidthPx(null)
       if (copiedTimerRef.current) {
         clearTimeout(copiedTimerRef.current)
         copiedTimerRef.current = null
@@ -1159,6 +1187,9 @@ export function installHeaderActionsIntegration(ctx, {
       const onLeave = () => {
         if (mountedRef.current) setTitleHovered(false)
       }
+      const onTitleClick = (e) => {
+        titleClickHandlerRef.current?.(e)
+      }
 
       const detachScope = () => {
         if (currentScope) {
@@ -1167,7 +1198,9 @@ export function installHeaderActionsIntegration(ctx, {
           currentScope.removeAttribute(HEADER_ATTRS.TITLE_SCOPE)
         }
         if (currentTitleSpan) {
+          currentTitleSpan.removeEventListener('click', onTitleClick)
           currentTitleSpan.removeAttribute(HEADER_ATTRS.TITLE_HIDDEN)
+          currentTitleSpan.removeAttribute(HEADER_ATTRS.TITLE_EDITABLE)
         }
         if (renameHost.parentNode) renameHost.remove()
         currentScope = null
@@ -1195,6 +1228,7 @@ export function installHeaderActionsIntegration(ctx, {
           hostParent.insertBefore(renameHost, titleSpan.nextSibling)
           currentScope.addEventListener('mouseenter', onEnter)
           currentScope.addEventListener('mouseleave', onLeave)
+          currentTitleSpan.addEventListener('click', onTitleClick)
           setRenameHostEl(renameHost)
         } else {
           const hostParent = currentTitleSpan.parentElement || currentScope
@@ -1217,7 +1251,7 @@ export function installHeaderActionsIntegration(ctx, {
       }
     }, [sid, isBlank])
 
-    const showTitleRenameBar = Boolean(renameHostEl && (titleHovered || titleEditing || titleSaving))
+    const showTitleRenameBar = Boolean(renameHostEl && (titleEditing || titleSaving))
 
     useLayoutEffect(() => {
       const span = titleSpanRef.current
@@ -1228,6 +1262,25 @@ export function installHeaderActionsIntegration(ctx, {
         span.removeAttribute(HEADER_ATTRS.TITLE_HIDDEN)
       }
     }, [showTitleRenameBar])
+
+    useLayoutEffect(() => {
+      if (!renameHostEl) return undefined
+      if (showTitleRenameBar) renameHostEl.setAttribute(HEADER_ATTRS.RENAME_EDITING, 'true')
+      else renameHostEl.removeAttribute(HEADER_ATTRS.RENAME_EDITING)
+      return () => {
+        renameHostEl.removeAttribute(HEADER_ATTRS.RENAME_EDITING)
+      }
+    }, [renameHostEl, showTitleRenameBar])
+
+    useLayoutEffect(() => {
+      const span = titleSpanRef.current
+      if (!span) return undefined
+      if (canInlineRename && hasRenameAccess) span.setAttribute(HEADER_ATTRS.TITLE_EDITABLE, 'true')
+      else span.removeAttribute(HEADER_ATTRS.TITLE_EDITABLE)
+      return () => {
+        span.removeAttribute(HEADER_ATTRS.TITLE_EDITABLE)
+      }
+    }, [renameHostEl, canInlineRename, hasRenameAccess])
 
     const notifyUser = useCallback((msg, kind = 'ok', action) => {
       if (typeof notify === 'function') notify(msg, kind, action)
@@ -1289,6 +1342,8 @@ export function installHeaderActionsIntegration(ctx, {
     }
 
     const focusRenameInput = (selectAll = true) => {
+      const measured = titleSpanRef.current?.getBoundingClientRect?.()?.width
+      setEditBaseWidthPx(Number.isFinite(measured) && measured > 0 ? Math.ceil(measured) : null)
       setTitleEditing(true)
       requestAnimationFrame(() => {
         const input = renameInputRef.current
@@ -1298,8 +1353,17 @@ export function installHeaderActionsIntegration(ctx, {
       })
     }
 
+    titleClickHandlerRef.current = (e) => {
+      if (!sid || titleSaving || titleEditing) return
+      if (!canInlineRename || !hasRenameAccess) return
+      e.stopPropagation()
+      clearDeleteArm()
+      focusRenameInput(true)
+    }
+
     const cancelInlineRename = () => {
       setTitleEditing(false)
+      setEditBaseWidthPx(null)
       setTitleDraft(displayTitle)
       if (renameInputRef.current && typeof renameInputRef.current.blur === 'function') {
         renameInputRef.current.blur()
@@ -1346,13 +1410,17 @@ export function installHeaderActionsIntegration(ctx, {
         if (!executed) {
           const outcome = await invokeSessionMenuAction(sid, displayTitle, MENU_IDS.RENAME)
           if (outcome !== 'ok') notifyUser(copy.renameUnavailable, 'warn')
-          if (mountedRef.current) setTitleEditing(false)
+          if (mountedRef.current) {
+            setTitleEditing(false)
+            setEditBaseWidthPx(null)
+          }
           return
         }
         if (typeof setAuthoritativeTitle === 'function') setAuthoritativeTitle(sid, accepted)
         if (mountedRef.current) {
           setTitleDraft(accepted)
           setTitleEditing(false)
+          setEditBaseWidthPx(null)
           if (renameInputRef.current && typeof renameInputRef.current.blur === 'function') {
             renameInputRef.current.blur()
           }
@@ -1784,6 +1852,15 @@ export function installHeaderActionsIntegration(ctx, {
     const sizeLabel = formatStorageBytes(sizeBytes)
     const renameDirty = titleDraft.trim() !== '' && titleDraft.trim() !== displayTitle
     const renameDisabled = titleSaving || !canRename || !hasRenameAccess
+    const renameTriggerTooltip = !canRename
+      ? copy.renameUnavailable
+      : !hasRenameAccess
+        ? copy.renameNoAccess
+        : copy.renameButtonTooltip
+    const renameSaveTooltip = renameDirty ? copy.renameSaveTooltip : copy.renameSaveDisabledTooltip
+    const renameInputWidth = editBaseWidthPx && !renameDirty
+      ? `${Math.max(56, Math.min(220, editBaseWidthPx + 4))}px`
+      : `${estimateInputCh(titleDraft || displayTitle)}ch`
 
     const pinButtonNode = (
       <button
@@ -1816,7 +1893,7 @@ export function installHeaderActionsIntegration(ctx, {
           readOnly={!canInlineRename || !hasRenameAccess}
           placeholder={copy.renamePlaceholder}
           aria-label={copy.renameInputLabel}
-          style={{ width: `${estimateInputCh(titleDraft || displayTitle)}ch` }}
+          style={{ width: renameInputWidth }}
           onFocus={() => setTitleEditing(true)}
           onBlur={(e) => {
             if (e.currentTarget.parentElement && e.relatedTarget && e.currentTarget.parentElement.contains(e.relatedTarget)) {
@@ -1824,6 +1901,7 @@ export function installHeaderActionsIntegration(ctx, {
             }
             if (!titleSaving) {
               setTitleEditing(false)
+              setEditBaseWidthPx(null)
               setTitleDraft(displayTitle)
             }
           }}
@@ -1846,45 +1924,45 @@ export function installHeaderActionsIntegration(ctx, {
         <button
           type="button"
           data-dsm-hdr-act="rename"
-          className={'dsm-hdr-rename-btn' + (titleEditing && renameDirty ? ' dsm-hdr-rename-btn--save' : '')}
-          disabled={renameDisabled}
-          aria-label={titleEditing && renameDirty ? copy.renameButtonSave : copy.renameButtonTooltip}
-          title={titleEditing && renameDirty ? copy.renameButtonSave : copy.renameButtonTooltip}
+          className={'dsm-hdr-rename-btn' + (renameDirty ? ' dsm-hdr-rename-btn--save' : '')}
+          disabled={renameDisabled || !renameDirty}
+          aria-label={copy.renameSaveTooltip}
+          title={renameSaveTooltip}
           onMouseDown={(e) => e.preventDefault()}
           onClick={handleRenameActionBtn}
         >
-          {titleSaving ? (
-            <SpinnerIcon size={11} />
-          ) : titleEditing && renameDirty ? (
-            <>
-              <CheckIcon size={11} />
-              <span>{copy.renameButtonSave}</span>
-            </>
-          ) : (
-            <>
-              <RenameIcon />
-              <span>{copy.renameButtonLabel}</span>
-            </>
-          )}
+          {titleSaving ? <SpinnerIcon size={11} /> : <CheckIcon size={12} />}
         </button>
-        {titleEditing && (
-          <button
-            type="button"
-            className="dsm-hdr-rename-cancel"
-            disabled={titleSaving}
-            aria-label={copy.renameCancelTooltip}
-            title={copy.renameCancelTooltip}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              e.stopPropagation()
-              cancelInlineRename()
-            }}
-          >
-            ×
-          </button>
-        )}
+        <button
+          type="button"
+          data-dsm-hdr-act="rename-cancel"
+          className="dsm-hdr-rename-cancel"
+          disabled={titleSaving}
+          aria-label={copy.renameCancelTooltip}
+          title={copy.renameCancelTooltip}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation()
+            cancelInlineRename()
+          }}
+        >
+          <CloseIcon size={12} />
+        </button>
       </span>
-    ) : null
+    ) : (
+      <button
+        type="button"
+        data-dsm-hdr-act="rename"
+        className={'dsm-hdr-rename-trigger' + (titleHovered ? ' dsm-hdr-rename-trigger--hover' : '')}
+        disabled={renameDisabled}
+        aria-label={renameTriggerTooltip}
+        title={renameTriggerTooltip}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={handleRenameActionBtn}
+      >
+        <RenameIcon />
+      </button>
+    )
 
     return (
       <>

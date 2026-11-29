@@ -13,7 +13,7 @@ function agent(session, status = 'idle') {
   return { id: session.header.id, session, status, inbox, followup: message => inbox.nextTurn.push(message) }
 }
 
-function setup() {
+function setup({ withEvents = false } = {}) {
   const caller = agent(session('caller'))
   const target = agent(session('target'))
   const cold = session('cold')
@@ -23,7 +23,8 @@ function setup() {
   const agents = new Map([caller, target].map(value => [value.id, value]))
   const tools = new Map()
   const archived = []
-  applyCoordination({
+  const listeners = new Map()
+  const ctx = {
     tools: { register: tool => tools.set(tool.name, tool) },
     agents: { get: id => agents.get(id) },
     sessions: { get: id => agents.get(id)?.session },
@@ -41,10 +42,22 @@ function setup() {
       if (id === cold.header.id && !agents.has(id)) agents.set(id, agent(cold))
       return { agent: agents.get(id) }
     } },
-  })
+  }
+  if (withEvents) {
+    ctx.on = (name, fn) => {
+      const list = listeners.get(name) ?? new Set()
+      listeners.set(name, list)
+      list.add(fn)
+      return () => list.delete(fn)
+    }
+  }
+  applyCoordination(ctx)
+  const emit = (name, ...args) => {
+    for (const fn of listeners.get(name) ?? []) fn(...args)
+  }
   const run = (name, args, from = caller, signal = new AbortController().signal) =>
     tools.get(`workbench_session_${name}`).execute(args, { agent: from, signal })
-  return { run, caller, target, cold, archived }
+  return { run, emit, caller, target, cold, archived }
 }
 
 function text(text) {
@@ -131,4 +144,73 @@ test('cancels a wait and releases the dependency when the caller aborts', async 
   await assert.rejects(waiting, { name: 'AbortError' })
   caller.status = 'idle'
   assert.equal((await run('wait', { session_id: 'caller' }, target)).outcome, 'idle')
+})
+
+test('wakes immediately on turn/end while ignoring high-frequency delta events', async () => {
+  const { run, emit, target } = setup({ withEvents: true })
+  const { message_id } = await run('send', { session_id: 'target', message: 'ping' })
+  target.status = 'running'
+  let snapshots = 0
+  const baseSnapshot = target.session.snapshotEvents
+  target.session.snapshotEvents = () => {
+    snapshots++
+    return baseSnapshot()
+  }
+
+  const started = performance.now()
+  const waiting = run('wait', { session_id: 'target', message_id, timeout_ms: 5000 })
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  // Streaming deltas must not trigger repeated wakeups/snapshots.
+  for (let i = 0; i < 25; i++) emit('session/event', target.session, { type: 'assistant/delta', data: { delta: 'x' } })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(snapshots, 1)
+
+  const events = target.session.events
+  events.push({ type: 'turn/start', seq: 0, data: { turn: 1 } })
+  events.push({ type: 'user/message', seq: 1, data: target.inbox.nextTurn.shift() })
+  events.push({ type: 'turn/end', seq: 2, data: { turn: 1, reason: { kind: 'completed' } } })
+  target.status = 'idle'
+  emit('session/event', target.session, events.at(-1))
+
+  const result = await waiting
+  const elapsed = performance.now() - started
+  assert.equal(result.outcome, 'settled')
+  assert.equal(result.turn_outcome, 'completed')
+  assert.equal(snapshots, 2)
+  assert.ok(elapsed < 150, `expected fast event wakeup, got ${elapsed}ms`)
+})
+
+test('wakes on agent.whenIdle without spinning if whenIdle resolves early', async () => {
+  const { run, target } = setup()
+  target.status = 'running'
+  let resolveIdle
+  let whenIdleCalls = 0
+  target.whenIdle = () => {
+    whenIdleCalls++
+    return new Promise(resolve => { resolveIdle = resolve })
+  }
+
+  const started = performance.now()
+  const waiting = run('wait', { session_id: 'target', timeout_ms: 5000 })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  target.status = 'idle'
+  resolveIdle()
+
+  const result = await waiting
+  const elapsed = performance.now() - started
+  assert.equal(result.outcome, 'idle')
+  assert.equal(whenIdleCalls, 1)
+  assert.ok(elapsed < 150, `expected fast whenIdle wakeup, got ${elapsed}ms`)
+
+  // Guard against tight spin if a mock returns an already-resolved whenIdle() while still running.
+  target.status = 'running'
+  whenIdleCalls = 0
+  target.whenIdle = () => {
+    whenIdleCalls++
+    return Promise.resolve()
+  }
+  const timedOut = await run('wait', { session_id: 'target', timeout_ms: 40 })
+  assert.equal(timedOut.outcome, 'timeout')
+  assert.equal(whenIdleCalls, 1)
 })

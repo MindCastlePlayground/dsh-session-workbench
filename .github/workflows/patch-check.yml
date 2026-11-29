@@ -1,0 +1,66 @@
+name: Relocation Patch Compatibility
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'patches/**'
+      - 'src/projects/hot-relocation.js'
+      - 'src/coordination/index.js'
+      - 'tests/relocation-patches.test.js'
+      - '.github/workflows/patch-check.yml'
+  pull_request:
+    paths:
+      - 'patches/**'
+      - 'src/projects/hot-relocation.js'
+      - 'src/coordination/index.js'
+      - 'tests/relocation-patches.test.js'
+      - '.github/workflows/patch-check.yml'
+  schedule:
+    # Weekly upstream drift check against deepseek-harness.
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      dsh_ref:
+        description: 'Upstream deepseek-harness tag or branch to check (defaults to latest release tag or main)'
+        required: false
+        default: ''
+
+jobs:
+  offline-integrity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify relocation patch integrity and contract anchors
+        run: npm run verify:patches
+      - name: Run relocation patch and coordination tests
+        run: node --test tests/relocation-patches.test.js tests/coordination.test.js
+
+  upstream-drift-probe:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: offline-integrity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Resolve target upstream ref
+        id: target
+        shell: bash
+        run: |
+          ref="${{ inputs.dsh_ref }}"
+          if [ -z "$ref" ]; then
+            ref="$(git ls-remote --tags --sort=-v:refname https://github.com/deepseek-ai/deepseek-harness.git 'refs/tags/dsh-v*' | head -n 1 | sed 's|.*refs/tags/||')"
+          fi
+          if [ -z "$ref" ]; then
+            ref="main"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - name: Shallow clone upstream deepseek-harness
+        run: git clone --branch "${{ steps.target.outputs.ref }}" --depth 1 https://github.com/deepseek-ai/deepseek-harness.git ../dsh-upstream
+      - name: Probe relocation patch and AST/symbol anchors against upstream
+        run: node patches/verify-relocation-patches.mjs ../dsh-upstream

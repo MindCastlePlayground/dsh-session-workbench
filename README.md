@@ -17,7 +17,7 @@
 - **消息列表** — 按运行中、待回复和已完成分组。已完成会话优先显示未读，已读会话可折叠。未读状态沿用 DSH 的原生规则。
 - **项目状态** — 左侧栏的工作区即使折叠，也会显示运行中和未读的会话数，并保留待处理提示；项目右键菜单首位提供「新会话」并支持「复制文件夹路径」。多个子 Agent 同时运行时，所属父会话只计一次。
 - **会话整理** — 在「设置 → 会话管理」和侧栏菜单中归档、恢复、迁移会话，管理星标、标签和回收站。
-- **标题栏快捷控制** — 标题左侧提供置顶按钮，悬停标题可原地重命名；右侧按功能分组展示会话 ID 前缀标签（hover 浮出完整 ID、点击复制）、磁盘体积、未读标记、侧栏 GPS 定位、移动工作区、归档及二次点击确认删除。
+- **标题栏快捷控制** — 标题左侧提供置顶按钮，点击标题或重命名图标可原地重命名；右侧按功能分组展示会话 ID 前缀标签（hover 浮出完整 ID、点击复制）、磁盘体积、未读标记、侧栏 GPS 定位、移动工作区、归档及二次点击确认删除。
 - **全文搜索** — 从侧栏顶部的搜索按钮打开全文搜索页，搜索标题、用户消息、助手回复和文件名，默认优先显示正文命中，结果按页浏览，可点中片段回到原文。全局搜索默认是 `Ctrl/Cmd+Alt+Q`，会话内搜索默认是 `Ctrl/Cmd+F`。
 - **会话分支** — 在对话原位置查看从该处创建的所有分支，从左侧会话树打开父会话或子会话。
 - **项目管理** — Agent 可以创建和重命名项目，在指定项目或默认聊天工作区开会话，并投递初始任务。
@@ -26,14 +26,14 @@
 
 ## 安装
 
-下载 [`dsh-session-workbench-1.10.2.tgz`](https://github.com/MindCastlePlayground/dsh-session-workbench/releases/download/v1.10.2/dsh-session-workbench-1.10.2.tgz)，进入下载目录并执行与你使用方式对应的一条命令。
+下载 [`dsh-session-workbench-1.10.3.tgz`](https://github.com/MindCastlePlayground/dsh-session-workbench/releases/download/v1.10.3/dsh-session-workbench-1.10.3.tgz)，进入下载目录并执行与你使用方式对应的一条命令。
 
 ```sh
 # DSH Desktop
-dsh plugin --profile desktop add ./dsh-session-workbench-1.10.2.tgz
+dsh plugin --profile desktop add ./dsh-session-workbench-1.10.3.tgz
 
 # DSH Web
-dsh plugin --profile web add ./dsh-session-workbench-1.10.2.tgz
+dsh plugin --profile web add ./dsh-session-workbench-1.10.3.tgz
 ```
 
 安装后刷新页面并确认已出现工作台入口。首次安装时，未启用配置热加载的宿主需要重新启动才能加载插件。如果同一 profile 已启用 `dsh-sessions-manager` 或 `dsh-chat-search`，先停用旧插件以避免路由、菜单或快捷键重复。工作台沿用原有的管理数据和搜索设置目录，无需复制会话文件。

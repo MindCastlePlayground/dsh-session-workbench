@@ -5,27 +5,13 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import {
+  CORDIS_FIBER_PATH,
+  CORDIS_FIBER_PATTERN,
+  PATCHED_PACKAGES as packages,
+  RELEASES as releases,
+} from './manifest.js'
 
-const releases = new Map([
-  ['0.2.1-rc.5', {
-    commit: 'b830ec950faba0a46dda564be3e2d854afed94f1',
-    patch: 'dsh-session-relocation-0.2.1-rc.5.patch',
-  }],
-  ['0.2.2-rc.5', {
-    commit: '9c2670d3bce5275e0d1610272958121af87787bb',
-    patch: 'dsh-session-relocation-0.2.2-rc.5.patch',
-  }],
-  ['0.2.3-alpha.2', {
-    commit: '4b399c39a6d1479cd84ca591b4d7c88e24d38a96',
-    patch: 'dsh-session-relocation.patch',
-  }],
-])
-const packages = {
-  'dsh-agent': 'packages/core/agent/src/index.ts',
-  'dsh-agent-loop': 'packages/core/agent-loop/src/index.ts',
-  'dsh-session-persistence-jsonl': 'packages/session/session-persistence-jsonl/src/index.ts',
-  'dsh-api-session-controller': 'packages/api/session-controller/src/index.ts',
-}
 const [, , upstream, installation] = process.argv
 if (!upstream || !installation) {
   throw new Error('Usage: node patches/apply-web-relocation.mjs <applied-dsh-source> <dsh-npm-prefix>')
@@ -43,8 +29,8 @@ execFileSync('git', ['-C', source, 'apply', '--reverse', '--check', patch], { st
 
 // Cordis exposes FiberState only as a TypeScript const enum in these releases.
 // Compile those constants without bundling a second copy of the runtime.
-const cordisSource = await readFile(join(source, 'vendor', 'cordis', 'src', 'fiber.ts'), 'utf8')
-const fiberState = cordisSource.match(/export const enum FiberState \{[^}]*\}/)?.[0]
+const cordisSource = await readFile(join(source, CORDIS_FIBER_PATH), 'utf8')
+const fiberState = cordisSource.match(CORDIS_FIBER_PATTERN)?.[0]
 if (!fiberState) throw new Error('Cannot find the pinned Cordis FiberState declaration.')
 const cordisEnums = {
   name: 'cordis-const-enums',

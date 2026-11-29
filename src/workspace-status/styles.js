@@ -142,6 +142,7 @@ ${DOM_ATTRS.NATIVE_HEADER}:has([${DOM_ATTRS.GLOBAL_SEARCH_HOST}])>div:not(:has(>
 .${CLS.HEADER_SEARCH_DOT}{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:999px;background:var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7));box-shadow:0 0 0 1.5px var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1));animation:dswb-dot-pulse 1.5s ease-in-out infinite}
 
 [${DOM_ATTRS.NATIVE_LIST_AREA_ATTR}][${DOM_ATTRS.VIEW}="${DOM_ATTRS.VIEW_MESSAGES}"]>:not([${DOM_ATTRS.MESSAGES_HOST}]){display:none!important}
+[${DOM_ATTRS.NATIVE_LIST_AREA_ATTR}]:not([${DOM_ATTRS.VIEW}="${DOM_ATTRS.VIEW_MESSAGES}"]) [${DOM_ATTRS.MESSAGES_HOST}]{display:none!important}
 [${DOM_ATTRS.HEADER_HIDDEN}="true"]{display:none!important}
 
 .${CLS.SWITCHER_HOST}{flex:none;container-type:inline-size;margin:2px var(--dsh-sidebar-paint-inset,3px) 6px;box-sizing:border-box}
@@ -171,8 +172,8 @@ ${DOM_ATTRS.NATIVE_HEADER}:has([${DOM_ATTRS.GLOBAL_SEARCH_HOST}])>div:not(:has(>
 .${CLS.WS_PILL_UNREAD}[data-recent="true"]{box-shadow:0 0 0 1.5px color-mix(in srgb,var(--dsw-alias-state-success-primary,#2f8f4e) 18%,transparent)}
 .${CLS.WS_PILL_UNREAD}::before{content:"";width:5px;height:5px;border-radius:50%;flex:none;background:currentColor}
 
-[${DOM_ATTRS.MESSAGES_HOST}]{container-type:inline-size;display:flex;flex-direction:column;min-height:100%;padding-bottom:24px;box-sizing:border-box}
-[${DOM_ATTRS.NATIVE_LIST_AREA_ATTR}][${DOM_ATTRS.VIEW}="${DOM_ATTRS.VIEW_MESSAGES}"] [${DOM_ATTRS.MESSAGES_HOST}]{animation:dswb-fade-in 140ms ease-out}
+[${DOM_ATTRS.MESSAGES_HOST}]{display:none}
+[${DOM_ATTRS.NATIVE_LIST_AREA_ATTR}][${DOM_ATTRS.VIEW}="${DOM_ATTRS.VIEW_MESSAGES}"] [${DOM_ATTRS.MESSAGES_HOST}]{container-type:inline-size;display:flex;flex-direction:column;min-height:100%;padding-bottom:24px;box-sizing:border-box;animation:dswb-fade-in 140ms ease-out}
 .${CLS.MSG_ROOT}{display:flex;flex-direction:column;gap:4px}
 .${CLS.MSG_BAR}{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 10px 5px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
 .${CLS.MSG_BAR_META}{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

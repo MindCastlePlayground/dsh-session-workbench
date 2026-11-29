@@ -1,5 +1,4 @@
 import { performance } from 'node:perf_hooks'
-import { setTimeout as delay } from 'node:timers/promises'
 import { historyPage, messageTurn, recentTurn, sessionTitle } from './history.js'
 
 import { failure, LIMIT, MESSAGE, PROJECT_ID, register, SESSION_ID } from '../tools.js'
@@ -9,6 +8,9 @@ export const coordinationServices = ['tools', 'agents', 'sessions', 'sessionQuer
 
 const MAX_WAIT = 120_000
 const MAX_HISTORY = 20
+const POLL_MS = 250
+const FALLBACK_POLL_MS = 2000
+const WAKE_EVENTS = new Set(['turn/end', 'user/message', 'turn/start'])
 const OUTCOME = {
   IDLE: 'idle',
   INACTIVE: 'inactive',
@@ -16,6 +18,101 @@ const OUTCOME = {
   SETTLED: 'settled',
   UNCONFIRMED: 'unconfirmed',
   TIMEOUT: 'timeout',
+}
+
+function sessionIdOf(target) {
+  if (typeof target === 'string') return target
+  return target?.id ?? target?.header?.id ?? null
+}
+
+function createWaitHub(ctx) {
+  const listeners = new Map()
+  const notify = (id) => {
+    const set = listeners.get(id)
+    if (!set) return
+    for (const wake of [...set]) wake()
+  }
+  const hasEvents = typeof ctx.on === 'function'
+  if (hasEvents) {
+    ctx.on('session/event', (session, event) => {
+      const id = sessionIdOf(session)
+      if (!id) return
+      if (!event?.type || WAKE_EVENTS.has(event.type)) notify(id)
+    })
+    ctx.on('session/disposed', (session) => {
+      const id = sessionIdOf(session)
+      if (id) notify(id)
+    })
+  }
+  return {
+    hasEvents,
+    subscribe(id, wake) {
+      let set = listeners.get(id)
+      if (!set) {
+        set = new Set()
+        listeners.set(id, set)
+      }
+      set.add(wake)
+      return () => {
+        set.delete(wake)
+        if (set.size === 0) listeners.delete(id)
+      }
+    },
+  }
+}
+
+function waitForChange({ id, hub, agent, running, armedWhenIdle, waitMs, signal }) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason)
+      return
+    }
+    const startedAt = performance.now()
+    let settled = false
+    let timer
+    let unsubscribe
+    let whenIdleResolved = false
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer)
+      unsubscribe?.()
+      signal.removeEventListener('abort', onAbort)
+    }
+    const finish = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve({ whenIdleResolvedFast: whenIdleResolved && performance.now() - startedAt < 5 })
+    }
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(signal.reason)
+    }
+
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (hub.hasEvents) unsubscribe = hub.subscribe(id, finish)
+
+    let usedWhenIdle = false
+    if (running && !armedWhenIdle && typeof agent?.whenIdle === 'function') {
+      try {
+        const idle = agent.whenIdle()
+        if (idle && typeof idle.then === 'function') {
+          usedWhenIdle = true
+          const onIdle = () => {
+            whenIdleResolved = true
+            finish()
+          }
+          idle.then(onIdle, onIdle)
+        }
+      } catch {
+        // Ignore synchronous whenIdle failures; fallback timer remains armed.
+      }
+    }
+
+    const fallbackCap = hub.hasEvents || usedWhenIdle ? FALLBACK_POLL_MS : POLL_MS
+    timer = setTimeout(finish, Math.max(0, Math.min(fallbackCap, waitMs)))
+  })
 }
 
 async function peerDirectory(ctx, caller, id, projectId, signal) {
@@ -71,6 +168,7 @@ function addWait(waits, caller, target) {
 
 export function applyCoordination(ctx) {
   const waits = new Map()
+  const hub = createWaitHub(ctx)
 
   register(ctx, 'session_list',
     'Find other independent sessions in the current workspace or selected project for a task requiring cross-session collaboration. The result includes your own session ID for replies.',
@@ -157,11 +255,14 @@ export function applyCoordination(ctx) {
       const directory = await peerDirectory(ctx, caller, id, project, signal)
       await findSession(ctx, id, directory, signal)
       let stop
+      let lastScan
+      let suppressedWhenIdleAgent = null
       const deadline = performance.now() + timeout
       try {
         while (true) {
           signal.throwIfAborted()
           const current = state(ctx, id)
+          if (current !== 'running') suppressedWhenIdleAgent = null
           const live = ctx.sessions.get(id)
           if (live) assertSession(id, live.header, directory)
           let outcome
@@ -177,7 +278,13 @@ export function applyCoordination(ctx) {
           } else {
             // A cold target is observed once. A live target uses its in-memory log.
             const { events, inherited } = await observe(ctx, directory, id, signal)
-            details = messageTurn(events, inherited, message, caller.id)
+            const tailSeq = events.length > 0 ? events[events.length - 1]?.seq : undefined
+            if (lastScan && lastScan.length === events.length && lastScan.inherited === inherited && lastScan.tailSeq === tailSeq) {
+              details = lastScan.details
+            } else {
+              details = messageTurn(events, inherited, message, caller.id)
+              lastScan = { length: events.length, inherited, tailSeq, details }
+            }
             const now = state(ctx, id)
             if (details?.turn_end_seq !== undefined) outcome = OUTCOME.SETTLED
             else if (now === OUTCOME.INACTIVE || now === OUTCOME.ARCHIVED) outcome = now
@@ -195,7 +302,17 @@ export function applyCoordination(ctx) {
             }
           }
           stop ??= addWait(waits, caller.id, id)
-          await delay(Math.min(250, remaining), undefined, { signal })
+          const targetAgent = ctx.agents.get(id)
+          const { whenIdleResolvedFast } = await waitForChange({
+            id,
+            hub,
+            agent: targetAgent,
+            running: state(ctx, id) === 'running',
+            armedWhenIdle: suppressedWhenIdleAgent === targetAgent,
+            waitMs: remaining,
+            signal,
+          })
+          if (whenIdleResolvedFast) suppressedWhenIdleAgent = targetAgent
         }
       } finally {
         stop?.()
