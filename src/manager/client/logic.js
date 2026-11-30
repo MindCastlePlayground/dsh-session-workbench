@@ -1039,14 +1039,16 @@ export function matchPointToActionSlot(points, slotProps) {
     chatNodeMessageId(node) ||
     null
   const rawTurn =
-    (Number.isSafeInteger(slotProps.turn) && slotProps.turn) ||
-    (Number.isSafeInteger(slotProps.turnNumber) && slotProps.turnNumber) ||
-    (slotProps.turn && Number.isSafeInteger(slotProps.turn.turn) && slotProps.turn.turn) ||
-    chatNodeTurn(node)
+    Number.isSafeInteger(slotProps.turn) ? slotProps.turn
+      : Number.isSafeInteger(slotProps.turnNumber) ? slotProps.turnNumber
+        : (slotProps.turn && Number.isSafeInteger(slotProps.turn.turn)) ? slotProps.turn.turn
+          : chatNodeTurn(node)
   const slotTurn = Number.isSafeInteger(rawTurn) ? rawTurn : null
   const slotEndSeq =
     (Number.isSafeInteger(slotProps.endSeq) ? slotProps.endSeq : null) ??
     (Number.isSafeInteger(slotProps.turnEndSeq) ? slotProps.turnEndSeq : null) ??
+    (Number.isSafeInteger(slotProps.atSeq) ? slotProps.atSeq : null) ??
+    (Number.isSafeInteger(slotProps.seq) ? slotProps.seq : null) ??
     chatNodeEndSeq(node)
 
   if (slotMsgId) {

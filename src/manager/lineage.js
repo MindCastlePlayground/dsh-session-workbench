@@ -205,7 +205,11 @@ export function groupBranchPoints(events, branches) {
     }
     const point = cuts.get(event.seq)
     if (point && event.type === 'user/message') point.messageId = event.data?.id ?? null
-    if (point && event.type === 'assistant/message') point.messageId = event.data?.message?.id ?? null
+    if (point && event.type === 'assistant/message') {
+      point.messageId = event.data?.message?.id ?? null
+      if (Number.isSafeInteger(event.data?.turn)) point.turn = event.data.turn
+      else if (Number.isSafeInteger(turn)) point.turn = turn
+    }
     if (point && Number.isSafeInteger(turn) && event.type === 'turn/end' && event.data?.turn === turn) {
       point.turn = turn
       point.messageId = messageId
@@ -216,4 +220,147 @@ export function groupBranchPoints(events, branches) {
     }
   }
   return { points: [...cuts.values()].sort((a, b) => a.atSeq - b.atSeq), unanchored }
+}
+
+const RELATION_PRIORITY = { parent: 0, source: 1, child: 2, branch: 3 }
+
+/**
+ * Collect all sessions in the same fork family that share an exact branch point
+ * with `sessionId`, regardless of which session in the family each branch was
+ * forked from.
+ *
+ * Uses the tree bottleneck invariant: two sessions U and V in a fork tree share
+ * the exact prefix `0 .. min(inheritedEventCount along path U<->V) - 1`.
+ * A fork cut `(P -> C, count)` belongs to `sessionId`'s message at `count - 1`
+ * if and only if `sharedCount(sessionId, C) >= count`.
+ *
+ * Deleted/hidden intermediate parents are preserved as virtual graph nodes so
+ * sibling forks still link to each other even if their shared parent was removed.
+ */
+export function collectFamilyBranchPoints(sessionId, familySessions, sourceEvents) {
+  const sid = sessionId == null ? '' : String(sessionId)
+  if (!sid || !Array.isArray(familySessions) || !familySessions.length) {
+    return { points: [], unanchored: [] }
+  }
+
+  const byId = new Map()
+  for (const raw of familySessions) {
+    if (!raw || typeof raw !== 'object' || raw.id == null) continue
+    const id = String(raw.id)
+    byId.set(id, {
+      id,
+      parentSession: typeof raw.parentSession === 'string' && raw.parentSession ? raw.parentSession : null,
+      inheritedEventCount: Number.isSafeInteger(raw.inheritedEventCount) ? raw.inheritedEventCount : null,
+      title: typeof raw.title === 'string' ? raw.title : '',
+      cwd: typeof raw.cwd === 'string' ? raw.cwd : null,
+      workspaceId: raw.workspaceId ?? null,
+      createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : null,
+    })
+  }
+
+  // Build undirected weighted adjacency list (weight = inheritedEventCount).
+  const adj = new Map()
+  const addEdge = (a, b, weight) => {
+    if (!adj.has(a)) adj.set(a, [])
+    adj.get(a).push({ to: b, weight })
+  }
+  for (const s of byId.values()) {
+    if (!s.parentSession || s.parentSession === s.id) continue
+    if (!Number.isSafeInteger(s.inheritedEventCount) || s.inheritedEventCount <= 0) continue
+    addEdge(s.id, s.parentSession, s.inheritedEventCount)
+    addEdge(s.parentSession, s.id, s.inheritedEventCount)
+  }
+
+  // Compute maximum shared prefix length from `sid` to every reachable node.
+  const shared = new Map([[sid, Number.POSITIVE_INFINITY]])
+  const queue = [sid]
+  while (queue.length) {
+    const u = queue.shift()
+    const cap = shared.get(u)
+    for (const edge of adj.get(u) || []) {
+      const nextCap = Math.min(cap, edge.weight)
+      if (nextCap > (shared.get(edge.to) ?? 0)) {
+        shared.set(edge.to, nextCap)
+        queue.push(edge.to)
+      }
+    }
+  }
+
+  const self = byId.get(sid) || null
+  const cutPeers = new Map() // inheritedEventCount -> Map<peerId, { peer, relation }>
+  const unanchoredBranches = []
+
+  const registerPeer = (count, peer, relation) => {
+    if (!peer || peer.id === sid) return
+    let peers = cutPeers.get(count)
+    if (!peers) {
+      peers = new Map()
+      cutPeers.set(count, peers)
+    }
+    const existing = peers.get(peer.id)
+    if (!existing || RELATION_PRIORITY[relation] < RELATION_PRIORITY[existing.relation]) {
+      peers.set(peer.id, { peer, relation })
+    }
+  }
+
+  const relationFor = (peer, count, edgeParentId) => {
+    if (self && self.parentSession === peer.id && self.inheritedEventCount === count) return 'parent'
+    if (peer.parentSession === sid && peer.inheritedEventCount === count) return 'child'
+    if (peer.id === edgeParentId) return 'source'
+    return 'branch'
+  }
+
+  for (const s of byId.values()) {
+    if (!s.parentSession || s.parentSession === s.id) continue
+    const count = s.inheritedEventCount
+    if (!Number.isSafeInteger(count) || count <= 0) {
+      // Preserve existing unanchored disclosure for direct children with missing/invalid cut.
+      if (s.parentSession === sid) {
+        unanchoredBranches.push({
+          inheritedEventCount: count,
+          child: {
+            id: s.id,
+            title: s.title,
+            cwd: s.cwd,
+            workspaceId: s.workspaceId,
+            relation: 'child',
+          },
+        })
+      }
+      continue
+    }
+    if ((shared.get(s.id) ?? 0) < count) continue
+
+    registerPeer(count, s, relationFor(s, count, s.parentSession))
+    const parentPeer = byId.get(s.parentSession)
+    if (parentPeer) {
+      registerPeer(count, parentPeer, relationFor(parentPeer, count, s.parentSession))
+    }
+  }
+
+  const branches = [...unanchoredBranches]
+  for (const [count, peersMap] of cutPeers.entries()) {
+    const ordered = [...peersMap.values()].sort((a, b) => {
+      const rp = RELATION_PRIORITY[a.relation] - RELATION_PRIORITY[b.relation]
+      if (rp !== 0) return rp
+      const ta = a.peer.createdAt ?? Number.POSITIVE_INFINITY
+      const tb = b.peer.createdAt ?? Number.POSITIVE_INFINITY
+      if (ta !== tb) return ta - tb
+      return a.peer.id.localeCompare(b.peer.id)
+    })
+    for (const { peer, relation } of ordered) {
+      branches.push({
+        inheritedEventCount: count,
+        child: {
+          id: peer.id,
+          title: peer.title,
+          cwd: peer.cwd,
+          workspaceId: peer.workspaceId,
+          relation,
+        },
+      })
+    }
+  }
+
+  return groupBranchPoints(Array.isArray(sourceEvents) ? sourceEvents : [], branches)
 }

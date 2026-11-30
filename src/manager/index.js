@@ -29,7 +29,7 @@ import { createPersistenceAdapter } from './compat/persistence.js'
 import { detectCapabilities, requireCapability } from './compat/capabilities.js'
 import { pathOwnsSession } from './path-guard.js'
 import { purgeSessionArtifacts, moveSessionToCwd } from './handle-era-ops.js'
-import { classifyLineage, groupBranchPoints, emptyScanCandidate, isEmptyEventTypes, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
+import { classifyLineage, collectFamilyBranchPoints, emptyScanCandidate, isEmptyEventTypes, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
 import { cachedTitleOf, readCachedHints } from './projection-hints.js'
 import { trackAgentHandles } from './agent-handles.js'
 
@@ -2224,43 +2224,98 @@ export function apply(ctx) {
     const query = ctx.get('sessionQuery')
     const trash = await readTrashStore()
     const hidden = new Set([...(trash.purgedSessionIds ?? []), ...(trash.items ?? []).map(item => item.sessionId)])
-    const children = new Map()
+    const visible = new Map()
     const collect = (header, session) => {
-      if (header?.parentSession === sid && header.origin !== 'subagent' && !hidden.has(header.id)) {
-        children.set(header.id, { header, session })
-      }
+      if (!header || !header.id || header.origin === 'subagent' || hidden.has(header.id)) return
+      const id = String(header.id)
+      const prev = visible.get(id)
+      visible.set(id, { header, session: session || prev?.session || null })
     }
     for (const entry of await persistence.listEntries()) collect(entry.header)
     for (const session of live?.list?.() ?? []) collect(session.header, session)
-    if (!children.size) return { points: [], unanchored: [] }
+
+    // Build undirected adjacency across the fork family (including virtual nodes
+    // for deleted/hidden intermediate parents so sibling forks remain linked).
+    const adj = new Map()
+    const link = (a, b) => {
+      if (!a || !b || a === b) return
+      if (!adj.has(a)) adj.set(a, new Set())
+      if (!adj.has(b)) adj.set(b, new Set())
+      adj.get(a).add(b)
+      adj.get(b).add(a)
+    }
+    for (const [id, { header }] of visible.entries()) {
+      const parent = typeof header.parentSession === 'string' && header.parentSession ? header.parentSession : null
+      if (parent) link(id, parent)
+    }
+
+    const FAMILY_LIMIT = 200
+    const component = new Set([sid])
+    const queue = [sid]
+    while (queue.length && component.size < FAMILY_LIMIT) {
+      const cur = queue.shift()
+      for (const next of adj.get(cur) || []) {
+        if (component.has(next)) continue
+        component.add(next)
+        queue.push(next)
+        if (component.size >= FAMILY_LIMIT) break
+      }
+    }
+
+    const rows = []
+    for (const id of component) {
+      const row = visible.get(id)
+      if (row) rows.push({ id, ...row })
+    }
+    const otherVisible = rows.filter(r => r.id !== sid)
+    if (!otherVisible.length) return { points: [], unanchored: [] }
 
     const workspaces = new Map(w.list().map(entity => [entity.path, entity.id]))
     const read = (id) => query?.readSession ? query.readSession(id) : persistence.readSession(id, 0)
-    const branches = []
-    const rows = [...children.values()]
+    const source = await read(sid)
+
+    const familySessions = []
     for (let offset = 0; offset < rows.length; offset += 8) {
-      const batch = await Promise.all(rows.slice(offset, offset + 8).map(async ({ header, session }) => {
+      const batch = await Promise.all(rows.slice(offset, offset + 8).map(async ({ id, header, session }) => {
         const cwd = header.cwd ?? null
-        const meta = metaCache.peek?.(header.id)
-        const title = authorityTitleCache.get(header.id) ?? meta?.title ?? header.title ?? ''
-        const child = { id: header.id, title, cwd, workspaceId: workspaces.get(cwd) ?? null }
+        const parentSession = typeof header.parentSession === 'string' && header.parentSession ? header.parentSession : null
+        const meta = metaCache.peek?.(id)
+        let title = authorityTitleCache.get(id) ?? meta?.title ?? header.title ?? ''
+        const base = {
+          id,
+          parentSession,
+          title,
+          cwd,
+          workspaceId: workspaces.get(cwd) ?? null,
+          createdAt: Number.isFinite(header.createdAt) ? header.createdAt : null,
+        }
+        if (id === sid) {
+          const count = session?.inheritedEventCount ?? source?.inheritedEventCount
+          if (!title && Array.isArray(source?.events)) {
+            const titleEvent = source.events.findLast(event => event.type === 'session/title')
+            base.title = titleEvent?.data?.title ?? ''
+          }
+          return { ...base, inheritedEventCount: count }
+        }
         try {
           const count = session?.inheritedEventCount
-          if (Number.isSafeInteger(count) && title) return { child, inheritedEventCount: count }
-          const log = await read(header.id)
-          if (!title) {
+          // Root sessions without parentSession do not have an inheritedEventCount cut.
+          if (!parentSession && title) return { ...base, inheritedEventCount: null }
+          if (parentSession && Number.isSafeInteger(count) && title) return { ...base, inheritedEventCount: count }
+          const log = await read(id)
+          if (!title && Array.isArray(log?.events)) {
             const titleEvent = log.events.findLast(event => event.type === 'session/title')
-            child.title = titleEvent?.data?.title ?? ''
+            base.title = titleEvent?.data?.title ?? ''
           }
-          return { child, inheritedEventCount: count ?? log.inheritedEventCount }
+          return { ...base, inheritedEventCount: count ?? log?.inheritedEventCount ?? null }
         } catch {
-          return { child }
+          return { ...base, inheritedEventCount: null }
         }
       }))
-      branches.push(...batch)
+      familySessions.push(...batch)
     }
-    const source = await read(sid)
-    return groupBranchPoints(source.events, branches)
+
+    return collectFamilyBranchPoints(sid, familySessions, source?.events ?? [])
   }
 
   const routeHandlers = new Map()

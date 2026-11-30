@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { analyzeMoveSource, filterMoveWorkspaces, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, splitSessionIdPrefix, summarizeBatchMoveResult } from '../src/manager/client/logic.js'
-import { aliveSessionCount, applyTagFilter, ascBranchTime, authoritativeTitleForFirstPaint, branchTimeKey, canDropOnWorkspace, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, matchWorkspaceFilter, moveNoticeText, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, remainingRows, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, tagDeleteConfirm, titleBackfillDecision, TOAST_MAX_MS, TOAST_MIN_MS, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from '../src/manager/client/logic.js'
+import { aliveSessionCount, applyTagFilter, ascBranchTime, authoritativeTitleForFirstPaint, branchTimeKey, canDropOnWorkspace, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, matchPointToActionSlot, matchWorkspaceFilter, moveNoticeText, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, remainingRows, resolveBranchPointAnchor, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, tagDeleteConfirm, titleBackfillDecision, TOAST_MAX_MS, TOAST_MIN_MS, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from '../src/manager/client/logic.js'
 
 test('blocks the current workspace only when all selected sessions are already there', () => {
   const a = { workspacePath: '/source/' }
@@ -999,4 +999,28 @@ test('formatStorageBytes handles zero, readable units, and invalid inputs withou
   assert.equal(formatStorageBytes(512), '512 B')
   assert.equal(formatStorageBytes(1536), '1.5 KB')
   assert.equal(formatStorageBytes(2.4 * 1024 * 1024), '2.4 MB')
+})
+
+test('matchPointToActionSlot matches turn 0, messageId, and seq without falsy-zero bug', () => {
+  const p0 = { atSeq: 2, turn: 0, messageId: 'm0', children: [{ id: 'b1' }] }
+  const p2 = { atSeq: 8, turn: 2, messageId: 'm2', children: [{ id: 'b2' }] }
+  assert.equal(matchPointToActionSlot([p0, p2], { turn: 0 }), p0)
+  assert.equal(matchPointToActionSlot([p0, p2], { messageId: 'm2' }), p2)
+  assert.equal(matchPointToActionSlot([p0, p2], { seq: 8 }), p2)
+  assert.equal(matchPointToActionSlot([p0, p2], { turn: 0, messageId: 'other' }), null)
+})
+
+test('resolveBranchPointAnchor locates target message by messageId or closed turn tail for cross-session jump', () => {
+  const nodes = new Map([
+    ['k1', { key: 'k1', kind: 'assistant-step', data: { message: { id: 'm1' } }, location: { kind: 'turn', turn: { turn: 1, status: 'closed', end: { seq: 2 } } } }],
+    ['k2', { key: 'k2', kind: 'assistant-step', location: { kind: 'turn', turn: { turn: 2, status: 'closed', end: { seq: 5 } } } }],
+  ])
+  assert.deepEqual(
+    resolveBranchPointAnchor({ atSeq: 2, turn: 1, messageId: 'm1' }, ['k1', 'k2'], nodes),
+    { nodeKey: 'k1', confidence: 'messageId' },
+  )
+  assert.deepEqual(
+    resolveBranchPointAnchor({ atSeq: 5, turn: 2, messageId: null }, ['k1', 'k2'], nodes),
+    { nodeKey: 'k2', confidence: 'turn-tail' },
+  )
 })

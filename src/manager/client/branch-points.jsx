@@ -19,6 +19,7 @@ import {
   matchPointToActionSlot,
   partitionBranchPoints,
   pathTail,
+  resolveBranchPointAnchor,
   sameWorkspacePath,
   shortId,
 } from './logic.js'
@@ -55,6 +56,7 @@ const BRANCH_POINTS_CSS = `
 .dsm-bp-child:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:-1px}
 .dsm-bp-child-ico{flex:none;color:var(--dsw-alias-state-success-primary,#2f8f4e);display:inline-flex}
 .dsm-bp-child-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.dsm-bp-child-rel{flex:none;padding:1px 6px;border-radius:999px;border:.5px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 35%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 10%,transparent);color:var(--dsw-alias-state-business-primary,#4f6ef7);font-size:10px;font-weight:500}
 .dsm-bp-child-ws{flex:none;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 6px;border-radius:999px;border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary);font-size:10.5px}
 .dsm-bp-child-go{flex:none;color:var(--dsw-alias-label-tertiary);font-size:11px}
 .dsm-bp-child:hover .dsm-bp-child-go{color:var(--dsw-alias-state-success-primary,#2f8f4e)}
@@ -174,6 +176,7 @@ export function installBranchPointsIntegration(ctx, {
     reqSeq: 0,
     controller: null,
     slotKeys: new Set(),
+    pendingJump: null,
     listeners: new Set(),
   }
 
@@ -208,6 +211,7 @@ export function installBranchPointsIntegration(ctx, {
     store.unanchored = []
     store.error = null
     store.slotKeys.clear()
+    if (sid == null) store.pendingJump = null
     removeAllDomAnchors()
     emit()
   }
@@ -282,12 +286,11 @@ export function installBranchPointsIntegration(ctx, {
     return pathTail(child.cwd) || child.cwd
   }
 
-  const handleOpenChild = async (child, parentSessionId) => {
-    if (!child || !child.id) return
-    const res = await openSessionById(child.id, parentSessionId)
-    if (res !== 'ok' && typeof notify === 'function') {
-      notify(`无法打开分支「${labelForChild(child)}」，请在左侧会话列表中手动切换`, 'err')
-    }
+  const relationLabel = (child) => {
+    if (!child || typeof child !== 'object') return ''
+    if (child.relation === 'parent') return '源会话'
+    if (child.relation === 'source') return '源'
+    return ''
   }
 
   const loadThroughSeq = (sessionId, seq) => {
@@ -305,11 +308,66 @@ export function installBranchPointsIntegration(ctx, {
     return false
   }
 
+  const handleOpenChild = async (child, parentSessionId, point = null) => {
+    if (!child || !child.id) return
+    const targetId = String(child.id)
+    const hasAnchor = Boolean(
+      point && (
+        Number.isSafeInteger(point.atSeq) ||
+        Number.isSafeInteger(point.turn) ||
+        (typeof point.messageId === 'string' && point.messageId)
+      ),
+    )
+    if (hasAnchor) {
+      store.pendingJump = {
+        sessionId: targetId,
+        atSeq: Number.isSafeInteger(point.atSeq) ? point.atSeq : null,
+        recordIndex: Number.isSafeInteger(point.recordIndex) ? point.recordIndex : null,
+        turn: Number.isSafeInteger(point.turn) ? point.turn : null,
+        messageId: typeof point.messageId === 'string' && point.messageId ? point.messageId : null,
+        requestedAt: Date.now(),
+        loadRequested: false,
+      }
+      emit()
+    } else {
+      store.pendingJump = null
+    }
+
+    let opened = false
+    try {
+      const res = await openSessionById(targetId, parentSessionId)
+      if (res === 'ok') opened = true
+    } catch (e) { /* fall through to uiWorkspace fallback */ }
+    if (!opened) {
+      try {
+        const ui = ctx.get('uiWorkspace')
+        if (ui && typeof ui.openSession === 'function') {
+          ui.openSession(targetId)
+          opened = true
+        }
+      } catch (e) { /* fall through */ }
+    }
+    if (!opened) {
+      if (store.pendingJump && store.pendingJump.sessionId === targetId) store.pendingJump = null
+      if (typeof notify === 'function') {
+        notify(`无法打开分支「${labelForChild(child)}」，请在左侧会话列表中手动切换`, 'err')
+      }
+      return
+    }
+    if (hasAnchor && Number.isSafeInteger(point.atSeq)) {
+      if (loadThroughSeq(targetId, point.atSeq) && store.pendingJump && store.pendingJump.sessionId === targetId) {
+        store.pendingJump.loadRequested = true
+      }
+    }
+  }
+
   const scrollToAnchoredNode = (nodeKey) => {
     const row = findMainChatRow(nodeKey)
     if (!row) return false
     try {
-      row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      const reduced = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      row.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' })
       row.classList.add('dsm-bp-flash')
       setTimeout(() => row.classList.remove('dsm-bp-flash'), 1200)
       return true
@@ -418,6 +476,7 @@ export function installBranchPointsIntegration(ctx, {
             <div className="dsm-bp-list">
               {matchedPoint.children.map((child) => {
                 const ws = crossProjectLabel(child, sourceCwd)
+                const rel = relationLabel(child)
                 const title = labelForChild(child)
                 return (
                   <button
@@ -427,11 +486,12 @@ export function installBranchPointsIntegration(ctx, {
                     title={child.cwd ? `${title} · ${child.cwd}` : title}
                     onClick={() => {
                       setOpen(false)
-                      handleOpenChild(child, sid)
+                      handleOpenChild(child, sid, matchedPoint)
                     }}
                   >
                     <span className="dsm-bp-child-ico"><ForkIcon size={12} /></span>
                     <span className="dsm-bp-child-title">{title}</span>
+                    {rel && <span className="dsm-bp-child-rel">{rel}</span>}
                     {ws && <span className="dsm-bp-child-ws" title={child.cwd}>{ws}</span>}
                     <span className="dsm-bp-child-go" aria-hidden="true">↗</span>
                   </button>
@@ -490,7 +550,7 @@ export function installBranchPointsIntegration(ctx, {
       try {
         if (typeof ctx.on === 'function') {
           const off = ctx.on('session/created', (session) => {
-            if (session && session.header && String(session.header.parentSession || '') === sid && session.header.origin !== 'subagent') {
+            if (session && session.header && session.header.parentSession && session.header.origin !== 'subagent') {
               scheduleRefresh()
             }
           })
@@ -528,6 +588,58 @@ export function installBranchPointsIntegration(ctx, {
       }
     }, [sid])
 
+    // Complete pending cross-session jump to the exact shared branch message.
+    useEffect(() => {
+      const pending = store.pendingJump
+      if (!sid || !pending || pending.sessionId !== sid) return undefined
+      if (Date.now() - pending.requestedAt > 15000) {
+        if (store.pendingJump === pending) store.pendingJump = null
+        return undefined
+      }
+
+      let cancelled = false
+      let rafId = 0
+      let retryTimer = null
+      let attempts = 0
+
+      const tryScroll = (nodeKey) => {
+        if (cancelled) return
+        if (scrollToAnchoredNode(nodeKey)) {
+          if (store.pendingJump === pending) store.pendingJump = null
+          return
+        }
+        attempts += 1
+        if (attempts < 30 && typeof requestAnimationFrame === 'function') {
+          rafId = requestAnimationFrame(() => tryScroll(nodeKey))
+        } else if (store.pendingJump === pending) {
+          store.pendingJump = null
+        }
+      }
+
+      const resolved = resolveBranchPointAnchor(pending, order, nodes)
+      if (resolved && resolved.nodeKey) {
+        tryScroll(resolved.nodeKey)
+      } else if (Number.isSafeInteger(pending.atSeq) && !pending.loadRequested) {
+        const triggerLoad = (triesLeft) => {
+          if (cancelled || store.pendingJump !== pending) return
+          if (loadThroughSeq(sid, pending.atSeq)) {
+            pending.loadRequested = true
+            return
+          }
+          if (triesLeft > 0) {
+            retryTimer = setTimeout(() => triggerLoad(triesLeft - 1), 150)
+          }
+        }
+        triggerLoad(10)
+      }
+
+      return () => {
+        cancelled = true
+        if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+        if (retryTimer) clearTimeout(retryTimer)
+      }
+    }, [sid, order, nodes, store.pendingJump])
+
     const activeData = store.sessionId === sid
       ? { points: store.points, unanchored: store.unanchored }
       : { points: [], unanchored: [] }
@@ -550,7 +662,7 @@ export function installBranchPointsIntegration(ctx, {
         const { point, pointKey } = item
         const kids = Array.isArray(point.children) ? point.children : []
         const isOpen = openInlineKeysRef.current.has(pointKey)
-        const sig = `${pointKey}|${isOpen ? 1 : 0}|${kids.map((c) => `${c.id}:${labelForChild(c)}:${c.cwd || ''}`).join(';')}`
+        const sig = `${pointKey}|${isOpen ? 1 : 0}|${kids.map((c) => `${c.id}:${c.relation || ''}:${labelForChild(c)}:${c.cwd || ''}`).join(';')}`
         if (container.dataset.dsmBpSig === sig) return
         container.dataset.dsmBpSig = sig
         container.textContent = ''
@@ -597,6 +709,7 @@ export function installBranchPointsIntegration(ctx, {
             rowBtn.type = 'button'
             rowBtn.className = 'dsm-bp-child'
             const title = labelForChild(child)
+            const rel = relationLabel(child)
             const ws = crossProjectLabel(child, sourceCwd)
             rowBtn.title = child.cwd ? `${title} · ${child.cwd}` : title
             const ico = document.createElement('span')
@@ -607,6 +720,12 @@ export function installBranchPointsIntegration(ctx, {
             nameEl.className = 'dsm-bp-child-title'
             nameEl.textContent = title
             rowBtn.appendChild(nameEl)
+            if (rel) {
+              const relEl = document.createElement('span')
+              relEl.className = 'dsm-bp-child-rel'
+              relEl.textContent = rel
+              rowBtn.appendChild(relEl)
+            }
             if (ws) {
               const wsEl = document.createElement('span')
               wsEl.className = 'dsm-bp-child-ws'
@@ -621,7 +740,9 @@ export function installBranchPointsIntegration(ctx, {
             rowBtn.appendChild(goEl)
             rowBtn.addEventListener('click', (e) => {
               e.stopPropagation()
-              handleOpenChild(child, sid)
+              openInlineKeysRef.current.delete(pointKey)
+              renderInlineDisclosure(container, item)
+              handleOpenChild(child, sid, point)
             })
             list.appendChild(rowBtn)
           }
@@ -864,6 +985,7 @@ export function installBranchPointsIntegration(ctx, {
                     <div className="dsm-bp-list">
                       {point.children.map((child) => {
                         const title = labelForChild(child)
+                        const rel = relationLabel(child)
                         const ws = crossProjectLabel(child, sourceCwd)
                         return (
                           <button
@@ -873,11 +995,12 @@ export function installBranchPointsIntegration(ctx, {
                             title={child.cwd ? `${title} · ${child.cwd}` : title}
                             onClick={() => {
                               setOpen(false)
-                              handleOpenChild(child, sid)
+                              handleOpenChild(child, sid, point)
                             }}
                           >
                             <span className="dsm-bp-child-ico"><ForkIcon size={12} /></span>
                             <span className="dsm-bp-child-title">{title}</span>
+                            {rel && <span className="dsm-bp-child-rel">{rel}</span>}
                             {ws && <span className="dsm-bp-child-ws" title={child.cwd}>{ws}</span>}
                             <span className="dsm-bp-child-go" aria-hidden="true">↗</span>
                           </button>
@@ -914,6 +1037,7 @@ export function installBranchPointsIntegration(ctx, {
                     <div className="dsm-bp-list">
                       {point.children.map((child) => {
                         const title = labelForChild(child)
+                        const rel = relationLabel(child)
                         const ws = crossProjectLabel(child, sourceCwd)
                         return (
                           <button
@@ -923,11 +1047,12 @@ export function installBranchPointsIntegration(ctx, {
                             title={child.cwd ? `${title} · ${child.cwd}` : title}
                             onClick={() => {
                               setOpen(false)
-                              handleOpenChild(child, sid)
+                              handleOpenChild(child, sid, point)
                             }}
                           >
                             <span className="dsm-bp-child-ico"><ForkIcon size={12} /></span>
                             <span className="dsm-bp-child-title">{title}</span>
+                            {rel && <span className="dsm-bp-child-rel">{rel}</span>}
                             {ws && <span className="dsm-bp-child-ws" title={child.cwd}>{ws}</span>}
                             <span className="dsm-bp-child-go" aria-hidden="true">↗</span>
                           </button>

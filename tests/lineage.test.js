@@ -4,7 +4,7 @@ import { Readable } from 'node:stream'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { groupBranchPoints, classifyLineage, emptyScanCandidate, isEmptyLogSize, isEmptyEventTypes, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from '../src/manager/lineage.js'
+import { groupBranchPoints, collectFamilyBranchPoints, classifyLineage, emptyScanCandidate, isEmptyLogSize, isEmptyEventTypes, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from '../src/manager/lineage.js'
 
 // ---- 纯函数：空白判定阈值（实测基线见 src/lineage.js 注释）------------------
 
@@ -374,4 +374,96 @@ test('groups every child of an exact fork cut and keeps older uncertain forks se
     ],
     unanchored: [{ id: 'legacy-fork' }],
   })
+})
+
+test('collectFamilyBranchPoints links all sessions branched at the same message regardless of parent', () => {
+  // Topology:
+  //   A (root) has turn 1 (seq 0..2) and turn 2 (seq 3..5)
+  //   B forked from A at seq 2 (inheritedEventCount = 3)
+  //   C forked from B at seq 2 (inheritedEventCount = 3)
+  //   D forked from A at seq 5 (inheritedEventCount = 6)
+  //   E forked from D at seq 2 (inheritedEventCount = 3)
+  //   F forked from B at seq 5 (inheritedEventCount = 6) -- diverged turn 2 on B's branch!
+  const sharedEventsA = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'assistant/message', data: { turn: 1, message: { id: 'm1' } } },
+    { seq: 2, type: 'turn/end', data: { turn: 1 } },
+    { seq: 3, type: 'turn/start', data: { turn: 2 } },
+    { seq: 4, type: 'assistant/message', data: { turn: 2, message: { id: 'm2-A' } } },
+    { seq: 5, type: 'turn/end', data: { turn: 2 } },
+  ]
+  const sharedEventsB = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'assistant/message', data: { turn: 1, message: { id: 'm1' } } },
+    { seq: 2, type: 'turn/end', data: { turn: 1 } },
+    { seq: 3, type: 'turn/start', data: { turn: 2 } },
+    { seq: 4, type: 'assistant/message', data: { turn: 2, message: { id: 'm2-B' } } },
+    { seq: 5, type: 'turn/end', data: { turn: 2 } },
+  ]
+  const family = [
+    { id: 'A', parentSession: null, inheritedEventCount: null, title: 'Root A', cwd: '/w', workspaceId: 'ws1', createdAt: 1 },
+    { id: 'B', parentSession: 'A', inheritedEventCount: 3, title: 'Fork B', cwd: '/w', workspaceId: 'ws1', createdAt: 2 },
+    { id: 'C', parentSession: 'B', inheritedEventCount: 3, title: 'Fork C', cwd: '/w', workspaceId: 'ws1', createdAt: 3 },
+    { id: 'D', parentSession: 'A', inheritedEventCount: 6, title: 'Fork D', cwd: '/w', workspaceId: 'ws1', createdAt: 4 },
+    { id: 'E', parentSession: 'D', inheritedEventCount: 3, title: 'Fork E', cwd: '/w', workspaceId: 'ws1', createdAt: 5 },
+    { id: 'F', parentSession: 'B', inheritedEventCount: 6, title: 'Fork F', cwd: '/w', workspaceId: 'ws1', createdAt: 6 },
+  ]
+
+  // From A:
+  // - at seq 2 (m1): links B, C, D, E (all touched by forks at seq 2); F was forked at seq 5, not seq 2.
+  // - at seq 5 (m2-A): links ONLY D (F diverged at seq 2 so F's seq 5 is m2-B, not m2-A!).
+  const fromA = collectFamilyBranchPoints('A', family, sharedEventsA)
+  assert.equal(fromA.points.length, 2)
+  assert.equal(fromA.points[0].atSeq, 2)
+  assert.equal(fromA.points[0].messageId, 'm1')
+  assert.deepEqual(fromA.points[0].children.map((c) => c.id), ['D', 'B', 'C', 'E'])
+  assert.equal(fromA.points[1].atSeq, 5)
+  assert.equal(fromA.points[1].messageId, 'm2-A')
+  assert.deepEqual(fromA.points[1].children.map((c) => c.id), ['D'])
+
+  // From C (forked from B at seq 2):
+  // - sees B as direct parent ('parent'), A & D as sources, E as sibling/cousin branch!
+  const fromC = collectFamilyBranchPoints('C', family, sharedEventsB.slice(0, 3))
+  assert.equal(fromC.points.length, 1)
+  assert.equal(fromC.points[0].atSeq, 2)
+  assert.equal(fromC.points[0].children[0].id, 'B')
+  assert.equal(fromC.points[0].children[0].relation, 'parent')
+  assert.deepEqual(new Set(fromC.points[0].children.map((c) => c.id)), new Set(['A', 'B', 'D', 'E']))
+
+  // From E (forked from D at seq 2):
+  // - sees D as direct parent ('parent'), plus A, B, C!
+  const fromE = collectFamilyBranchPoints('E', family, sharedEventsA.slice(0, 3))
+  assert.equal(fromE.points.length, 1)
+  assert.equal(fromE.points[0].children[0].id, 'D')
+  assert.equal(fromE.points[0].children[0].relation, 'parent')
+  assert.deepEqual(new Set(fromE.points[0].children.map((c) => c.id)), new Set(['A', 'B', 'C', 'D']))
+
+  // From F (forked from B at seq 5 on B's diverged branch):
+  // - at seq 2 (m1): links A, B, C, D, E!
+  // - at seq 5 (m2-B): links ONLY B (parent), never D or A!
+  const fromF = collectFamilyBranchPoints('F', family, sharedEventsB)
+  assert.equal(fromF.points.length, 2)
+  assert.equal(fromF.points[0].atSeq, 2)
+  assert.deepEqual(new Set(fromF.points[0].children.map((c) => c.id)), new Set(['A', 'B', 'C', 'D', 'E']))
+  assert.equal(fromF.points[1].atSeq, 5)
+  assert.equal(fromF.points[1].messageId, 'm2-B')
+  assert.deepEqual(fromF.points[1].children.map((c) => ({ id: c.id, relation: c.relation })), [{ id: 'B', relation: 'parent' }])
+})
+
+test('collectFamilyBranchPoints keeps sibling forks linked even when their shared parent was deleted', () => {
+  const events = [
+    { seq: 0, type: 'turn/start', data: { turn: 0 } },
+    { seq: 1, type: 'assistant/message', data: { turn: 0, message: { id: 'm0' } } },
+    { seq: 2, type: 'turn/end', data: { turn: 0 } },
+  ]
+  const family = [
+    { id: 'B1', parentSession: 'deleted-parent', inheritedEventCount: 3, title: 'Branch 1', cwd: '/w', workspaceId: null, createdAt: 10 },
+    { id: 'B2', parentSession: 'deleted-parent', inheritedEventCount: 3, title: 'Branch 2', cwd: '/w', workspaceId: null, createdAt: 20 },
+  ]
+  const res = collectFamilyBranchPoints('B1', family, events)
+  assert.equal(res.points.length, 1)
+  assert.equal(res.points[0].atSeq, 2)
+  assert.equal(res.points[0].turn, 0)
+  assert.equal(res.points[0].messageId, 'm0')
+  assert.deepEqual(res.points[0].children.map((c) => c.id), ['B2'])
 })
