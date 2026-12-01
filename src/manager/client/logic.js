@@ -907,6 +907,202 @@ export function buildForkTreeIndex(lineage, excludedIds) {
   return { parentOf, childrenOf, depthOf, descendantsOf }
 }
 
+// —— 侧栏分支家族左侧色条规划（纯函数，无 DOM）——
+// 1. 仅 2+ 个存活成员的普通 fork 家族上色，无分支会话 / 子代理不上色；
+// 2. 一个家族一个颜色，按直接相邻冲突图最小化相邻撞色，无冲突时保持哈希稳定色；
+// 3. 同家族相邻行颜色线无缝相连，不同家族相邻行（即便撞色）断开留隙并收圆角。
+export const FORK_FAMILY_PALETTE = Object.freeze([
+  '#3b82f6', // blue
+  '#f59e0b', // amber
+  '#10b981', // emerald
+  '#ec4899', // rose
+  '#8b5cf6', // violet
+  '#06b6d4', // cyan
+  '#f97316', // orange
+  '#84cc16', // lime
+  '#ef4444', // red
+  '#6366f1', // indigo
+])
+
+function hashFamilyIndex(familyId, mod) {
+  let h = 2166136261
+  const s = String(familyId || '')
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0) % mod
+}
+
+function bumpAdjWeight(adj, a, b) {
+  let inner = adj.get(a)
+  if (!inner) {
+    inner = new Map()
+    adj.set(a, inner)
+  }
+  inner.set(b, (inner.get(b) || 0) + 1)
+}
+
+export function planSidebarForkFamilies(lineage, visibleGroups, { excludedIds, palette } = {}) {
+  const colors = Array.isArray(palette) && palette.length > 0 ? palette : FORK_FAMILY_PALETTE
+  const excluded = excludedIds instanceof Set
+    ? excludedIds
+    : new Set(Array.isArray(excludedIds) ? excludedIds : [])
+  const entries = lineage instanceof Map
+    ? [...lineage.entries()]
+    : (lineage && typeof lineage === 'object' ? Object.entries(lineage) : [])
+
+  const ufParent = new Map()
+  const find = (x) => {
+    let r = x
+    while (ufParent.has(r) && ufParent.get(r) !== r) r = ufParent.get(r)
+    let cur = x
+    while (cur !== r) {
+      const next = ufParent.get(cur)
+      ufParent.set(cur, r)
+      cur = next
+    }
+    return r
+  }
+  const union = (a, b) => {
+    if (!ufParent.has(a)) ufParent.set(a, a)
+    if (!ufParent.has(b)) ufParent.set(b, b)
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) ufParent.set(rb, ra)
+  }
+
+  const parentOf = new Map()
+  const allNodes = new Set()
+  for (const [rawId, info] of entries) {
+    if (!info || typeof info !== 'object') continue
+    if (info.origin === 'subagent') continue
+    const id = String(rawId)
+    const parent = info.parentSession ? String(info.parentSession) : ''
+    if (!id || !parent || parent === id) continue
+    parentOf.set(id, parent)
+    allNodes.add(id)
+    allNodes.add(parent)
+    union(id, parent)
+  }
+
+  const livingByRoot = new Map()
+  const allByRoot = new Map()
+  for (const id of allNodes) {
+    const root = find(id)
+    if (!allByRoot.has(root)) allByRoot.set(root, [])
+    allByRoot.get(root).push(id)
+    if (excluded.has(id)) continue
+    if (!livingByRoot.has(root)) livingByRoot.set(root, [])
+    livingByRoot.get(root).push(id)
+  }
+
+  const familyOf = new Map()
+  for (const [root, living] of livingByRoot.entries()) {
+    if (living.length < 2) continue
+    const members = allByRoot.get(root) || living
+    const roots = members.filter((id) => !parentOf.has(id)).sort()
+    const familyId = roots.length ? roots[0] : [...living].sort()[0]
+    for (const id of living) familyOf.set(id, familyId)
+  }
+
+  const groups = Array.isArray(visibleGroups) ? visibleGroups : []
+  const firstOrder = new Map()
+  const directAdj = new Map()
+  const nearAdj = new Map()
+
+  for (const seq of groups) {
+    if (!Array.isArray(seq)) continue
+    for (let i = 0; i < seq.length; i++) {
+      const id = seq[i] == null ? null : String(seq[i])
+      const fam = id ? (familyOf.get(id) || null) : null
+      if (fam && !firstOrder.has(fam)) firstOrder.set(fam, firstOrder.size)
+      if (!fam) continue
+      if (i > 0) {
+        const prevId = seq[i - 1] == null ? null : String(seq[i - 1])
+        const prevFam = prevId ? (familyOf.get(prevId) || null) : null
+        if (prevFam && prevFam !== fam) {
+          bumpAdjWeight(directAdj, fam, prevFam)
+          bumpAdjWeight(directAdj, prevFam, fam)
+        }
+      }
+      if (i > 1) {
+        const midId = seq[i - 1] == null ? null : String(seq[i - 1])
+        const midFam = midId ? (familyOf.get(midId) || null) : null
+        const prev2Id = seq[i - 2] == null ? null : String(seq[i - 2])
+        const prev2Fam = prev2Id ? (familyOf.get(prev2Id) || null) : null
+        if (!midFam && prev2Fam && prev2Fam !== fam) {
+          bumpAdjWeight(nearAdj, fam, prev2Fam)
+          bumpAdjWeight(nearAdj, prev2Fam, fam)
+        }
+      }
+    }
+  }
+
+  const visibleFamilies = [...firstOrder.keys()].sort((a, b) => {
+    const da = directAdj.get(a) ? directAdj.get(a).size : 0
+    const db = directAdj.get(b) ? directAdj.get(b).size : 0
+    if (db !== da) return db - da
+    return firstOrder.get(a) - firstOrder.get(b)
+  })
+
+  const K = colors.length
+  const colorIndexOf = new Map()
+  const familyColors = new Map()
+  for (const fam of visibleFamilies) {
+    const base = hashFamilyIndex(fam, K)
+    const dNeighbors = directAdj.get(fam)
+    const nNeighbors = nearAdj.get(fam)
+    let bestColor = base
+    let bestCost = Infinity
+    for (let offset = 0; offset < K; offset++) {
+      const c = (base + offset) % K
+      let directScore = 0
+      if (dNeighbors) {
+        for (const [nb, weight] of dNeighbors.entries()) {
+          if (colorIndexOf.get(nb) === c) directScore += weight
+        }
+      }
+      let nearScore = 0
+      if (nNeighbors) {
+        for (const [nb, weight] of nNeighbors.entries()) {
+          if (colorIndexOf.get(nb) === c) nearScore += weight
+        }
+      }
+      const cost = directScore * 10000 + nearScore * 100 + (offset === 0 ? 0 : 1)
+      if (cost < bestCost) {
+        bestCost = cost
+        bestColor = c
+        if (cost === 0) break
+      }
+    }
+    colorIndexOf.set(fam, bestColor)
+    familyColors.set(fam, colors[bestColor])
+  }
+
+  const rows = new Map()
+  const groupPlans = groups.map((seq) => {
+    if (!Array.isArray(seq)) return []
+    return seq.map((raw, i) => {
+      const id = raw == null ? null : String(raw)
+      const fam = id ? (familyOf.get(id) || null) : null
+      if (!fam) return null
+      const prevId = i > 0 && seq[i - 1] != null ? String(seq[i - 1]) : null
+      const nextId = i + 1 < seq.length && seq[i + 1] != null ? String(seq[i + 1]) : null
+      const dec = {
+        familyId: fam,
+        color: familyColors.get(fam),
+        connectTop: !!(prevId && familyOf.get(prevId) === fam),
+        connectBottom: !!(nextId && familyOf.get(nextId) === fam),
+      }
+      rows.set(id, dec)
+      return dec
+    })
+  })
+
+  return { familyOf, familyColors, rows, groupPlans }
+}
+
 // —— 对话内精确分支锚点解析（绝不猜测、绝不用原始序号索引渲染 DOM）——
 
 export function branchPointKey(point) {

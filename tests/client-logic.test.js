@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { analyzeMoveSource, filterMoveWorkspaces, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, splitSessionIdPrefix, summarizeBatchMoveResult } from '../src/manager/client/logic.js'
-import { aliveSessionCount, applyTagFilter, ascBranchTime, authoritativeTitleForFirstPaint, branchTimeKey, canDropOnWorkspace, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, matchPointToActionSlot, matchWorkspaceFilter, moveNoticeText, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, remainingRows, resolveBranchPointAnchor, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, tagDeleteConfirm, titleBackfillDecision, TOAST_MAX_MS, TOAST_MIN_MS, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from '../src/manager/client/logic.js'
+import { aliveSessionCount, applyTagFilter, ascBranchTime, authoritativeTitleForFirstPaint, branchTimeKey, canDropOnWorkspace, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, FORK_FAMILY_PALETTE, matchPointToActionSlot, matchWorkspaceFilter, moveNoticeText, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, planSidebarForkFamilies, remainingRows, resolveBranchPointAnchor, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, tagDeleteConfirm, titleBackfillDecision, TOAST_MAX_MS, TOAST_MIN_MS, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from '../src/manager/client/logic.js'
 
 test('blocks the current workspace only when all selected sessions are already there', () => {
   const a = { workspacePath: '/source/' }
@@ -1023,4 +1023,97 @@ test('resolveBranchPointAnchor locates target message by messageId or closed tur
     resolveBranchPointAnchor({ atSeq: 5, turn: 2, messageId: null }, ['k1', 'k2'], nodes),
     { nodeKey: 'k2', confidence: 'turn-tail' },
   )
+})
+
+test('planSidebarForkFamilies colors only 2+ living fork families and ignores standalone or subagent-only sessions', () => {
+  const lineage = new Map([
+    ['f1-child', { origin: null, parentSession: 'f1-root', delegationDepth: 0, empty: false }],
+    ['f1-grand', { origin: null, parentSession: 'f1-child', delegationDepth: 0, empty: false }],
+    ['sub-1', { origin: 'subagent', parentSession: 'sub-parent', delegationDepth: 1, empty: false }],
+    ['lone-child', { origin: null, parentSession: 'deleted-root', delegationDepth: 0, empty: false }],
+    ['sib-a', { origin: null, parentSession: 'deleted-shared', delegationDepth: 0, empty: false }],
+    ['sib-b', { origin: null, parentSession: 'deleted-shared', delegationDepth: 0, empty: false }],
+  ])
+  const excludedIds = new Set(['deleted-root', 'deleted-shared'])
+  const groups = [['plain', 'sub-parent', 'lone-child', 'f1-root', 'f1-child', 'f1-grand', 'sib-a', 'sib-b']]
+
+  const plan = planSidebarForkFamilies(lineage, groups, { excludedIds })
+
+  assert.equal(plan.rows.has('plain'), false)
+  assert.equal(plan.rows.has('sub-parent'), false)
+  assert.equal(plan.rows.has('lone-child'), false)
+
+  // f1-root -> f1-child -> f1-grand share one family & one color
+  const rRoot = plan.rows.get('f1-root')
+  const rChild = plan.rows.get('f1-child')
+  const rGrand = plan.rows.get('f1-grand')
+  assert.ok(rRoot && rChild && rGrand)
+  assert.equal(rRoot.familyId, 'f1-root')
+  assert.equal(rChild.familyId, 'f1-root')
+  assert.equal(rGrand.familyId, 'f1-root')
+  assert.equal(rRoot.color, rChild.color)
+  assert.equal(rChild.color, rGrand.color)
+  assert.ok(FORK_FAMILY_PALETTE.includes(rRoot.color))
+
+  // sib-a and sib-b share deleted-shared ancestor -> 2 living members -> colored together
+  const rSibA = plan.rows.get('sib-a')
+  const rSibB = plan.rows.get('sib-b')
+  assert.ok(rSibA && rSibB)
+  assert.equal(rSibA.familyId, rSibB.familyId)
+  assert.equal(rSibA.color, rSibB.color)
+  // Directly adjacent to f1-grand -> avoids colliding with f1 color
+  assert.notEqual(rSibA.color, rGrand.color)
+})
+
+test('planSidebarForkFamilies minimizes adjacent family color collisions while keeping one color per family', () => {
+  const lineage = {
+    'a2': { origin: null, parentSession: 'a1' },
+    'b2': { origin: null, parentSession: 'b1' },
+    'c2': { origin: null, parentSession: 'c1' },
+  }
+  const palette = ['#111111', '#222222', '#333333']
+  // Interleaved so A touches B, B touches C, and C touches A
+  const groups = [['a1', 'b1', 'c1', 'a2', 'b2', 'c2']]
+  const plan = planSidebarForkFamilies(lineage, groups, { palette })
+
+  assert.equal(plan.rows.get('a1').color, plan.rows.get('a2').color)
+  assert.equal(plan.rows.get('b1').color, plan.rows.get('b2').color)
+  assert.equal(plan.rows.get('c1').color, plan.rows.get('c2').color)
+  const distinct = new Set([
+    plan.rows.get('a1').color,
+    plan.rows.get('b1').color,
+    plan.rows.get('c1').color,
+  ])
+  assert.equal(distinct.size, 3)
+})
+
+test('planSidebarForkFamilies distinguishes color collisions by line connection and respects visual breaks', () => {
+  const lineage = {
+    'a2': { origin: null, parentSession: 'a1' },
+    'b2': { origin: null, parentSession: 'b1' },
+  }
+  // Force a color collision using a 1-color palette
+  const palette = ['#3b82f6']
+  const groups = [['a1', 'a2', 'b1', 'b2', null, 'b1']]
+  const plan = planSidebarForkFamilies(lineage, groups, { palette })
+  const [dA1, dA2, dB1, dB2, dBreak, dB1AfterBreak] = plan.groupPlans[0]
+
+  // Same color due to forced collision
+  assert.equal(dA1.color, '#3b82f6')
+  assert.equal(dB1.color, '#3b82f6')
+  assert.equal(dBreak, null)
+
+  // Family A rows connect to each other, NOT to Family B
+  assert.equal(dA1.connectTop, false)
+  assert.equal(dA1.connectBottom, true)
+  assert.equal(dA2.connectTop, true)
+  assert.equal(dA2.connectBottom, false)
+
+  // Family B rows connect to each other, NOT to Family A and NOT across visual break
+  assert.equal(dB1.connectTop, false)
+  assert.equal(dB1.connectBottom, true)
+  assert.equal(dB2.connectTop, true)
+  assert.equal(dB2.connectBottom, false)
+  assert.equal(dB1AfterBreak.connectTop, false)
+  assert.equal(dB1AfterBreak.connectBottom, false)
 })

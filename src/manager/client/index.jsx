@@ -11,7 +11,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { aliveSessionCount, analyzeMoveSource, applyTagFilter, buildForkTreeIndex, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
+import { aliveSessionCount, analyzeMoveSource, applyTagFilter, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, planSidebarForkFamilies, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
 import { installBranchPointsIntegration } from './branch-points.jsx'
 import { installHeaderActionsIntegration } from './header-actions.jsx'
 import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.js'
@@ -3367,34 +3367,23 @@ const SIDEBAR_AUG_CSS = `
 .dsm-row-sub{transform:translateX(calc(10px + var(--dsm-indent,0px)));transition:transform .15s ease}
 .dsm-row-sub::before{content:'';position:absolute;left:calc(-6px - var(--dsm-indent,0px));top:0;bottom:0;width:2px;border-radius:1px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 30%,transparent);pointer-events:none}
 .dsm-tag{display:inline-flex;align-items:center;margin-left:auto;padding:1px 7px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-tertiary);font-size:10px;font-weight:500;line-height:15px;flex:none;pointer-events:auto;border:none;cursor:default}
-.dsm-tag-fork{cursor:pointer;background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,transparent);color:var(--dsw-alias-state-success-primary);font-weight:600}
-.dsm-tag-fork:hover{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 20%,transparent)}
-.dsm-forks-badge{appearance:none;display:inline-flex;align-items:center;gap:3px;margin-left:auto;padding:1px 7px;border:.5px solid color-mix(in srgb,var(--dsw-alias-state-success-primary) 34%,transparent);border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 9%,transparent);color:var(--dsw-alias-state-success-primary);font:inherit;font-size:10px;font-weight:600;line-height:15px;cursor:pointer;flex:none;pointer-events:auto;font-variant-numeric:tabular-nums;transition:background-color .14s ease,border-color .14s ease}
-.dsm-forks-badge:hover{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 18%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 55%,transparent)}
-.dsm-forks-badge:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
-.dsm-fork-tree{display:flex;flex-direction:column;gap:2px;margin:2px 6px 6px 18px;padding-left:10px;border-left:1px solid color-mix(in srgb,var(--dsw-alias-state-success-primary) 34%,var(--dsw-alias-border-l2));pointer-events:auto}
-.dsm-fork-row{appearance:none;display:flex;align-items:center;gap:6px;width:100%;min-height:26px;padding:3px 7px;border:none;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;text-align:left;cursor:pointer;position:relative;transition:background-color .14s ease,color .14s ease}
-.dsm-fork-row:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
-.dsm-fork-row:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-1px}
-.dsm-fork-row--active{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary);font-weight:550}
-.dsm-fork-ico{flex:none;color:var(--dsw-alias-state-success-primary);display:inline-flex;opacity:.85}
-.dsm-fork-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsm-fork-ws{flex:none;max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 5px;border-radius:999px;border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-tertiary);font-size:10px;line-height:16px}
-.dsm-fork-arch{flex:none;padding:0 5px;border-radius:999px;border:.5px dashed var(--dsw-alias-border-l3);color:var(--dsw-alias-label-tertiary);font-size:10px;line-height:15px}
-.dsm-row-fork-child{margin-left:var(--dsm-fork-indent,10px);max-width:calc(100% - var(--dsm-fork-indent,10px));box-sizing:border-box;position:relative;transition:margin-left .15s ease}
-.dsm-row-fork-child::before{content:'';position:absolute;left:calc(-6px);top:4px;bottom:4px;width:1.5px;border-radius:1px;background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 38%,transparent);pointer-events:none}
+/* 2+ 成员分支会话家族：左侧细色条标识。同家族相邻行无缝相连，不同家族相邻行
+   （即便撞色）断开留隙并收圆角；无分支会话不上色。 */
+.dsm-row-fork-family{position:relative}
+.dsm-row-fork-family::before{content:'';position:absolute;left:1px;top:5px;bottom:5px;width:2.5px;border-radius:2px;background:var(--dsm-fork-color);pointer-events:none}
+.dsm-row-fork-family.dsm-fork-conn-top::before{top:-1px;border-top-left-radius:0;border-top-right-radius:0}
+.dsm-row-fork-family.dsm-fork-conn-bottom::before{bottom:-1px;border-bottom-left-radius:0;border-bottom-right-radius:0}
 .dsm-row-flash{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px;border-radius:8px;transition:outline-color .6s ease}
 /* 徽标/标签统一显隐（对齐「子代理折叠」的节奏）：默认一律隐藏，维持 DSH
    原生行外观；行被选中（dsm-row-active，paint 按 activeId 刷新）、鼠标悬
    停、键盘聚焦或已展开子代理列表（dsm-row-open）时才出现。display 切换
-   不占位：隐藏时标题拿全宽，悬停时才让位给徽标。分支树徽标 .dsm-forks-badge
-   保持轻度常驻可见，便于一眼识别有子分支的会话。 */
+   不占位：隐藏时标题拿全宽，悬停时才让位给徽标。 */
 [role="treeitem"]>.dsm-kids-badge,[role="treeitem"]>.dsm-tag{display:none}
 [role="treeitem"]:hover>.dsm-kids-badge,[role="treeitem"]:hover>.dsm-tag,
 [role="treeitem"].dsm-row-active>.dsm-kids-badge,[role="treeitem"].dsm-row-active>.dsm-tag,
 [role="treeitem"].dsm-row-open>.dsm-kids-badge,
 [role="treeitem"]:focus-within>.dsm-kids-badge,[role="treeitem"]:focus-within>.dsm-tag{display:inline-flex}
-@media (prefers-reduced-motion:reduce){.dsm-row-sub,.dsm-row-fork-child,.dsm-forks-badge,.dsm-fork-row{transition:none}.dsm-row-flash{transition:none}}
+@media (prefers-reduced-motion:reduce){.dsm-row-sub{transition:none}.dsm-row-flash{transition:none}}
 @media (max-width:640px){.dsm-storage-bar{display:none}.dsm-storage-count{max-width:40%}}
 `
 
@@ -3872,8 +3861,9 @@ function dsmTeardownSidebarAug() {
     try { document.querySelectorAll(sel).forEach((el) => el.remove()) } catch (e) { /* best-effort */ }
   }
   try {
-    document.querySelectorAll('.dsm-row-fork-child,.dsm-row-forks-open,.dsm-row-sub,.dsm-row-open').forEach((row) => {
-      row.classList.remove('dsm-row-fork-child', 'dsm-row-forks-open', 'dsm-row-sub', 'dsm-row-open')
+    document.querySelectorAll('.dsm-row-fork-family,.dsm-fork-conn-top,.dsm-fork-conn-bottom,.dsm-row-fork-child,.dsm-row-forks-open,.dsm-row-sub,.dsm-row-open').forEach((row) => {
+      row.classList.remove('dsm-row-fork-family', 'dsm-fork-conn-top', 'dsm-fork-conn-bottom', 'dsm-row-fork-child', 'dsm-row-forks-open', 'dsm-row-sub', 'dsm-row-open')
+      row.style.removeProperty('--dsm-fork-color')
       row.style.removeProperty('--dsm-fork-indent')
       row.style.removeProperty('--dsm-indent')
     })
@@ -5035,14 +5025,15 @@ function installSidebarStatusDots() {
       dsmSaveManual()
     }
     curActive = activeId
-    // 每次 paint 只聚合一次：父会话 id → 子代理数 + 分支树索引（O(n)，避免每行重算）。
+    // 每次 paint 只聚合一次：父会话 id → 子代理数 + 分支家族色条规划（O(n)，避免每行重算）。
     const purgedNow = dsmLoadPurged()
     const excludedIds = new Set(purgedNow)
     if (dsmTrashIds) for (const tid of dsmTrashIds) excludedIds.add(tid)
-    const forkIndex = buildForkTreeIndex(dsmLineage, excludedIds)
+    const familyExcludedIds = new Set(excludedIds)
     const kidsByParent = (() => {
       const m = new Map()
       for (const [id, info] of dsmLineage.entries()) {
+        if (info.empty && id !== activeId) familyExcludedIds.add(id)
         if (info.origin !== 'subagent' || !info.parentSession) continue
         // 已进回收站 / 已彻底删除的子代理不计数：否则删掉了徽标数字还挂着。
         if (excludedIds.has(id)) continue
@@ -5062,31 +5053,55 @@ function installSidebarStatusDots() {
       }
       return r.parentElement
     }
-    const visibleRowsById = new Map()
-    const rowGroupOf = new Map()
+    const visibleGroups = []
+    const groupIdxByScope = new Map()
+    const rowSlot = new Map()
     rows.forEach((r) => {
+      const scope = rowGroupScope(r)
       const rid = rowId(r)
-      if (!rid || excludedIds.has(rid)) return
+      if (!rid) {
+        // 工作区标题行等非会话 treeitem：断开前后会话行的相邻/连接关系。
+        if (groupIdxByScope.has(scope)) {
+          const seq = visibleGroups[groupIdxByScope.get(scope)]
+          if (seq.length && seq[seq.length - 1] !== null) seq.push(null)
+        }
+        return
+      }
+      if (excludedIds.has(rid)) return
       const liCheck = dsmLineage.get(rid)
       if (liCheck && liCheck.empty && rid !== activeId) return
-      visibleRowsById.set(rid, r)
-      rowGroupOf.set(rid, rowGroupScope(r))
+      let gIdx = groupIdxByScope.get(scope)
+      if (gIdx === undefined) {
+        gIdx = visibleGroups.length
+        groupIdxByScope.set(scope, gIdx)
+        visibleGroups.push([])
+      }
+      const seq = visibleGroups[gIdx]
+      rowSlot.set(r, { groupIdx: gIdx, itemIdx: seq.length })
+      seq.push(rid)
+      // 父行下方已展开子代理容器时，与下一条会话行在视觉上被隔开，不能相连。
+      if ((!liCheck || liCheck.origin !== 'subagent') && kidsByParent.get(rid) && dsmSubsOpen.has(rid)) {
+        seq.push(null)
+      }
     })
-    // 兜底清理：父行被 React 移除 / 复用后残留的子代理 / 分支树容器立刻摘掉，
-    // 避免孤儿容器越堆越多。
+    const forkFamilyPlan = planSidebarForkFamilies(dsmLineage, visibleGroups, { excludedIds: familyExcludedIds })
+    const clearForkVisual = (row) => {
+      row.classList.remove('dsm-row-fork-family', 'dsm-fork-conn-top', 'dsm-fork-conn-bottom', 'dsm-row-fork-child', 'dsm-row-forks-open')
+      if (row.style.getPropertyValue('--dsm-fork-color')) row.style.removeProperty('--dsm-fork-color')
+      if (row.style.getPropertyValue('--dsm-fork-indent')) row.style.removeProperty('--dsm-fork-indent')
+      const staleFork = row.querySelector('[data-dsm-tag="fork"]')
+      if (staleFork) staleFork.remove()
+      const staleForks = row.querySelector('[data-dsm-forks]')
+      if (staleForks) staleForks.remove()
+    }
+    // 兜底清理：父行被 React 移除 / 复用后残留的子代理容器立刻摘掉，
+    // 避免孤儿容器越堆越多；同时清理旧版本可能残留的侧栏分支树容器。
     document.querySelectorAll('[data-dsm-subs]').forEach((box) => {
       const pid = box.getAttribute('data-dsm-subs')
       const prev = box.previousElementSibling
       if (!prev || rowId(prev) !== pid) box.remove()
     })
-    document.querySelectorAll('[data-dsm-fork-tree]').forEach((box) => {
-      const pid = box.getAttribute('data-dsm-fork-tree')
-      let prev = box.previousElementSibling
-      while (prev && prev.getAttribute && prev.getAttribute('data-dsm-subs') === pid) {
-        prev = prev.previousElementSibling
-      }
-      if (!prev || rowId(prev) !== pid) box.remove()
-    })
+    document.querySelectorAll('[data-dsm-fork-tree]').forEach((box) => box.remove())
     rows.forEach((row) => {
       const id = rowId(row)
       if (!id) return
@@ -5102,10 +5117,8 @@ function installSidebarStatusDots() {
         // attributeFilter，不会自触发重绘。
         if (row.getAttribute(DSM_HIDDEN_ATTR) !== 'trash') row.setAttribute(DSM_HIDDEN_ATTR, 'trash')
         const d = row.querySelector('[' + DOT + ']'); if (d) d.remove()
-        row.classList.remove('dsm-row-fork-child', 'dsm-row-forks-open')
-        row.style.removeProperty('--dsm-fork-indent')
+        clearForkVisual(row)
         dsmDropSubList(row, id)
-        dsmDropForkTree(row, id)
         return
       }
       // ---- 血缘分层披露（issue #6）--------------------------------------
@@ -5125,12 +5138,11 @@ function installSidebarStatusDots() {
       // React 会复用行 DOM：每次先按当前 id 重置血缘视觉，再按需加回。
       // classList 的 add/remove 对已处于目标状态的行是无操作（不触发
       // MutationObserver），徽标节点只允许「缺失才创建」。
-      row.classList.remove('dsm-row-sub', 'dsm-row-fork-child')
+      row.classList.remove('dsm-row-sub')
       // 选中行标记：徽标/标签的「选中才显示」靠它驱动（CSS 侧）。
       // toggle 同值时不动 DOM 属性，不会触发 MutationObserver。
       row.classList.toggle('dsm-row-active', id === activeId)
-      row.style.removeProperty('--dsm-indent')
-      row.style.removeProperty('--dsm-fork-indent')
+      if (row.style.getPropertyValue('--dsm-indent')) row.style.removeProperty('--dsm-indent')
       let hideLineage = false
       if (li && isSub) {
         row.classList.add('dsm-row-sub')
@@ -5144,58 +5156,32 @@ function installSidebarStatusDots() {
         if (row.style.display !== 'none') row.style.display = 'none'
         if (row.getAttribute(DSM_HIDDEN_ATTR) !== 'empty') row.setAttribute(DSM_HIDDEN_ATTR, 'empty')
         const d = row.querySelector('[' + DOT + ']'); if (d) d.remove()
-        row.classList.remove('dsm-row-forks-open')
+        clearForkVisual(row)
         dsmDropSubList(row, id)
-        dsmDropForkTree(row, id)
         return
       }
       if (row.style.display === 'none') row.style.display = ''
       // 行重新可见（已从回收站恢复 / 空白状态消失 / 成为当前会话）：摘掉隐藏
       // 标记，展开计数立刻把这一条还回「可展开」的数量里。
       if (row.hasAttribute(DSM_HIDDEN_ATTR)) row.removeAttribute(DSM_HIDDEN_ATTR)
-      if (!isEmpty && li && li.parentSession && li.origin !== 'subagent') {
-        // 同原生分组内父行可见时，在原位呈现轻量树级缩进（不移动任何宿主节点，保留置顶/归档/分组归属）。
-        const sameGroupParent =
-          rowGroupOf.has(li.parentSession) &&
-          rowGroupOf.get(li.parentSession) === rowGroupOf.get(id)
-        if (sameGroupParent) {
-          const fDepth = Math.min(3, Math.max(1, forkIndex.depthOf(id)))
-          row.classList.add('dsm-row-fork-child')
-          row.style.setProperty('--dsm-fork-indent', String(fDepth * 10) + 'px')
+      // 2+ 成员分支会话家族：仅保留左侧色条，不在侧栏注入显眼的分支芯片/展开树。
+      const slot = rowSlot.get(row)
+      const forkDec = slot ? forkFamilyPlan.groupPlans[slot.groupIdx][slot.itemIdx] : null
+      if (forkDec && !isSub) {
+        row.classList.remove('dsm-row-fork-child', 'dsm-row-forks-open')
+        if (row.style.getPropertyValue('--dsm-fork-indent')) row.style.removeProperty('--dsm-fork-indent')
+        row.classList.add('dsm-row-fork-family')
+        row.classList.toggle('dsm-fork-conn-top', forkDec.connectTop)
+        row.classList.toggle('dsm-fork-conn-bottom', forkDec.connectBottom)
+        if (row.style.getPropertyValue('--dsm-fork-color') !== forkDec.color) {
+          row.style.setProperty('--dsm-fork-color', forkDec.color)
         }
-        // fork 分支行：绿「⑂ 分支」chip，父行可见时滚动高亮，跨项目/未加载时直接打开父会话。
-        const parentTitle = dsmAuthoritativeTitles.get(li.parentSession)
-        const tip = parentTitle ? '分支于：' + parentTitle : '分支会话（点击定位或打开来源会话）'
-        let fork = row.querySelector('[data-dsm-tag="fork"]')
-        if (!fork) {
-          fork = document.createElement('button')
-          fork.type = 'button'
-          fork.dataset.dsmTag = 'fork'
-          fork.className = 'dsm-tag dsm-tag-fork'
-          fork.textContent = '⑂ 分支'
-          fork.addEventListener('click', async (e) => {
-            e.stopPropagation(); e.preventDefault()
-            const target = e.currentTarget.dataset.dsmForkParent || ''
-            if (!target) return
-            const allRows = document.querySelectorAll('[role="treeitem"]')
-            for (const other of allRows) {
-              if (rowId(other) === target && other.style.display !== 'none') {
-                other.scrollIntoView({ block: 'center', behavior: 'smooth' })
-                other.classList.add('dsm-row-flash')
-                setTimeout(() => other.classList.remove('dsm-row-flash'), 1200)
-                return
-              }
-            }
-            const res = await dsmOpenSessionById(target)
-            if (res !== 'ok') paintToast('无法直接打开来源会话，请在会话管理中查找', 'err')
-          })
-          row.appendChild(fork)
-        }
-        if (fork.dataset.dsmForkParent !== li.parentSession) fork.dataset.dsmForkParent = String(li.parentSession)
-        if (fork.title !== tip) { fork.title = tip; fork.setAttribute('aria-label', tip) }
-      } else {
         const staleFork = row.querySelector('[data-dsm-tag="fork"]')
         if (staleFork) staleFork.remove()
+        const staleForks = row.querySelector('[data-dsm-forks]')
+        if (staleForks) staleForks.remove()
+      } else {
+        clearForkVisual(row)
       }
       if (!isEmpty && !isSub) {
         const kids = kidsByParent.get(id)
@@ -5237,47 +5223,10 @@ function installSidebarStatusDots() {
           if (existingKids) existingKids.remove()
           dsmDropSubList(row, id)
         }
-
-        // ---- 父会话的 fork 分支树（跨项目 / 深层未加载分支均可通过子列表直达，不破坏宿主分组）----
-        const forkDescendants = forkIndex.descendantsOf(id, 4)
-        const existingForks = row.querySelector('[data-dsm-forks]')
-        const forksOpen = dsmForksOpen.has(id)
-        row.classList.toggle('dsm-row-forks-open', forksOpen && forkDescendants.length > 0)
-        if (forkDescendants.length > 0) {
-          const forkText = (forksOpen ? '▾ ' : '▸ ') + forkDescendants.length + ' 分支'
-          let fBadge = existingForks
-          if (!fBadge) {
-            fBadge = document.createElement('button')
-            fBadge.type = 'button'
-            fBadge.dataset.dsmForks = ''
-            fBadge.className = 'dsm-forks-badge'
-            fBadge.addEventListener('click', (e) => {
-              e.stopPropagation(); e.preventDefault()
-              dsmToggleForks(fBadge)
-            })
-            row.appendChild(fBadge)
-          }
-          if (fBadge.dataset.dsmForkParentId !== id) fBadge.dataset.dsmForkParentId = id
-          if (fBadge.textContent !== forkText) fBadge.textContent = forkText
-          const fLabel = (forksOpen ? '收起' : '展开') + '该会话的 ' + forkDescendants.length + ' 个分支会话'
-          if (fBadge.getAttribute('aria-label') !== fLabel) {
-            fBadge.setAttribute('aria-label', fLabel)
-            fBadge.title = fLabel
-          }
-          if (fBadge.getAttribute('aria-expanded') !== String(forksOpen)) fBadge.setAttribute('aria-expanded', String(forksOpen))
-          if (forksOpen) dsmSyncForkTree(row, id, forkDescendants, activeId, visibleRowsById)
-          else dsmDropForkTree(row, id)
-        } else {
-          if (existingForks) existingForks.remove()
-          dsmDropForkTree(row, id)
-        }
       } else {
-        row.classList.remove('dsm-row-open', 'dsm-row-forks-open')
+        row.classList.remove('dsm-row-open')
         const staleKids = row.querySelector('[data-dsm-kids]')
         if (staleKids) staleKids.remove()
-        const staleForks = row.querySelector('[data-dsm-forks]')
-        if (staleForks) staleForks.remove()
-        dsmDropForkTree(row, id)
       }
       // DSH's cold list baseline can expose a stale header title until the
       // Session is opened. Paint the latest log-folded title from the host
@@ -5365,130 +5314,6 @@ function installSidebarStatusDots() {
   const dsmSubsOpen = new Set()
   try { for (const id of JSON.parse(localStorage.getItem(DSM_KEY_SUBS) || '[]')) if (typeof id === 'string') dsmSubsOpen.add(id) } catch (e) {}
   const dsmSaveSubsOpen = () => { try { localStorage.setItem(DSM_KEY_SUBS, JSON.stringify([...dsmSubsOpen])) } catch (e) {} }
-  const DSM_KEY_FORKS = 'dsm-forks-open-v1'
-  const dsmForksOpen = new Set()
-  try { for (const id of JSON.parse(localStorage.getItem(DSM_KEY_FORKS) || '[]')) if (typeof id === 'string') dsmForksOpen.add(id) } catch (e) {}
-  const dsmSaveForksOpen = () => { try { localStorage.setItem(DSM_KEY_FORKS, JSON.stringify([...dsmForksOpen])) } catch (e) {} }
-  const FORK_ROW_SVG = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="5" cy="3.5" r="1.6" stroke="currentColor" stroke-width="1.5"/><circle cx="5" cy="12.5" r="1.6" stroke="currentColor" stroke-width="1.5"/><circle cx="11.5" cy="7.5" r="1.6" stroke="currentColor" stroke-width="1.5"/><path d="M5 5.1v5.8M5 8.5c0-1.6 1.5-2.6 4.9-1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
-  function dsmToggleForks(badge) {
-    const pid = badge && badge.dataset ? badge.dataset.dsmForkParentId : null
-    if (!pid) return
-    if (sidebarAdapter.disabled) {
-      paintToast('侧栏适配器已停用，请改从 设置 → 会话管理 查看分支会话')
-      return
-    }
-    if (dsmForksOpen.has(pid)) dsmForksOpen.delete(pid)
-    else {
-      dsmForksOpen.add(pid)
-      dsmEnsureSessionMeta()
-    }
-    dsmSaveForksOpen()
-    if (dsmRepaintDots) dsmRepaintDots()
-  }
-  function dsmDropForkTree(row, pid) {
-    const parent = row && row.parentNode
-    if (!parent) return
-    for (const el of parent.children) {
-      if (el.getAttribute && el.getAttribute('data-dsm-fork-tree') === pid) { el.remove(); break }
-    }
-  }
-  function dsmSyncForkTree(row, pid, descendants, activeId, visibleRowsById) {
-    const parent = row && row.parentNode
-    if (!parent) return
-    const open = dsmForksOpen.has(pid)
-    let box = null
-    let subsBox = null
-    for (const el of parent.children) {
-      if (!el.getAttribute) continue
-      if (el.getAttribute('data-dsm-fork-tree') === pid) box = el
-      if (el.getAttribute('data-dsm-subs') === pid) subsBox = el
-    }
-    if (!open || !Array.isArray(descendants) || !descendants.length) {
-      if (box) box.remove()
-      return
-    }
-    if (dsmSessionMetaCache.size === 0) dsmEnsureSessionMeta()
-    const anchor = subsBox || row
-    if (!box) {
-      box = document.createElement('div')
-      box.setAttribute('data-dsm-fork-tree', pid)
-      box.setAttribute('role', 'group')
-      box.setAttribute('aria-label', '分支会话列表')
-      box.className = 'dsm-fork-tree'
-      parent.insertBefore(box, anchor.nextSibling)
-    } else if (box.previousElementSibling !== anchor) {
-      parent.insertBefore(box, anchor.nextSibling)
-    }
-    const parentMeta = dsmSessionMetaCache.get(pid) || null
-    const parentCwd = parentMeta && parentMeta.workspacePath ? parentMeta.workspacePath : null
-    const sig = activeId + '|' + descendants.map((d) => {
-      const m = dsmSessionMetaCache.get(d.id)
-      const title = dsmAuthoritativeTitles.get(d.id) || (m && m.title) || ''
-      const ws = m && m.workspacePath ? m.workspacePath : ''
-      const arch = m && m.archived ? 1 : 0
-      const inView = visibleRowsById && visibleRowsById.has(d.id) ? 1 : 0
-      return [d.id, d.depth, title, ws, arch, inView].join(':')
-    }).join(';')
-    if (box.dataset.dsmSig === sig) return
-    box.dataset.dsmSig = sig
-    box.textContent = ''
-    for (const item of descendants) {
-      const cid = item.id
-      const m = dsmSessionMetaCache.get(cid) || null
-      const title = dsmAuthoritativeTitles.get(cid) || (m && m.title) || shortId(cid) || cid
-      const childCwd = m && m.workspacePath ? m.workspacePath : null
-      const crossProject = Boolean(childCwd && (!parentCwd || !sameWorkspacePath(childCwd, parentCwd)))
-      const isArchived = Boolean(m && m.archived)
-      const isActive = cid === activeId
-
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'dsm-fork-row' + (isActive ? ' dsm-fork-row--active' : '')
-      btn.style.paddingLeft = String(7 + Math.max(0, item.depth - 1) * 12) + 'px'
-      btn.title = childCwd ? `${title} · ${childCwd}` : title
-      btn.setAttribute('aria-current', isActive ? 'true' : 'false')
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation()
-        e.preventDefault()
-        const res = await dsmOpenSessionById(cid, item.parentId || pid)
-        if (res === 'ok') {
-          const nativeRow = visibleRowsById && visibleRowsById.get(cid)
-          if (nativeRow && nativeRow.isConnected) {
-            nativeRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-            nativeRow.classList.add('dsm-row-flash')
-            setTimeout(() => nativeRow.classList.remove('dsm-row-flash'), 900)
-          }
-          return
-        }
-        paintToast(`无法打开分支「${title}」，请在会话管理中切换`, 'err')
-      })
-
-      const ico = document.createElement('span')
-      ico.className = 'dsm-fork-ico'
-      ico.innerHTML = FORK_ROW_SVG
-      btn.appendChild(ico)
-
-      const nameEl = document.createElement('span')
-      nameEl.className = 'dsm-fork-name'
-      nameEl.textContent = title
-      btn.appendChild(nameEl)
-
-      if (crossProject) {
-        const wsEl = document.createElement('span')
-        wsEl.className = 'dsm-fork-ws'
-        wsEl.textContent = (m && m.workspaceTitle) || pathTail(childCwd) || '跨项目'
-        wsEl.title = childCwd
-        btn.appendChild(wsEl)
-      }
-      if (isArchived) {
-        const archEl = document.createElement('span')
-        archEl.className = 'dsm-fork-arch'
-        archEl.textContent = '已归档'
-        btn.appendChild(archEl)
-      }
-      box.appendChild(btn)
-    }
-  }
   const dsmSubTrees = new Map()
   const SUB_TTL_MS = 15000
   async function dsmFetchSubTree(pid) {
