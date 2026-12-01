@@ -36,6 +36,13 @@ before(async () => {
     { seq: 5, type: 'turn/end', data: { turn: 2 } },
   ]
 
+  const nativeSource = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'assistant/message', data: { turn: 1, message: { id: 'native-msg' } } },
+    { seq: 2, type: 'turn/end', data: { turn: 1 } },
+  ]
+  const nativeSeed = [...nativeSource, { seq: 3, type: 'session/end-seed', data: { inherited: true } }]
+
   const logs = {
     'root-a': { inheritedEventCount: 0, events: [...eventsA, { seq: 6, type: 'session/title', data: { title: 'Root A' } }] },
     'fork-b': { inheritedEventCount: 3, events: [...eventsB, { seq: 6, type: 'session/title', data: { title: 'Fork B' } }] },
@@ -45,6 +52,13 @@ before(async () => {
     'fork-f': { inheritedEventCount: 6, events: [...eventsB, { seq: 6, type: 'session/title', data: { title: 'Fork F' } }] },
     'orphan-1': { inheritedEventCount: 3, events: [...eventsA.slice(0, 3), { seq: 3, type: 'session/title', data: { title: 'Orphan 1' } }] },
     'orphan-2': { inheritedEventCount: 3, events: [...eventsA.slice(0, 3), { seq: 3, type: 'session/title', data: { title: 'Orphan 2' } }] },
+    'native-source': { inheritedEventCount: 0, events: nativeSource },
+    'native-left': { inheritedEventCount: 3, events: structuredClone(nativeSeed) },
+    'native-right': { inheritedEventCount: 3, events: structuredClone(nativeSeed) },
+    'unrelated-native': { inheritedEventCount: 3, events: [
+      nativeSeed[0], { ...nativeSeed[1], data: { turn: 1, message: { id: 'unrelated-msg' } } },
+      ...nativeSeed.slice(2),
+    ] },
   }
 
   const mk = (id, extra = {}) => ({
@@ -63,6 +77,10 @@ before(async () => {
     mk('orphan-1', { parentSession: 'deleted-root', createdAt: 10 }),
     mk('orphan-2', { parentSession: 'deleted-root', createdAt: 11 }),
     mk('sub-1', { origin: 'subagent', parentSession: 'root-a', delegationDepth: 1, createdAt: 7 }),
+    mk('native-source', { createdAt: 20 }),
+    mk('native-left', { createdAt: 21, isSeeded: true }),
+    mk('native-right', { createdAt: 22, isSeeded: true }),
+    mk('unrelated-native', { createdAt: 23, isSeeded: true }),
   ]
 
   const sessions = { get: () => undefined, list: () => [], flush: async () => true, store: new Map() }
@@ -136,4 +154,15 @@ test('branch-points route links sibling forks even when their shared parent no l
   assert.equal(res.body.points.length, 1)
   assert.equal(res.body.points[0].messageId, 'msg-1')
   assert.deepEqual(res.body.points[0].children.map((c) => c.id), ['orphan-2'])
+})
+
+test('branch-points links native forks without parent headers at their shared reply', async () => {
+  const sessionIds = ['native-source', 'native-left', 'native-right']
+  for (const id of sessionIds) {
+    const { status, body } = await call('/archived-sessions/branch-points', { sessionId: id })
+    assert.equal(status, 200)
+    assert.equal(body.points.length, 1)
+    assert.equal(body.points[0].messageId, 'native-msg')
+    assert.deepEqual(body.points[0].children.map(child => child.id).sort(), sessionIds.filter(peer => peer !== id).sort())
+  }
 })

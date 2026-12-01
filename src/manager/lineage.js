@@ -14,6 +14,8 @@
 // 解码精判的成功结论（true/false）、精判解码上限之外的日志（false = 必有内容）、
 // 以及未知（null，交后台 refine 队列判定）。见 index.js refineEmpty.
 
+import { isDeepStrictEqual } from 'node:util'
+
 const EMPTY_BASE = 190
 
 export function isEmptyLogSize(sizeBytes, cwd) {
@@ -220,6 +222,50 @@ export function groupBranchPoints(events, branches) {
     }
   }
   return { points: [...cuts.values()].sort((a, b) => a.atSeq - b.atSeq), unanchored }
+}
+
+// Native ordinary forks copy the source prefix and append a tagged seed marker,
+// but their public session header omits the parent ID.
+export function nativeForkCut(log) {
+  const count = log?.inheritedEventCount
+  if (!Number.isSafeInteger(count) || count <= 0) return null
+  const marker = log.events?.[count]
+  if (marker?.seq !== count || marker.type !== 'session/end-seed' || marker.data?.inherited !== true) return null
+  return count
+}
+
+export function sharedForkPrefix(source, candidate, limit) {
+  let firstMessage = Infinity
+  let count = 0
+  const end = Math.min(source.length, candidate.length, limit)
+  for (let index = 0; index < end; index += 1) {
+    const event = source[index]
+    if (event?.seq !== index || !isDeepStrictEqual(event, candidate[index])) break
+    count += 1
+    if (event.type === 'user/message' && event.data?.id) firstMessage = Math.min(firstMessage, count)
+    if (event.type === 'assistant/message' && event.data?.message?.id) firstMessage = Math.min(firstMessage, count)
+  }
+  return { firstMessage, count }
+}
+
+export function mergeBranchPoints(explicit, native) {
+  const bySeq = new Map(explicit.points.map(point => [point.atSeq, point]))
+  for (const point of native.points) {
+    const existing = bySeq.get(point.atSeq)
+    if (!existing) {
+      bySeq.set(point.atSeq, point)
+      continue
+    }
+    const ids = new Set(existing.children.map(child => child.id))
+    for (const child of point.children) {
+      if (!ids.has(child.id)) existing.children.push(child)
+    }
+  }
+  const anchored = new Set([...bySeq.values()].flatMap(point => point.children.map(child => child.id)))
+  return {
+    points: [...bySeq.values()].sort((a, b) => a.atSeq - b.atSeq),
+    unanchored: explicit.unanchored.filter(child => !anchored.has(child.id)),
+  }
 }
 
 const RELATION_PRIORITY = { parent: 0, source: 1, child: 2, branch: 3 }

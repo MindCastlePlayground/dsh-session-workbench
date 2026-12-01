@@ -29,7 +29,7 @@ import { createPersistenceAdapter } from './compat/persistence.js'
 import { detectCapabilities, requireCapability } from './compat/capabilities.js'
 import { pathOwnsSession } from './path-guard.js'
 import { purgeSessionArtifacts, moveSessionToCwd } from './handle-era-ops.js'
-import { classifyLineage, collectFamilyBranchPoints, emptyScanCandidate, isEmptyEventTypes, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
+import { classifyLineage, collectFamilyBranchPoints, emptyScanCandidate, groupBranchPoints, isEmptyEventTypes, mergeBranchPoints, nativeForkCut, sharedForkPrefix, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
 import { cachedTitleOf, readCachedHints } from './projection-hints.js'
 import { trackAgentHandles } from './agent-handles.js'
 
@@ -2267,12 +2267,27 @@ export function apply(ctx) {
       const row = visible.get(id)
       if (row) rows.push({ id, ...row })
     }
-    const otherVisible = rows.filter(r => r.id !== sid)
-    if (!otherVisible.length) return { points: [], unanchored: [] }
+    if (!visible.has(sid)) return { points: [], unanchored: [] }
+    const nativeForks = [...visible.values()].filter(({ header }) => header.isSeeded === true && !header.parentSession)
+    if (rows.length <= 1 && !nativeForks.length) return { points: [], unanchored: [] }
 
     const workspaces = new Map(w.list().map(entity => [entity.path, entity.id]))
     const read = (id) => query?.readSession ? query.readSession(id) : persistence.readSession(id, 0)
     const source = await read(sid)
+    const sourceEvents = source?.events ?? []
+    const ownHeader = visible.get(sid).header
+    const ownCut = ownHeader.isSeeded === true ? nativeForkCut(source) : null
+
+    const describe = (id, header, log) => {
+      const cwd = header.cwd ?? null
+      const titleEvent = log?.events?.findLast(event => event.type === 'session/title')
+      return {
+        id,
+        title: authorityTitleCache.get(id) ?? (metaCache.peek?.(id)?.title || header.title || titleEvent?.data?.title || ''),
+        cwd,
+        workspaceId: workspaces.get(cwd) ?? null,
+      }
+    }
 
     const familySessions = []
     for (let offset = 0; offset < rows.length; offset += 8) {
@@ -2315,7 +2330,43 @@ export function apply(ctx) {
       familySessions.push(...batch)
     }
 
-    return collectFamilyBranchPoints(sid, familySessions, source?.events ?? [])
+    const explicit = collectFamilyBranchPoints(sid, familySessions, sourceEvents)
+    const nativeIds = new Set(nativeForks.map(({ header }) => String(header.id)))
+    const candidates = [...visible].filter(([id, { header }]) => id !== sid && (
+      nativeIds.has(id) || (ownCut !== null && !(header.createdAt > ownHeader.createdAt))
+    ))
+    const observations = []
+    const cuts = new Set(ownCut === null ? [] : [ownCut])
+    for (let offset = 0; offset < candidates.length; offset += 8) {
+      const batch = await Promise.all(candidates.slice(offset, offset + 8).map(async ([id, { header }]) => {
+        try {
+          const log = await read(id)
+          const cut = nativeIds.has(id) ? nativeForkCut(log) : null
+          const { firstMessage, count } = sharedForkPrefix(sourceEvents, log.events, Math.max(cut ?? 0, ownCut ?? 0))
+          if (firstMessage > count) return null
+          if (cut !== null && firstMessage <= cut && cut <= count) cuts.add(cut)
+          return {
+            cut, firstMessage, count, inherited: log.inheritedEventCount ?? 0,
+            child: { ...describe(id, header, log), relation: 'branch' },
+          }
+        } catch {
+          return null
+        }
+      }))
+      observations.push(...batch.filter(Boolean))
+    }
+    const matched = []
+    for (const cut of cuts) {
+      for (const observation of observations) {
+        if (observation.firstMessage > cut || observation.count < cut) continue
+        // A copied prefix proves the shared point, but it cannot identify the
+        // immediate parent when the fork was made from another copy of the reply.
+        if (observation.cut === cut || (ownCut !== null && ownCut >= cut && observation.inherited < cut)) {
+          matched.push({ inheritedEventCount: cut, child: observation.child })
+        }
+      }
+    }
+    return mergeBranchPoints(explicit, groupBranchPoints(sourceEvents, matched))
   }
 
   const routeHandlers = new Map()
