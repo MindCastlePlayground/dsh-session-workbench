@@ -1,4 +1,5 @@
 import { setBridgeIndexActive, setBridgePoller, setBridgeSearchMounts } from '../workspace-status/search-bridge.js'
+import { extractHighlightWords } from './query-syntax.js'
 
 export function createSearchClient(React) {
   const h = React.createElement
@@ -112,14 +113,48 @@ export function createSearchClient(React) {
   const GLOBAL_DEBOUNCE_MS = 320
   /** The jump indicator never outlives a stalled jump. */
   const OPENING_TIMEOUT_MS = 20_000
-  /** The five search depths, outermost first. */
-  const SCOPES = [
-    { id: 'all', label: 'global.scope.all' },
-    { id: 'session-question', label: 'global.scope.sessionQuestion' },
-    { id: 'session', label: 'global.scope.session' },
-    { id: 'question', label: 'global.scope.question' },
-    { id: 'paragraph', label: 'global.scope.paragraph' },
+  /** Global search selectable scope checkboxes (all enabled by default). */
+  const GLOBAL_SCOPE_FIELDS = [
+    { id: 'session', label: 'global.field.session', tip: 'global.fieldTip.session' },
+    { id: 'question', label: 'global.field.question', tip: 'global.fieldTip.question' },
+    { id: 'paragraph', label: 'global.field.paragraph', tip: 'global.fieldTip.paragraph' },
+    { id: 'file', label: 'global.field.file', tip: 'global.fieldTip.file' },
+    { id: 'error', label: 'global.field.error', tip: 'global.fieldTip.error' },
   ]
+  const ALL_GLOBAL_FIELD_IDS = GLOBAL_SCOPE_FIELDS.map((f) => f.id)
+  const PANEL_SCOPE_FIELDS = [
+    { id: 'question', label: 'panel.scope.question', tip: 'panel.scopeTip.question' },
+    { id: 'paragraph', label: 'panel.scope.paragraph', tip: 'panel.scopeTip.paragraph' },
+  ]
+  const ALL_PANEL_FIELD_IDS = PANEL_SCOPE_FIELDS.map((f) => f.id)
+  function scopeFromFields(fields) {
+    const set = new Set(Array.isArray(fields) ? fields : ALL_GLOBAL_FIELD_IDS)
+    if (ALL_GLOBAL_FIELD_IDS.every((id) => set.has(id))) return 'all'
+    if (set.size === 1) return [...set][0]
+    if (set.size === 2 && set.has('session') && set.has('question')) return 'session-question'
+    return 'all'
+  }
+  function fieldsFromLegacyScope(scope) {
+    if (scope === 'session') return ['session']
+    if (scope === 'question') return ['question']
+    if (scope === 'paragraph') return ['paragraph', 'file', 'error']
+    if (scope === 'session-question') return ['session', 'question']
+    if (scope === 'file') return ['file']
+    if (scope === 'error') return ['error']
+    return ALL_GLOBAL_FIELD_IDS.slice()
+  }
+  function panelScopeFromFields(fields) {
+    const set = new Set(Array.isArray(fields) ? fields : ALL_PANEL_FIELD_IDS)
+    if (set.has('question') && set.has('paragraph')) return 'all'
+    if (set.has('question')) return 'question'
+    if (set.has('paragraph')) return 'paragraph'
+    return 'none'
+  }
+  function panelFieldsFromScope(scope) {
+    if (scope === 'question') return ['question']
+    if (scope === 'paragraph') return ['paragraph']
+    return ALL_PANEL_FIELD_IDS.slice()
+  }
 
   const zh = {
     'meta.title': '会话搜索',
@@ -149,14 +184,36 @@ export function createSearchClient(React) {
     'clear': '清空',
     'panel.scope.label': '检索范围',
     'panel.scope.all': '全部',
-    'panel.scope.question': '仅问题',
-    'panel.scope.paragraph': '仅段落',
+    'panel.scope.question': '问题',
+    'panel.scope.paragraph': '回复段落',
+    'panel.scopeTip.question': '匹配当前会话中的用户提问文本与附件',
+    'panel.scopeTip.paragraph': '匹配当前会话中的助手回复段落与文件记录',
+    'scope.selectAll': '全选',
+    'scope.selectAllTip': '勾选全部检索范围',
+    'scope.invert': '反选',
+    'scope.invertTip': '反转当前检索范围的勾选状态',
+    'scope.noneHint': '请至少勾选一个检索范围',
     'global.title': '全局搜索',
     /* The rail is icon-only: this longer label is the tooltip/aria text, so the scope is clear
        next to the panel tab that is named 会话搜索. */
     'global.railLabel': '全局搜索 · 所有会话',
-    'global.placeholder': '支持模糊搜索，多个关键词用空格分隔',
-    'global.subtitle': '支持检索全部会话的标题、问题、段落与文件；结果按“会话 → 问题 → 段落”展开，点击即可打开会话并定位到对应位置。',
+    'global.placeholder': '支持模糊搜索与语法：空格(且)、OR(或)、-排除、"短语"、file:、error:',
+    'global.subtitle': '支持检索全部会话的标题、问题、段落与文件、改动文件记录及本轮结束报错信息；结果按“会话 → 问题 → 段落”展开，点击即可打开并定位。',
+    'global.field.session': '会话标题',
+    'global.field.question': '问题',
+    'global.field.paragraph': '回复段落',
+    'global.field.file': '改动文件',
+    'global.field.error': '报错信息',
+    'global.fieldTip.session': '匹配会话标题（也可用 title: 语法）',
+    'global.fieldTip.question': '匹配用户提问文本与输入附件（也可用 q: 语法）',
+    'global.fieldTip.paragraph': '匹配助手回复的正文段落（也可用 reply: 语法）',
+    'global.fieldTip.file': '匹配对话中读取、改动或附件涉及的文件记录（也可用 file: 语法）',
+    'global.fieldTip.error': '匹配「本轮结束」错误与工具调用报错信息（也可用 error: 语法）',
+    'global.syntax.btn': '语法',
+    'global.syntax.tip': '查看与快捷插入搜索语法',
+    'global.syntax.title': '搜索语法速查（点击示例插入）',
+    'file.edited': '改动文件',
+    'error.only': '报错',
     'global.building': '正在同步搜索索引…',
     'global.includeDeleted': '包含已删除会话',
     'global.deleted': '已删除',
@@ -172,6 +229,8 @@ export function createSearchClient(React) {
     'global.scopeHint.session': '只匹配会话标题',
     'global.scopeHint.question': '只匹配提问文本',
     'global.scopeHint.paragraph': '只匹配回复段落',
+    'global.scopeHint.file': '只匹配改动与涉及文件记录',
+    'global.scopeHint.error': '只匹配报错信息',
     'global.search': '搜索',
     'global.idle': '输入关键词开始全局检索',
     'global.loading': '检索中…',
@@ -277,10 +336,32 @@ export function createSearchClient(React) {
     'panel.scope.all': 'All',
     'panel.scope.question': 'Questions',
     'panel.scope.paragraph': 'Replies',
+    'panel.scopeTip.question': 'Match user questions and input attachments in this conversation',
+    'panel.scopeTip.paragraph': 'Match assistant reply paragraphs and file records in this conversation',
+    'scope.selectAll': 'Select all',
+    'scope.selectAllTip': 'Check every searchable scope',
+    'scope.invert': 'Invert',
+    'scope.invertTip': 'Invert the current scope selection',
+    'scope.noneHint': 'Select at least one search scope',
     'global.title': 'Global search',
     'global.railLabel': 'Global search · all sessions',
-    'global.placeholder': 'Fuzzy search; separate keywords with spaces',
-    'global.subtitle': 'Search titles, questions, paragraphs, and file names across every session. Results expand as session → question → paragraph; a click opens the session at that spot.',
+    'global.placeholder': 'Search with syntax: spaces (AND), OR, -exclude, "phrase", file:, error:',
+    'global.subtitle': 'Search titles, questions, paragraphs, edited file records, and turn-end errors across every session. Results expand as session → question → paragraph.',
+    'global.field.session': 'Titles',
+    'global.field.question': 'Questions',
+    'global.field.paragraph': 'Replies',
+    'global.field.file': 'Edited files',
+    'global.field.error': 'Errors',
+    'global.fieldTip.session': 'Match session titles (or use title:)',
+    'global.fieldTip.question': 'Match user questions and attachments (or use q:)',
+    'global.fieldTip.paragraph': 'Match assistant reply paragraphs (or use reply:)',
+    'global.fieldTip.file': 'Match read, edited, or attached file records (or use file:)',
+    'global.fieldTip.error': 'Match turn-end errors and tool error messages (or use error:)',
+    'global.syntax.btn': 'Syntax',
+    'global.syntax.tip': 'Show and insert search syntax examples',
+    'global.syntax.title': 'Search syntax quick reference (click to insert)',
+    'file.edited': 'Edited file',
+    'error.only': 'Error',
     'global.building': 'Updating the search index…',
     'global.includeDeleted': 'Include deleted sessions',
     'global.deleted': 'Deleted',
@@ -296,6 +377,8 @@ export function createSearchClient(React) {
     'global.scopeHint.session': 'only session titles are matched',
     'global.scopeHint.question': 'only question text is matched',
     'global.scopeHint.paragraph': 'only reply paragraphs are matched',
+    'global.scopeHint.file': 'only edited and referenced files are matched',
+    'global.scopeHint.error': 'only error messages are matched',
     'global.search': 'Search',
     'global.idle': 'Type keywords to search every session',
     'global.loading': 'Searching…',
@@ -725,7 +808,7 @@ export function createSearchClient(React) {
   }
 
   /** What the global page shows when the reader comes back to it. */
-  const globalMemory = { query: '', scope: 'all', offset: 0, result: null, status: 'idle', error: '', picked: '' }
+  const globalMemory = { query: '', scope: 'all', fields: ALL_GLOBAL_FIELD_IDS.slice(), offset: 0, result: null, status: 'idle', error: '', picked: '' }
 
   /** Recent global queries, newest first; page memory only, never persisted. */
   const recentQueries = []
@@ -1209,7 +1292,8 @@ export function createSearchClient(React) {
    * keeps only questions, only replies, or both (the panel never indexes Session titles).
    */
   function searchConversation(order, nodes, query, filters, scope) {
-    const words = normalizeWords(query)
+    if (scope === 'none') return EMPTY_RESULTS
+    const words = extractHighlightWords(query)
     if (words.length === 0) return EMPTY_RESULTS
     const only = scope === 'question' ? 'user' : scope === 'paragraph' ? 'assistant' : null
     const scopeFilters = filters === undefined ? defaultFilters() : filters
@@ -2565,13 +2649,29 @@ export function createSearchClient(React) {
   }
 
   /** Ask the Host for one page of global results. */
-  function fetchGlobalSearch(query, scope, signal, filters, offset, pageSize, revision) {
+  function fetchGlobalSearch(query, scope, signal, filters, offset, pageSize, revision, fields) {
     const body = { action: 'search', query, scope }
+    if (Array.isArray(fields)) body.fields = fields
     if (filters !== undefined) body.filters = filters
     if (typeof offset === 'number' && Number.isFinite(offset) && offset >= 0) body.offset = Math.floor(offset)
     if (typeof pageSize === 'number' && Number.isFinite(pageSize) && pageSize > 0) body.pageSize = Math.floor(pageSize)
     if (Number.isInteger(revision) && offset > 0) body.revision = revision
     return postGlobal(body, signal)
+  }
+
+  /** Fetch actual on-disk session storage stats from the session manager host route. */
+  async function fetchStorageStats(signal) {
+    const response = await fetch('/archived-sessions/storage', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ topN: 5 }),
+      signal,
+    })
+    const payload = await response.json().catch(() => null)
+    if (!response.ok || payload === null || typeof payload !== 'object') {
+      throw new Error((payload && payload.error) || ('HTTP ' + response.status))
+    }
+    return payload
   }
 
   /** Non-blocking index state: `progress` reports the first build while it is still running. */
@@ -2588,12 +2688,22 @@ export function createSearchClient(React) {
       indexUnlimited: '不限', indexLimitLabel: '上限', indexLimitAria: '索引容量上限（MiB）',
       indexBlankHint: '留空不限', indexSave: '保存', indexSaving: '保存中',
       indexUpdate: '更新索引', indexSaved: '已保存', indexMinErr: '请输入 ≥ 1 MiB，或留空不限',
+      spacePanelTitle: '存储空间', spaceIndexTitle: '搜索索引占用', spaceSessionsTitle: '全部会话实际占用',
+      spaceTotalLabel: '合计', spaceSessionsCount: '{count} 个会话', spaceUnknownCount: '（{count} 个未统计）',
+      spaceExpand: '展开空间面板', spaceCollapse: '收起空间面板', spaceWorkspaceTop: '按工作区占用（Top 5）',
+      spaceRefresh: '刷新统计', spaceLoading: '统计中…', spaceUnavailable: '暂未获取到会话存储统计',
+      spaceUngrouped: '未分组',
     },
     en: {
       indexReady: 'Ready', indexUpdating: 'Updating', indexFull: 'Limit reached', indexIdle: 'Not built',
       indexUnlimited: 'Unlimited', indexLimitLabel: 'Limit', indexLimitAria: 'Index capacity limit in MiB',
       indexBlankHint: 'Blank = unlimited', indexSave: 'Save', indexSaving: 'Saving',
       indexUpdate: 'Update index', indexSaved: 'Saved', indexMinErr: 'Enter at least 1 MiB, or leave blank',
+      spacePanelTitle: 'Storage space', spaceIndexTitle: 'Search index', spaceSessionsTitle: 'All sessions on disk',
+      spaceTotalLabel: 'Combined', spaceSessionsCount: '{count} sessions', spaceUnknownCount: ' ({count} unknown)',
+      spaceExpand: 'Show storage panel', spaceCollapse: 'Hide storage panel', spaceWorkspaceTop: 'Top workspaces by disk usage',
+      spaceRefresh: 'Refresh stats', spaceLoading: 'Calculating…', spaceUnavailable: 'Session storage stats unavailable',
+      spaceUngrouped: 'Ungrouped',
     },
   }
   let searchMounts = 0
@@ -2625,33 +2735,72 @@ export function createSearchClient(React) {
     return !Number.isFinite(n) || n < 1 ? { ok: false, value: null } : { ok: true, value: Math.round(n * MIN_INDEX_BYTES) }
   }
   const INDEX_CSS = [
-    '.dsh-cg-index-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin:8px 0 10px;padding:7px 10px;border-radius:8px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);background:color-mix(in srgb,currentColor 3.5%,transparent);font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums}',
+    '.dsh-cg-storage-wrap{flex:none;width:100%;max-width:1080px;margin:0 auto;padding:12px 32px 0;box-sizing:border-box}',
+    '.dsh-cg-storage-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;padding:8px 12px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);background:color-mix(in srgb,currentColor 3.5%,transparent);font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums}',
+    '.dsh-cg-storage-summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0}',
+    '.dsh-cg-storage-chip{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}',
+    '.dsh-cg-storage-sep{opacity:.3;user-select:none}',
+    '.dsh-cg-storage-panel{margin-top:8px;padding:12px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);background:var(--dsw-alias-bg-layer-1,color-mix(in srgb,currentColor 3%,transparent));font-size:12px;font-variant-numeric:tabular-nums}',
+    '.dsh-cg-storage-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}',
+    '.dsh-cg-storage-card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;border:1px solid color-mix(in srgb,currentColor 10%,transparent);background:color-mix(in srgb,currentColor 2%,transparent);min-width:0}',
+    '.dsh-cg-storage-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+    '.dsh-cg-storage-card-title{font-size:11.5px;font-weight:600;color:var(--dsw-alias-label-secondary)}',
+    '.dsh-cg-storage-metric{font-size:15px;font-weight:600;letter-spacing:-0.01em;color:var(--dsw-alias-label-primary)}',
+    '.dsh-cg-storage-sub{font-size:11.5px;color:var(--dsw-alias-label-secondary)}',
+    '.dsh-cg-storage-meter{height:5px;border-radius:999px;background:color-mix(in srgb,currentColor 10%,transparent);overflow:hidden}',
+    '.dsh-cg-storage-meter-fill{height:100%;border-radius:999px;background:var(--dsh-cg-accent,#0284c7);transition:width .2s ease}',
+    '.dsh-cg-storage-meter-fill--warn{background:#d97706}',
+    '.dsh-cg-storage-ws-list{display:flex;flex-direction:column;gap:5px;margin-top:4px;padding-top:8px;border-top:.5px solid color-mix(in srgb,currentColor 10%,transparent)}',
+    '.dsh-cg-storage-ws-row{display:flex;align-items:center;gap:8px;font-size:11.5px;min-width:0}',
+    '.dsh-cg-storage-ws-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary)}',
+    '.dsh-cg-storage-ws-bar{width:64px;height:4px;border-radius:999px;background:color-mix(in srgb,currentColor 10%,transparent);overflow:hidden;flex:none}',
+    '.dsh-cg-storage-ws-bar>span{display:block;height:100%;background:var(--dsh-cg-accent,#0284c7)}',
+    '.dsh-cg-storage-ws-val{flex:none;color:var(--dsw-alias-label-secondary);min-width:56px;text-align:right}',
     '.dsh-cg-index-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}',
     '.dsh-cg-index-dot{width:6px;height:6px;border-radius:999px;flex-shrink:0;background:color-mix(in srgb,currentColor 35%,transparent)}',
     '.dsh-cg-index-dot--active{background:var(--dsh-cg-accent,#0284c7);animation:dsh-cg-idx-pulse 1.4s ease-in-out infinite}',
     '.dsh-cg-index-dot--full{background:#d97706}.dsh-cg-index-dot--ready{background:#16a34a}.dsh-cg-index-dot--err{background:#dc2626}',
     '.dsh-cg-index-stat{font-weight:500;letter-spacing:-0.01em}',
-    '.dsh-cg-index-size{opacity:.72;font-weight:400}',
+    '.dsh-cg-index-size{opacity:.78;font-weight:400}',
     '.dsh-cg-index-msg{font-size:11px;padding:1px 6px;border-radius:999px}',
     '.dsh-cg-index-msg--err{color:#dc2626;background:color-mix(in srgb,#dc2626 10%,transparent)}',
     '.dsh-cg-index-msg--ok{color:#15803d;background:color-mix(in srgb,#16a34a 11%,transparent)}',
-    '.dsh-cg-index-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}',
+    '.dsh-cg-index-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}',
     '.dsh-cg-index-label{font-size:11px;opacity:.74;font-weight:500}',
     '.dsh-cg-index-field{display:inline-flex;align-items:center;height:26px;padding:0 7px;border-radius:6px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);background:color-mix(in srgb,currentColor 2%,transparent);transition:border-color 140ms ease}',
     '.dsh-cg-index-field:focus-within{border-color:var(--dsh-cg-accent,#0284c7);outline:2px solid color-mix(in srgb,var(--dsh-cg-accent,#0284c7) 25%,transparent);outline-offset:1px}',
-    '.dsh-cg-index-input{width:84px;border:0;outline:0;background:transparent;color:inherit;font:inherit;font-size:12px;padding:0;min-width:0;font-variant-numeric:tabular-nums}',
+    '.dsh-cg-index-input{width:76px;border:0;outline:0;background:transparent;color:inherit;font:inherit;font-size:12px;padding:0;min-width:0;font-variant-numeric:tabular-nums}',
     '.dsh-cg-index-input::placeholder{opacity:.5;font-size:11px}',
     '.dsh-cg-index-unit{font-size:10.5px;opacity:.6;margin-left:4px;user-select:none;letter-spacing:.02em}',
-    '.dsh-cg-index-btn{height:26px;padding:0 9px;border-radius:6px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);background:transparent;color:inherit;font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease,transform 80ms ease}',
+    '.dsh-cg-index-btn{height:26px;padding:0 9px;border-radius:6px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);background:transparent;color:inherit;font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color 140ms ease,border-color 140ms ease,transform 80ms ease}',
     '.dsh-cg-index-btn:hover:not(:disabled){background:color-mix(in srgb,currentColor 7%,transparent)}',
     '.dsh-cg-index-btn:active:not(:disabled){transform:translateY(.5px)}',
     '.dsh-cg-index-btn:focus-visible{outline:2px solid var(--dsh-cg-accent,#0284c7);outline-offset:1px}',
     '.dsh-cg-index-btn--primary{border-color:color-mix(in srgb,var(--dsh-cg-accent,#0284c7) 45%,transparent);background:color-mix(in srgb,var(--dsh-cg-accent,#0284c7) 12%,transparent)}',
     '.dsh-cg-index-btn--primary:hover:not(:disabled){background:color-mix(in srgb,var(--dsh-cg-accent,#0284c7) 20%,transparent)}',
     '.dsh-cg-index-btn:disabled{opacity:.48;cursor:not-allowed}',
+    '.dsh-cg-scope-check,.dsh-csearch-scope-check{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border:.5px solid var(--dsw-alias-border-l1);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer;user-select:none;transition:border-color .14s,color .14s,background-color .14s}',
+    '.dsh-cg-scope-check:hover,.dsh-csearch-scope-check:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}',
+    '.dsh-cg-scope-check[data-checked="true"],.dsh-csearch-scope-check[data-checked="true"]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent)}',
+    '.dsh-cg-scope-check input,.dsh-csearch-scope-check input{margin:0;width:13px;height:13px;accent-color:var(--dsw-alias-brand-primary);cursor:pointer}',
+    '.dsh-cg-scope-act,.dsh-csearch-scope-act{height:24px;padding:0 8px;border:.5px dashed var(--dsw-alias-border-l2);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;transition:border-color .14s,color .14s}',
+    '.dsh-cg-scope-act:hover,.dsh-csearch-scope-act:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-brand-primary)}',
+    '.dsh-cg-scope-warn{font-size:11.5px;color:var(--dsw-alias-state-warn-primary,#d97706);margin-left:4px}',
+    '.dsh-cg-syntax-btn{flex:none;height:38px;padding:0 11px;border:.5px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}',
+    '.dsh-cg-syntax-btn:hover,.dsh-cg-syntax-btn[aria-expanded="true"]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}',
+    '.dsh-cg-syntax-box{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:10px;border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);font-size:11.5px}',
+    '.dsh-cg-syntax-title{font-weight:600;color:var(--dsw-alias-label-secondary)}',
+    '.dsh-cg-syntax-chips{display:flex;flex-wrap:wrap;gap:6px}',
+    '.dsh-cg-syntax-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11.5px;cursor:pointer}',
+    '.dsh-cg-syntax-chip:hover{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}',
+    '.dsh-cg-syntax-chip code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;opacity:.92}',
+    '.dsh-cg-syntax-chip span{opacity:.68;font-size:11px}',
+    '.dsh-cg-para-tag--err{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;background:color-mix(in srgb,#dc2626 12%,transparent);color:#dc2626;font-size:10.5px;font-weight:600}',
+    '.dsh-cg-para-tag--edit{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;background:color-mix(in srgb,#0284c7 12%,transparent);color:var(--dsh-cg-accent,#0284c7);font-size:10.5px;font-weight:600}',
     '@keyframes dsh-cg-idx-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.85)}}',
-    '@media (prefers-reduced-motion:reduce){.dsh-cg-index-dot,.dsh-cg-index-controls *{animation:none!important;transition:none!important}}',
-    '@media (max-width:520px){.dsh-cg-index-actions{margin-left:0;width:100%}.dsh-cg-index-input{width:76px}}',
+    '@media (prefers-reduced-motion:reduce){.dsh-cg-index-dot,.dsh-cg-storage-wrap *{animation:none!important;transition:none!important}}',
+    '@media (max-width:760px){.dsh-cg-storage-wrap{padding:10px 16px 0}.dsh-cg-storage-grid{grid-template-columns:1fr}}',
+    '@media (max-width:520px){.dsh-cg-index-actions{width:100%}.dsh-cg-index-input{width:70px}}',
   ].join('')
 
 
@@ -3541,24 +3690,61 @@ export function createSearchClient(React) {
         filterBarCompact(t, filters, applyFilters),
         query.trim() === ''
           ? null
-          : h(
-              'div',
-              { className: 'dsh-csearch-scopes', role: 'radiogroup', 'aria-label': t('panel.scope.label') },
-              ['all', 'question', 'paragraph'].map((id) =>
+          : (() => {
+              const activeFields = panelFieldsFromScope(scope)
+              const activeSet = new Set(scope === 'none' ? [] : activeFields)
+              const togglePanelField = (id) => {
+                const next = new Set(activeSet)
+                if (next.has(id)) next.delete(id)
+                else next.add(id)
+                setScope(panelScopeFromFields([...next]))
+              }
+              return h(
+                'div',
+                { className: 'dsh-csearch-scopes', role: 'group', 'aria-label': t('panel.scope.label') },
+                PANEL_SCOPE_FIELDS.map((item) => {
+                  const checked = activeSet.has(item.id)
+                  return h(
+                    'label',
+                    {
+                      key: item.id,
+                      className: 'dsh-csearch-scope-check',
+                      'data-checked': checked ? 'true' : 'false',
+                      title: t(item.tip),
+                    },
+                    h('input', {
+                      type: 'checkbox',
+                      checked,
+                      onChange: () => togglePanelField(item.id),
+                    }),
+                    h('span', null, t(item.label)),
+                  )
+                }),
                 h(
                   'button',
                   {
-                    key: id,
                     type: 'button',
-                    className: 'dsh-csearch-scope',
-                    role: 'radio',
-                    'aria-checked': scope === id,
-                    onClick: () => setScope(id),
+                    className: 'dsh-csearch-scope-act',
+                    title: t('scope.selectAllTip'),
+                    onClick: () => setScope('all'),
                   },
-                  t('panel.scope.' + id),
+                  t('scope.selectAll'),
                 ),
-              ),
-            ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-csearch-scope-act',
+                    title: t('scope.invertTip'),
+                    onClick: () => {
+                      const inverted = ALL_PANEL_FIELD_IDS.filter((id) => !activeSet.has(id))
+                      setScope(panelScopeFromFields(inverted))
+                    },
+                  },
+                  t('scope.invert'),
+                ),
+              )
+            })(),
         shortcutNotice === null
           ? null
           : h(
@@ -3626,7 +3812,12 @@ export function createSearchClient(React) {
     const sessionIndex = useSessions((snapshot) => snapshot.byId)
 
     const [query, setQuery] = useState(() => globalMemory.query)
-    const [scope, setScope] = useState(() => globalMemory.scope)
+    const [scopeFields, setScopeFields] = useState(() => (Array.isArray(globalMemory.fields) ? globalMemory.fields.slice() : ALL_GLOBAL_FIELD_IDS.slice()))
+    const scope = useMemo(() => scopeFromFields(scopeFields), [scopeFields])
+    const [syntaxOpen, setSyntaxOpen] = useState(false)
+    const [storageStats, setStorageStats] = useState(null)
+    const [storageLoading, setStorageLoading] = useState(false)
+    const [storageOpen, setStorageOpen] = useState(true)
     const [offset, setOffset] = useState(() => (typeof globalMemory.offset === 'number' && globalMemory.offset > 0 ? globalMemory.offset : 0))
     const [status, setStatus] = useState(() => globalMemory.status)
     const [result, setResult] = useState(() => globalMemory.result)
@@ -3806,6 +3997,27 @@ export function createSearchClient(React) {
       return () => clearTimeout(timer)
     }, [indexBuilt, build, t])
 
+    const refreshStorageStats = useCallback((signal) => {
+      setStorageLoading(true)
+      fetchStorageStats(signal).then(
+        (data) => {
+          if (signal && signal.aborted) return
+          setStorageStats(data)
+          setStorageLoading(false)
+        },
+        () => {
+          if (signal && signal.aborted) return
+          setStorageLoading(false)
+        },
+      )
+    }, [])
+
+    useEffect(() => {
+      const controller = new AbortController()
+      refreshStorageStats(controller.signal)
+      return () => controller.abort()
+    }, [indexAttempt, refreshStorageStats])
+
     useEffect(() => {
       if (refreshing || indexError) return undefined
       const trimmed = query.trim()
@@ -3816,7 +4028,7 @@ export function createSearchClient(React) {
         abortRef.current = null
       }
       const reqId = ++requestSeqRef.current
-      if (trimmed === '') {
+      if (trimmed === '' || scopeFields.length === 0) {
         pageRevisionRef.current = null
         setRevisionUpdated(false)
         setStatus('idle')
@@ -3834,7 +4046,7 @@ export function createSearchClient(React) {
       const timer = setTimeout(() => {
         if (controller.signal.aborted || reqId !== requestSeqRef.current) return
         setStatus('loading')
-        fetchGlobalSearch(trimmed, scope, controller.signal, { ...filters, includeDeleted }, offset, DEFAULT_PAGE_SIZE, pageRevisionRef.current).then(
+        fetchGlobalSearch(trimmed, scope, controller.signal, { ...filters, includeDeleted }, offset, DEFAULT_PAGE_SIZE, pageRevisionRef.current, scopeFields).then(
           (value) => {
             if (controller.signal.aborted || reqId !== requestSeqRef.current) return
             /* Track index revision across pages so an index rebuild mid-pagination is visible. */
@@ -3880,13 +4092,16 @@ export function createSearchClient(React) {
         clearTimeout(timer)
         controller.abort()
       }
-    }, [query, scope, tick, filters, offset, refreshing, indexError, includeDeleted])
+    }, [query, scope, scopeFields, tick, filters, offset, refreshing, indexError, includeDeleted])
 
     /* Highlight the words the RESULTS matched, not what is being typed right now: typing must
        not rebuild the whole tree while the next request is in flight. */
     const resultWords = useMemo(() => {
+      if (result !== null && Array.isArray(result.highlightWords) && result.highlightWords.length > 0) {
+        return result.highlightWords
+      }
       const source = result !== null && typeof result.query === 'string' ? result.query : query
-      return normalizeWords(source)
+      return extractHighlightWords(source)
     }, [result])
 
     const resetPage = useCallback(() => {
@@ -3905,13 +4120,53 @@ export function createSearchClient(React) {
       [resetPage],
     )
 
-    const chooseScope = useCallback(
-      (id) => {
-        setScope(id)
-        globalMemory.scope = id
+    const applyScopeFields = useCallback(
+      (nextFields) => {
+        const ordered = ALL_GLOBAL_FIELD_IDS.filter((id) => nextFields.includes(id))
+        setScopeFields(ordered)
+        globalMemory.fields = ordered
+        globalMemory.scope = scopeFromFields(ordered)
         resetPage()
       },
       [resetPage],
+    )
+
+    const toggleScopeField = useCallback(
+      (id) => {
+        const next = scopeFields.includes(id)
+          ? scopeFields.filter((item) => item !== id)
+          : [...scopeFields, id]
+        applyScopeFields(next)
+      },
+      [scopeFields, applyScopeFields],
+    )
+
+    const selectAllScopes = useCallback(() => {
+      applyScopeFields(ALL_GLOBAL_FIELD_IDS)
+    }, [applyScopeFields])
+
+    const invertScopes = useCallback(() => {
+      const inverted = ALL_GLOBAL_FIELD_IDS.filter((id) => !scopeFields.includes(id))
+      applyScopeFields(inverted)
+    }, [scopeFields, applyScopeFields])
+
+    const chooseScope = useCallback(
+      (id) => {
+        applyScopeFields(fieldsFromLegacyScope(id))
+      },
+      [applyScopeFields],
+    )
+
+    const insertSyntaxExample = useCallback(
+      (snippet) => {
+        const next = query.trim() === '' ? snippet : query.trimEnd() + ' ' + snippet
+        setQuery(next)
+        globalMemory.query = next
+        resetPage()
+        const input = inputRef.current
+        if (input !== null && typeof input.focus === 'function') input.focus()
+      },
+      [query, resetPage],
     )
 
     const submit = useCallback(() => {
@@ -4131,14 +4386,17 @@ export function createSearchClient(React) {
 
     const paragraphRow = (session, question, paragraph) => {
       const files = Array.isArray(paragraph.outputFiles) ? paragraph.outputFiles : []
+      const filePaths = Array.isArray(paragraph.outputFilePaths) ? paragraph.outputFilePaths : []
       const fileOnly = paragraph.kind === 'file'
+      const errorOnly = paragraph.kind === 'error'
+      const editedFile = fileOnly && paragraph.edited === true
       const segments = segmentsOf(typeof paragraph.text === 'string' ? paragraph.text : '', resultWords)
       return h(
         'button',
         {
           type: 'button',
           className: picked !== '' && picked === pickKey(session, question, paragraph) ? 'dsh-cg-para dsh-cg-para--picked' : 'dsh-cg-para',
-          key: question.seq + ':' + paragraph.index,
+          key: question.seq + ':' + paragraph.kind + ':' + paragraph.index + ':' + paragraph.seq,
           'data-csearch-row': '',
           title: t('jump.paraHint'),
           disabled: session.deleted === true,
@@ -4147,7 +4405,11 @@ export function createSearchClient(React) {
         h(
           'span',
           { className: 'dsh-cg-para-meta' },
-          h('span', null, fileOnly ? t('file.only') : t('global.paragraph.label', { index: paragraph.index })),
+          errorOnly
+            ? h('span', { className: 'dsh-cg-para-tag--err' }, t('error.only'))
+            : editedFile
+              ? h('span', { className: 'dsh-cg-para-tag--edit' }, t('file.edited'))
+              : h('span', null, fileOnly ? t('file.only') : t('global.paragraph.label', { index: paragraph.index })),
           typeof paragraph.hits === 'number' && paragraph.hits > 1
             ? h('span', { className: 'dsh-cg-para-hits' }, t('global.paragraph.hits', { count: paragraph.hits }))
             : null,
@@ -4159,9 +4421,10 @@ export function createSearchClient(React) {
           ? h(
               'span',
               { className: 'dsh-cg-files' },
-              files.map((name) =>
-                h('span', { className: 'dsh-cg-file', 'data-kind': 'out', key: name, title: name }, markSegments(segmentsOf(name, resultWords))),
-              ),
+              files.map((name, idx) => {
+                const fullPath = filePaths[idx] || name
+                return h('span', { className: 'dsh-cg-file', 'data-kind': 'out', key: name + ':' + idx, title: fullPath }, markSegments(segmentsOf(name, resultWords)))
+              }),
             )
           : h('span', { className: 'dsh-cg-snippet' }, markSegments(segments)),
       )
@@ -4571,6 +4834,26 @@ export function createSearchClient(React) {
       )
     }
 
+    const indexBytes = indexStatus && typeof indexStatus.dbBytes === 'number' ? indexStatus.dbBytes : null
+    const sessionBytes = storageStats && typeof storageStats.totalBytes === 'number' ? storageStats.totalBytes : null
+    const combinedBytes = indexBytes !== null && sessionBytes !== null ? indexBytes + sessionBytes : null
+    const indexUsagePct = indexStatus && typeof indexStatus.maxBytes === 'number' && indexStatus.maxBytes > 0 && indexBytes !== null
+      ? Math.min(100, Math.round((indexBytes / indexStatus.maxBytes) * 100))
+      : null
+    const topWorkspaces = storageStats && Array.isArray(storageStats.workspaces) ? storageStats.workspaces.slice(0, 5) : []
+    const syntaxExamples = [
+      { code: '"exact phrase"', desc: '精确短语' },
+      { code: 'foo OR bar', desc: '或匹配' },
+      { code: '-exclude', desc: '排除关键词' },
+      { code: 'file:host.js', desc: '按改动/涉及文件' },
+      { code: 'error:timeout', desc: '按报错信息' },
+      { code: 'title:搜索', desc: '按会话标题' },
+      { code: 'q:问题', desc: '按用户提问' },
+      { code: 'reply:回复', desc: '按回复段落' },
+      { code: 'in:workbench', desc: '按工作区路径' },
+      { code: 'after:2026-01-01', desc: '按起始日期' },
+    ]
+
     return h(
       'div',
       { className: 'dsh-cg-page' },
@@ -4588,41 +4871,177 @@ export function createSearchClient(React) {
         ),
       ),
       h(
-        'div',
-        { className: 'dsh-cg-index-controls' },
+        'section',
+        { className: 'dsh-cg-storage-wrap', 'aria-label': t('spacePanelTitle') },
         h(
           'div',
-          { className: 'dsh-cg-index-meta' },
-          h('span', {
-            className: 'dsh-cg-index-dot ' + (building || startingUpdate ? 'dsh-cg-index-dot--active' : capError ? 'dsh-cg-index-dot--err' : isIndexFull(indexStatus) ? 'dsh-cg-index-dot--full' : indexBuilt ? 'dsh-cg-index-dot--ready' : ''),
-            'aria-hidden': 'true',
-          }),
+          { className: 'dsh-cg-storage-bar' },
           h(
-            'span',
-            { className: 'dsh-cg-index-stat' },
-            building || startingUpdate ? t('indexUpdating') : isIndexFull(indexStatus) ? t('indexFull') : indexBuilt ? t('indexReady') : t('indexIdle'),
-            indexStatus ? h('span', { className: 'dsh-cg-index-size' }, ' · ' + formatIndexBytes(indexStatus.dbBytes) + ' / ' + (indexStatus.maxBytes === null ? t('indexUnlimited') : formatIndexBytes(indexStatus.maxBytes))) : null,
+            'div',
+            { className: 'dsh-cg-storage-summary' },
+            h(
+              'span',
+              { className: 'dsh-cg-storage-chip' },
+              h('span', {
+                className: 'dsh-cg-index-dot ' + (building || startingUpdate ? 'dsh-cg-index-dot--active' : capError ? 'dsh-cg-index-dot--err' : isIndexFull(indexStatus) ? 'dsh-cg-index-dot--full' : indexBuilt ? 'dsh-cg-index-dot--ready' : ''),
+                'aria-hidden': 'true',
+              }),
+              h('span', { className: 'dsh-cg-index-stat' }, building || startingUpdate ? t('indexUpdating') : isIndexFull(indexStatus) ? t('indexFull') : indexBuilt ? t('indexReady') : t('indexIdle')),
+              indexStatus ? h('span', { className: 'dsh-cg-index-size' }, formatIndexBytes(indexStatus.dbBytes) + ' / ' + (indexStatus.maxBytes === null ? t('indexUnlimited') : formatIndexBytes(indexStatus.maxBytes))) : null,
+            ),
+            h('span', { className: 'dsh-cg-storage-sep', 'aria-hidden': 'true' }, '·'),
+            h(
+              'span',
+              { className: 'dsh-cg-storage-chip' },
+              h('span', { className: 'dsh-cg-index-label' }, t('spaceSessionsTitle')),
+              h('span', { className: 'dsh-cg-index-stat' }, sessionBytes !== null ? formatIndexBytes(sessionBytes) : (storageLoading ? t('spaceLoading') : '—')),
+              storageStats && typeof storageStats.sessionCount === 'number'
+                ? h('span', { className: 'dsh-cg-index-size' }, '(' + t('spaceSessionsCount', { count: storageStats.sessionCount }) + ')')
+                : null,
+            ),
+            combinedBytes !== null
+              ? h('span', { className: 'dsh-cg-storage-sep', 'aria-hidden': 'true' }, '·')
+              : null,
+            combinedBytes !== null
+              ? h(
+                  'span',
+                  { className: 'dsh-cg-storage-chip' },
+                  h('span', { className: 'dsh-cg-index-label' }, t('spaceTotalLabel')),
+                  h('span', { className: 'dsh-cg-index-stat' }, formatIndexBytes(combinedBytes)),
+                )
+              : null,
+            capError ? h('span', { className: 'dsh-cg-index-msg dsh-cg-index-msg--err', role: 'alert' }, capError) : capNotice ? h('span', { className: 'dsh-cg-index-msg dsh-cg-index-msg--ok', role: 'status' }, capNotice) : null,
           ),
-          capError ? h('span', { className: 'dsh-cg-index-msg dsh-cg-index-msg--err', role: 'alert' }, capError) : capNotice ? h('span', { className: 'dsh-cg-index-msg dsh-cg-index-msg--ok', role: 'status' }, capNotice) : null,
-        ),
-        h(
-          'form',
-          { className: 'dsh-cg-index-actions', onSubmit: handleSaveCapacity },
-          h('label', { className: 'dsh-cg-index-label', htmlFor: capInputId }, t('indexLimitLabel')),
           h(
-            'span',
-            { className: 'dsh-cg-index-field' },
-            h('input', {
-              id: capInputId, className: 'dsh-cg-index-input', type: 'number', inputMode: 'numeric', min: 1, step: 'any',
-              value: capInput, placeholder: t('indexBlankHint'), title: t('indexBlankHint'),
-              'aria-label': t('indexLimitAria'), disabled: savingCap || building || startingUpdate,
-              onChange: (e) => { capDirtyRef.current = true; setCapError(''); setCapNotice(''); setCapInput(e.target.value) },
-            }),
-            h('span', { className: 'dsh-cg-index-unit', 'aria-hidden': 'true' }, 'MiB'),
+            'div',
+            { className: 'dsh-cg-index-actions' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-cg-index-btn',
+                'aria-expanded': storageOpen,
+                onClick: () => setStorageOpen((open) => !open),
+              },
+              t(storageOpen ? 'spaceCollapse' : 'spaceExpand'),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-cg-index-btn dsh-cg-index-btn--primary',
+                disabled: building || startingUpdate || savingCap || indexStatus === null,
+                onClick: () => { handleManualUpdate(); refreshStorageStats() },
+              },
+              t('indexUpdate'),
+            ),
           ),
-          h('button', { type: 'submit', className: 'dsh-cg-index-btn', disabled: building || startingUpdate || savingCap || indexStatus === null }, t(savingCap ? 'indexSaving' : 'indexSave')),
-          h('button', { type: 'button', className: 'dsh-cg-index-btn dsh-cg-index-btn--primary', disabled: building || startingUpdate || savingCap || indexStatus === null, onClick: handleManualUpdate }, t('indexUpdate')),
         ),
+        storageOpen
+          ? h(
+              'div',
+              { className: 'dsh-cg-storage-panel' },
+              h(
+                'div',
+                { className: 'dsh-cg-storage-grid' },
+                h(
+                  'div',
+                  { className: 'dsh-cg-storage-card' },
+                  h(
+                    'div',
+                    { className: 'dsh-cg-storage-card-head' },
+                    h('span', { className: 'dsh-cg-storage-card-title' }, t('spaceIndexTitle')),
+                    indexStatus && typeof indexStatus.sessions === 'number'
+                      ? h('span', { className: 'dsh-cg-storage-sub' }, t('spaceSessionsCount', { count: indexStatus.sessions }))
+                      : null,
+                  ),
+                  h(
+                    'div',
+                    { className: 'dsh-cg-storage-metric' },
+                    indexStatus
+                      ? formatIndexBytes(indexStatus.dbBytes) + ' / ' + (indexStatus.maxBytes === null ? t('indexUnlimited') : formatIndexBytes(indexStatus.maxBytes))
+                      : '—',
+                  ),
+                  indexUsagePct !== null
+                    ? h(
+                        'div',
+                        { className: 'dsh-cg-storage-meter', role: 'progressbar', 'aria-valuenow': indexUsagePct, 'aria-valuemin': 0, 'aria-valuemax': 100 },
+                        h('div', {
+                          className: indexUsagePct >= 85 ? 'dsh-cg-storage-meter-fill dsh-cg-storage-meter-fill--warn' : 'dsh-cg-storage-meter-fill',
+                          style: { width: indexUsagePct + '%' },
+                        }),
+                      )
+                    : null,
+                  h(
+                    'form',
+                    { className: 'dsh-cg-index-actions', onSubmit: handleSaveCapacity },
+                    h('label', { className: 'dsh-cg-index-label', htmlFor: capInputId }, t('indexLimitLabel')),
+                    h(
+                      'span',
+                      { className: 'dsh-cg-index-field' },
+                      h('input', {
+                        id: capInputId, className: 'dsh-cg-index-input', type: 'number', inputMode: 'numeric', min: 1, step: 'any',
+                        value: capInput, placeholder: t('indexBlankHint'), title: t('indexBlankHint'),
+                        'aria-label': t('indexLimitAria'), disabled: savingCap || building || startingUpdate,
+                        onChange: (e) => { capDirtyRef.current = true; setCapError(''); setCapNotice(''); setCapInput(e.target.value) },
+                      }),
+                      h('span', { className: 'dsh-cg-index-unit', 'aria-hidden': 'true' }, 'MiB'),
+                    ),
+                    h('button', { type: 'submit', className: 'dsh-cg-index-btn', disabled: building || startingUpdate || savingCap || indexStatus === null }, t(savingCap ? 'indexSaving' : 'indexSave')),
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'dsh-cg-storage-card' },
+                  h(
+                    'div',
+                    { className: 'dsh-cg-storage-card-head' },
+                    h('span', { className: 'dsh-cg-storage-card-title' }, t('spaceSessionsTitle')),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dsh-cg-index-btn',
+                        disabled: storageLoading,
+                        onClick: () => refreshStorageStats(),
+                      },
+                      t(storageLoading ? 'spaceLoading' : 'spaceRefresh'),
+                    ),
+                  ),
+                  h(
+                    'div',
+                    { className: 'dsh-cg-storage-metric' },
+                    sessionBytes !== null ? formatIndexBytes(sessionBytes) : (storageLoading ? t('spaceLoading') : '—'),
+                  ),
+                  storageStats
+                    ? h(
+                        'div',
+                        { className: 'dsh-cg-storage-sub' },
+                        t('spaceSessionsCount', { count: storageStats.sessionCount || 0 }),
+                        storageStats.unknownSessions > 0 ? t('spaceUnknownCount', { count: storageStats.unknownSessions }) : '',
+                      )
+                    : h('div', { className: 'dsh-cg-storage-sub' }, t('spaceUnavailable')),
+                  topWorkspaces.length > 0
+                    ? h(
+                        'div',
+                        { className: 'dsh-cg-storage-ws-list' },
+                        topWorkspaces.map((ws) => {
+                          const wsLabel = ws.title || (ws.path ? displayPath(ws.path) : t('spaceUngrouped'))
+                          const pct = typeof ws.share === 'number' ? Math.max(2, Math.round(ws.share * 100)) : 0
+                          return h(
+                            'div',
+                            { className: 'dsh-cg-storage-ws-row', key: ws.key, title: ws.path || wsLabel },
+                            h('span', { className: 'dsh-cg-storage-ws-name' }, wsLabel),
+                            h('span', { className: 'dsh-cg-storage-ws-bar', 'aria-hidden': 'true' }, h('span', { style: { width: pct + '%' } })),
+                            h('span', { className: 'dsh-cg-storage-ws-val' }, formatIndexBytes(ws.bytes)),
+                          )
+                        }),
+                      )
+                    : null,
+                ),
+              ),
+            )
+          : null,
       ),
       firstBuild
         ? null
@@ -4668,25 +5087,88 @@ export function createSearchClient(React) {
                   h(IconClose, null),
                 ),
           ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-cg-syntax-btn',
+              title: t('global.syntax.tip'),
+              'aria-expanded': syntaxOpen,
+              onClick: () => setSyntaxOpen((open) => !open),
+            },
+            '? ' + t('global.syntax.btn'),
+          ),
         ),
+        syntaxOpen
+          ? h(
+              'div',
+              { className: 'dsh-cg-syntax-box' },
+              h('div', { className: 'dsh-cg-syntax-title' }, t('global.syntax.title')),
+              h(
+                'div',
+                { className: 'dsh-cg-syntax-chips' },
+                syntaxExamples.map((item) =>
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      key: item.code,
+                      className: 'dsh-cg-syntax-chip',
+                      title: item.desc + '：' + item.code,
+                      onClick: () => insertSyntaxExample(item.code),
+                    },
+                    h('code', null, item.code),
+                    h('span', null, item.desc),
+                  ),
+                ),
+              ),
+            )
+          : null,
         h(
           'div',
-          { className: 'dsh-cg-scopes', role: 'radiogroup', 'aria-label': t('global.scope.label') },
+          { className: 'dsh-cg-scopes', role: 'group', 'aria-label': t('global.scope.label') },
           h('span', { className: 'dsh-cg-scope-label' }, t('global.scope.label')),
-          SCOPES.map((option) =>
-            h(
-              'button',
+          GLOBAL_SCOPE_FIELDS.map((option) => {
+            const checked = scopeFields.includes(option.id)
+            return h(
+              'label',
               {
-                type: 'button',
                 key: option.id,
-                className: 'dsh-cg-scope',
-                role: 'radio',
-                'aria-checked': scope === option.id,
-                onClick: () => chooseScope(option.id),
+                className: 'dsh-cg-scope-check',
+                'data-checked': checked ? 'true' : 'false',
+                title: t(option.tip),
               },
-              t(option.label),
-            ),
+              h('input', {
+                type: 'checkbox',
+                checked,
+                onChange: () => toggleScopeField(option.id),
+              }),
+              h('span', null, t(option.label)),
+            )
+          }),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-cg-scope-act',
+              title: t('scope.selectAllTip'),
+              onClick: selectAllScopes,
+            },
+            t('scope.selectAll'),
           ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-cg-scope-act',
+              title: t('scope.invertTip'),
+              onClick: invertScopes,
+            },
+            t('scope.invert'),
+          ),
+          scopeFields.length === 0
+            ? h('span', { className: 'dsh-cg-scope-warn', role: 'status' }, t('scope.noneHint'))
+            : null,
         ),
         filterBarWide(t, filters, applyFilters),
         h('label', { className: 'dsh-cg-scope-label' },

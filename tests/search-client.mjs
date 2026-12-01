@@ -230,6 +230,28 @@ const zh = {
   'global.scope.session': '仅会话',
   'global.scope.question': '仅问题',
   'global.scope.paragraph': '仅段落',
+  'global.field.session': '会话标题',
+  'global.field.question': '问题',
+  'global.field.paragraph': '回复段落',
+  'global.field.file': '改动文件',
+  'global.field.error': '报错信息',
+  'global.fieldTip.session': '匹配会话标题',
+  'global.fieldTip.question': '匹配提问',
+  'global.fieldTip.paragraph': '匹配回复段落',
+  'global.fieldTip.file': '匹配改动文件',
+  'global.fieldTip.error': '匹配报错信息',
+  'global.syntax.btn': '语法',
+  'global.syntax.tip': '查看与快捷插入搜索语法',
+  'global.syntax.title': '搜索语法速查',
+  'scope.selectAll': '全选',
+  'scope.selectAllTip': '勾选全部检索范围',
+  'scope.invert': '反选',
+  'scope.invertTip': '反转当前勾选状态',
+  'scope.noneHint': '请至少勾选一个检索范围',
+  'panel.scopeTip.question': '匹配当前会话提问',
+  'panel.scopeTip.paragraph': '匹配当前会话回复段落',
+  'file.edited': '改动文件',
+  'error.only': '报错',
   'global.scopeHint.all': '任一命中',
   'global.scopeHint.session': '只匹配会话标题',
   'global.search': '搜索',
@@ -375,6 +397,20 @@ const opened = []
 let lastSearchBody = null
 globalThis.fetch = async (url, init) => {
   const body = init === undefined || init.body === undefined ? {} : JSON.parse(init.body)
+  if (String(url).includes('/archived-sessions/storage')) {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        totalBytes: 2 * 1024 * 1024,
+        sessionCount: 3,
+        sizedSessions: 3,
+        unknownSessions: 0,
+        workspaces: [{ key: 'C:/work/demo', path: 'C:/work/demo', title: 'demo', bytes: 2 * 1024 * 1024, sessions: 3, share: 1 }],
+        top: [],
+      }),
+    }
+  }
   if (body.action === 'search') lastSearchBody = body
   if (['status', 'start', 'activity'].includes(body.action)) {
     return {
@@ -669,7 +705,12 @@ const pageProps = {
 let pageTree = await settle('page', page.Component, pageProps)
 const pageInput = findNode(pageTree, 'dsh-cg-input')
 check('global input rendered', pageInput !== null)
-check('all five scopes rendered', flatten(pageTree).join('|').includes('会话 + 问题 + 段落'))
+const globalScopeChecks = findAll(pageTree, 'dsh-cg-scope-check')
+check('all five scope checkboxes rendered with tooltips', globalScopeChecks.length === 5 && globalScopeChecks.every((n) => typeof n.props.title === 'string' && n.props.title.length > 0), String(globalScopeChecks.length))
+const globalScopeActs = findAll(pageTree, 'dsh-cg-scope-act')
+check('select-all and invert scope buttons rendered with tooltips', globalScopeActs.length === 2 && globalScopeActs.every((n) => typeof n.props.title === 'string' && n.props.title.length > 0), String(globalScopeActs.length))
+check('storage space panel renders index and actual session storage', findNode(pageTree, 'dsh-cg-storage-panel') !== null && flatten(pageTree).join('|').includes('2.0 MiB'))
+check('syntax helper button rendered', findNode(pageTree, 'dsh-cg-syntax-btn') !== null)
 /* The idle page polls a non-blocking status; a built index hides the first-index hint. */
 const indexedIdleText = flatten(pageTree).join('|')
 check('first-index hint hides once the index exists', !indexedIdleText.includes('首次检索需要建立索引'), indexedIdleText.slice(0, 220))
@@ -987,16 +1028,18 @@ const scopeInput = findNode(scopeTree, 'dsh-csearch-input')
 if (scopeInput !== null) scopeInput.props.onChange({ target: { value: '侧边栏' } })
 scopeTree = await settle('panel-scope', bodyRegistration.Component, scopeProps)
 check(
-  'scope chips appear with a query',
-  findAll(scopeTree, 'dsh-csearch-scope').length === 3,
-  String(findAll(scopeTree, 'dsh-csearch-scope').length),
+  'scope checkboxes appear with a query',
+  findAll(scopeTree, 'dsh-csearch-scope-check').length === 2 && findAll(scopeTree, 'dsh-csearch-scope-act').length === 2,
+  String(findAll(scopeTree, 'dsh-csearch-scope-check').length),
 )
 check('the default scope shows both sides', flatten(scopeTree).join('|').replace(/\|/g, '').includes('我已经调整了侧边栏宽度'))
 check('panel rows advertise the jump', findAll(scopeTree, 'dsh-csearch-go').length > 0)
 
-const scopeChips = findAll(scopeTree, 'dsh-csearch-scope')
-if (scopeChips.length === 3) {
-  scopeChips[1].props.onClick()
+const scopeChecks = findAll(scopeTree, 'dsh-csearch-scope-check')
+if (scopeChecks.length === 2) {
+  // Uncheck the second checkbox (replies) so only questions remain.
+  const replyInput = scopeChecks[1].props.children[0]
+  replyInput.props.onChange({ target: { checked: false } })
   scopeTree = await settle('panel-scope', bodyRegistration.Component, scopeProps)
 }
 const questionOnlyText = flatten(scopeTree).join('|')

@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
-const SIGNATURE_VERSION = 1
+const SIGNATURE_VERSION = 2
 const BATCH_SIZE = 8
 const SCAN_BATCH_SIZE = 32
 export const MIN_INDEX_BYTES = 1024 * 1024
@@ -35,7 +35,12 @@ function searchableText(entry) {
   const parts = [entry.title]
   for (const question of entry.questions) {
     for (const part of question.parts) parts.push(part.text, ...part.files)
-    for (const paragraph of question.paragraphs) parts.push(paragraph.text, ...paragraph.files)
+    for (const paragraph of question.paragraphs) {
+      parts.push(paragraph.text, ...paragraph.files)
+      if (Array.isArray(paragraph.filePaths) && paragraph.filePaths.length > 0) {
+        parts.push(...paragraph.filePaths)
+      }
+    }
   }
   return parts.join('\n').toLowerCase().replaceAll('\0', '\n')
 }
@@ -268,32 +273,51 @@ export function createDiskIndex({ filename, catalog, read, readLive, reportError
       const direct = db.prepare('SELECT payload,deleted FROM sessions WHERE id=?')
       let found = ids
       if (found === undefined) {
-        const args = []
-        const where = includeDeleted ? [] : ['s.deleted=0']
-        const long = words.filter(word => Array.from(word).length >= 3 && !word.includes('\0'))
-        const short = words.filter(word => !long.includes(word) && !word.includes('\0'))
-        if (long.length > 0) {
-          where.push('body MATCH ?')
-          args.push(long.map(word => '"' + word.replaceAll('"', '""') + '"').join(' AND '))
+        const clauseList = words === null
+          ? [[]]
+          : Array.isArray(words) && words.length > 0 && Array.isArray(words[0])
+            ? words
+            : [Array.isArray(words) ? words : []]
+        const matches = []
+        const seen = new Set()
+        if (!metadataOnly) {
+          for (const clauseWords of clauseList) {
+            const args = []
+            const where = includeDeleted ? [] : ['s.deleted=0']
+            const long = clauseWords.filter(word => Array.from(word).length >= 3 && !word.includes('\0'))
+            const short = clauseWords.filter(word => !long.includes(word) && !word.includes('\0'))
+            if (long.length > 0) {
+              where.push('body MATCH ?')
+              args.push(long.map(word => '"' + word.replaceAll('"', '""') + '"').join(' AND '))
+            }
+            for (const word of short) {
+              where.push('instr(body.text,?)>0')
+              args.push(word)
+            }
+            const sql = [
+              'SELECT s.id,s.created FROM body JOIN sessions s ON s.rowid=body.rowid',
+              where.length ? 'WHERE ' + where.join(' AND ') : '',
+              'ORDER BY s.created DESC, s.id',
+            ].join(' ')
+            for (const row of db.prepare(sql).all(...args)) {
+              if (seen.has(row.id)) continue
+              seen.add(row.id)
+              matches.push(row)
+            }
+          }
         }
-        for (const word of short) {
-          where.push('instr(body.text,?)>0')
-          args.push(word)
-        }
-        const sql = [
-          'SELECT s.id,s.created FROM body JOIN sessions s ON s.rowid=body.rowid',
-          where.length ? 'WHERE ' + where.join(' AND ') : '',
-          'ORDER BY s.created DESC, s.id',
-        ].join(' ')
-        const matches = metadataOnly ? [] : db.prepare(sql).all(...args)
         if (metadataIds.length) {
-          const seen = new Set(matches.map(row => row.id))
           const lookup = db.prepare('SELECT id,created FROM sessions WHERE id=?' + (includeDeleted ? '' : ' AND deleted=0'))
           for (const id of metadataIds) {
             if (seen.has(id)) continue
             const row = lookup.get(id)
-            if (row) matches.push(row)
+            if (row) {
+              seen.add(row.id)
+              matches.push(row)
+            }
           }
+        }
+        if (clauseList.length > 1 || metadataIds.length) {
           matches.sort((a, b) => b.created - a.created || (a.id < b.id ? -1 : Number(a.id > b.id)))
         }
         found = matches.map(row => row.id)

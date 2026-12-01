@@ -1,4 +1,5 @@
 import { createDiskIndex, MIN_INDEX_BYTES } from './disk-index.js'
+import { ftsClauseWords, matchesTextForField, parseSearchQuery } from './query-syntax.js'
 import { register } from '../tools.js'
 import { normalizeWorkspacePath } from '../manager/client/logic.js'
 import { createHash } from 'node:crypto'
@@ -33,21 +34,54 @@ const ANCHOR_CHARS = 80
 
 /** Which fields each scope matches. */
 const SCOPES = {
-  all: { session: true, question: true, paragraph: true, note: true, tag: true },
-  'session-question': { session: true, question: true, paragraph: false },
-  session: { session: true, question: false, paragraph: false },
-  question: { session: false, question: true, paragraph: false },
-  paragraph: { session: false, question: false, paragraph: true },
+  all: { session: true, question: true, paragraph: true, file: true, error: true, note: true, tag: true },
+  'session-question': { session: true, question: true, paragraph: false, file: false, error: false },
+  session: { session: true, question: false, paragraph: false, file: false, error: false },
+  question: { session: false, question: true, paragraph: false, file: false, error: false },
+  paragraph: { session: false, question: false, paragraph: true, file: true, error: true },
+  file: { session: false, question: false, paragraph: false, file: true, error: false },
+  error: { session: false, question: false, paragraph: false, file: false, error: true },
   note: { note: true },
   tag: { tag: true },
 }
 
+const VALID_FIELDS = new Set(['session', 'question', 'paragraph', 'file', 'error', 'note', 'tag'])
+
+function normalizeFields(rawFields) {
+  if (!Array.isArray(rawFields)) return null
+  const out = []
+  for (const item of rawFields) {
+    if (typeof item === 'string' && VALID_FIELDS.has(item) && !out.includes(item)) out.push(item)
+  }
+  out.sort()
+  return out
+}
+
+function resolveScopeSpec(scope, fields) {
+  if (fields !== null) {
+    const set = new Set(fields)
+    return {
+      session: set.has('session'),
+      question: set.has('question'),
+      paragraph: set.has('paragraph'),
+      file: set.has('file'),
+      error: set.has('error'),
+      note: set.has('note'),
+      tag: set.has('tag'),
+    }
+  }
+  return SCOPES[scope] || SCOPES.all
+}
+
 /** Tool-argument keys that name a file. `name` is deliberately absent: tools use it for labels. */
-const PATH_KEYS = ['path', 'file_path', 'filePath', 'filepath', 'target', 'filename']
+const PATH_KEYS = ['path', 'file_path', 'filePath', 'filepath', 'target', 'filename', 'target_file', 'TargetFile', 'AbsolutePath', 'destination', 'dest']
 /** Display-name keys an attachment or a content block carries. */
 const NAME_KEYS = ['title', 'name', 'filename', 'file_name', 'path']
+/** Tool names that mutate files on disk. */
+const EDIT_TOOL_RE = /(?:^|[_:/.-])(write|edit|patch|apply_patch|replace|str_replace|create|delete|remove|unlink|rename|move|append|multiedit|notebook_edit)/i
 /** One message contributes at most this many file names. */
-const MAX_FILES = 6
+const MAX_FILES = 20
+const MAX_ERROR_CHARS = 500
 
 export const inject = ['webServer', 'sessionQuery']
 
@@ -179,6 +213,8 @@ async function handleRequest(ctx, index, recent, filters, search, req, res) {
 async function executeSearch(index, recent, filters, responseCache, readMetadata, payload, started = Date.now()) {
   const query = typeof payload.query === 'string' ? payload.query : ''
   const scope = typeof payload.scope === 'string' && Object.hasOwn(SCOPES, payload.scope) ? payload.scope : 'all'
+  const fields = normalizeFields(payload.fields)
+  const spec = resolveScopeSpec(scope, fields)
   const active = normalizeFilters(payload.filters)
   if (query.trim() === '') {
     const value = emptyResult(query, scope, started)
@@ -190,23 +226,24 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   const pageSize = Number.isSafeInteger(payload.pageSize) && payload.pageSize > 0
     ? Math.min(payload.pageSize, MAX_RESULT_SESSIONS)
     : DEFAULT_RESULT_SESSIONS
-  const words = normalizeWords(query)
+  const parsed = parseSearchQuery(query)
   // Existing Web clients only render title/body matches and a final empty state.
-  const showMetadata = scope !== 'all' || payload.agent || payload.includeMetadata === true
-  const matches = showMetadata ? await metadataMatches(readMetadata, SCOPES[scope], words) : new Map()
+  const showMetadata = scope !== 'all' || payload.agent || payload.includeMetadata === true || parsed.hasSyntax
+  const matches = showMetadata ? await metadataMatches(readMetadata, spec, parsed) : new Map()
   const snapshot = await index.snapshot({ partial: !payload.agent && payload.allowPartial === true })
   const { revision, buildMs } = snapshot
   const { progress, error: indexError } = await index.status()
   const partial = progress.active || indexError !== null
   /* An identical search inside the TTL reuses the folded result; the index version keys it. */
   const metadataKey = matches.size ? createHash('sha256').update(JSON.stringify([...matches])).digest('hex') : ''
-  const cacheKey = JSON.stringify([revision, progress.active, progress.done, query, scope, active, pageSize, metadataKey])
+  const cacheKey = JSON.stringify([revision, progress.active, progress.done, query, scope, fields, active, pageSize, metadataKey])
   let cached = responseCache.get(cacheKey)
   const fresh = cached === undefined || Date.now() - cached.at >= RESPONSE_TTL_MS
   if (fresh) {
-    const metadataOnly = scope === 'note' || scope === 'tag'
-    const candidates = snapshot.scan(words, active.includeDeleted, undefined, [...matches.keys()], metadataOnly)
-    cached = { at: Date.now(), snapshot, pending: searchCorpus(candidates, query, scope, started, active, pageSize, matches) }
+    const metadataOnly = !spec.session && !spec.question && !spec.paragraph && !spec.file && !spec.error && (spec.note || spec.tag)
+    const scanTerms = ftsClauseWords(parsed)
+    const candidates = snapshot.scan(scanTerms, active.includeDeleted, undefined, [...matches.keys()], metadataOnly)
+    cached = { at: Date.now(), snapshot, pending: searchCorpus(candidates, query, scope, spec, parsed, started, active, pageSize, matches) }
     responseCache.set(cacheKey, cached)
     if (responseCache.size > MAX_RESPONSE_CACHE) {
       responseCache.delete(responseCache.keys().next().value)
@@ -223,12 +260,14 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   let sessions = base.sessions
   if (offset > 0) {
     const pageIds = base.ids.slice(offset, offset + pageSize)
-    const page = await searchCorpus(cached.snapshot.scan([], active.includeDeleted, pageIds), query, scope, started, active, pageSize, matches)
+    const page = await searchCorpus(cached.snapshot.scan([], active.includeDeleted, pageIds), query, scope, spec, parsed, started, active, pageSize, matches)
     sessions = page.sessions
   }
   const value = {
     query,
     scope,
+    ...(fields !== null ? { fields } : {}),
+    highlightWords: parsed.highlightWords,
     sessions,
     totalMatches,
     nextOffset: offset + pageSize < totalMatches ? offset + pageSize : null,
@@ -718,7 +757,7 @@ function parseSession(id, header, events) {
       }
       stamp(current, event)
       const text = textOfBlocks(content)
-      const files = outputFilesOf(content)
+      const { files, filePaths, edited } = outputFileRecordsOf(content)
       if (text === '' && files.length === 0) continue
       const seq = typeof event.seq === 'number' ? event.seq : current.seq
       const paragraphs = splitParagraphs(text)
@@ -726,11 +765,73 @@ function parseSession(id, header, events) {
         current.paragraphs.push({ seq, kind: 'text', text: paragraphs[position], files: [] })
         chars += paragraphs[position].length
       }
-      /* A Tool-only step still names files; give them a row of their own so they are searchable. */
-      if (files.length > 0 && !files.every((name) => text.includes(name))) {
-        current.paragraphs.push({ seq, kind: 'file', text: '', files })
+      /* A Tool-only step or file-edit record gets a file row so edited files are always searchable. */
+      if (files.length > 0 && (edited || !files.every((name) => text.includes(name)))) {
+        current.paragraphs.push({
+          seq,
+          kind: 'file',
+          text: '',
+          files,
+          ...(filePaths.length > 0 ? { filePaths } : {}),
+          ...(edited ? { edited: true } : {}),
+        })
         chars += files.join(' ').length
       }
+      continue
+    }
+
+    if (event.type === 'tool/call') {
+      const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
+      if (data === undefined) continue
+      const { files, filePaths, edited } = fileRecordsOfToolCall(data.name, data.arguments)
+      if (files.length === 0) continue
+      const turn = typeof data.turn === 'number' ? data.turn : null
+      if (hasTurnBoundary && turn !== null) {
+        currentTurn = turn
+        current = questionFor(turn)
+      }
+      if (current === null) {
+        ordinal += 1
+        current = questionFor(hasTurnBoundary && turn !== null ? turn : ordinal)
+      }
+      stamp(current, event)
+      const seq = typeof event.seq === 'number' ? event.seq : current.seq
+      current.paragraphs.push({
+        seq,
+        kind: 'file',
+        text: '',
+        files,
+        ...(filePaths.length > 0 ? { filePaths } : {}),
+        ...(edited ? { edited: true } : {}),
+      })
+      chars += files.join(' ').length
+      continue
+    }
+
+    if (
+      event.type === 'turn/end'
+      || event.type === 'turn/error'
+      || event.type === 'session/error'
+      || event.type === 'agent/error'
+      || event.type === 'error'
+      || event.type === 'tool/result'
+    ) {
+      const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
+      const errText = extractEventErrorText(event.type, data)
+      if (errText === '') continue
+      const turn = data !== undefined && typeof data.turn === 'number' ? data.turn : null
+      if (hasTurnBoundary && turn !== null) {
+        currentTurn = turn
+        current = questionFor(turn)
+      }
+      if (current === null) {
+        ordinal += 1
+        current = questionFor(hasTurnBoundary && turn !== null ? turn : ordinal)
+      }
+      stamp(current, event)
+      const seq = typeof event.seq === 'number' ? event.seq : current.seq
+      current.paragraphs.push({ seq, kind: 'error', text: errText, files: [] })
+      chars += errText.length
       continue
     }
   }
@@ -822,17 +923,95 @@ function inputFilesOf(content) {
   return out
 }
 
-/** File names a reply's Tools named: writes, patches, reads and presentations alike. */
-function outputFilesOf(content) {
-  const out = []
+/** File names and relative/full paths a single tool call touched. */
+function fileRecordsOfToolCall(toolName, rawArgs) {
+  const files = []
+  const filePaths = []
+  const args = parseArguments(rawArgs)
+  if (args === undefined) return { files, filePaths, edited: false }
+  const rawPaths = [...rawPathsIn(args), ...rawPatchPaths(args)]
+  for (const rawPath of rawPaths) {
+    const clean = normalizeDisplayPath(rawPath)
+    const base = basename(clean)
+    if (base !== '') pushUnique(files, base, MAX_FILES)
+    if (clean !== '' && clean !== base) pushUnique(filePaths, clean, MAX_FILES)
+  }
+  const edited = files.length > 0 && (
+    (typeof toolName === 'string' && EDIT_TOOL_RE.test(toolName))
+    || rawPatchPaths(args).length > 0
+  )
+  return { files, filePaths, edited }
+}
+
+/** File names and paths a reply's Tools named: writes, patches, reads and presentations alike. */
+function outputFileRecordsOf(content) {
+  const files = []
+  const filePaths = []
+  let edited = false
   for (const block of content) {
     if (block === null || typeof block !== 'object' || block.type !== 'tool-call') continue
-    const args = parseArguments(block.arguments)
-    if (args === undefined) continue
-    for (const path of pathsIn(args)) pushUnique(out, path, MAX_FILES)
-    for (const path of patchPaths(args)) pushUnique(out, path, MAX_FILES)
+    const rec = fileRecordsOfToolCall(block.name || block.toolName, block.arguments)
+    for (const f of rec.files) pushUnique(files, f, MAX_FILES)
+    for (const p of rec.filePaths) pushUnique(filePaths, p, MAX_FILES)
+    if (rec.edited) edited = true
   }
-  return out
+  return { files, filePaths, edited }
+}
+
+function normalizeDisplayPath(value) {
+  const text = String(value ?? '').trim().replace(/\\/g, '/')
+  if (text === '' || text.length > 160 || /[\r\n]/.test(text)) return ''
+  return text
+}
+
+/** Extract a concise error message from turn/end, error, or failed tool/result events. */
+function formatErrorPayload(err) {
+  if (typeof err === 'string') return err.trim()
+  if (err === null || typeof err !== 'object') return ''
+  const parts = []
+  if (typeof err.code === 'string' && err.code.trim()) parts.push(err.code.trim())
+  if (typeof err.message === 'string' && err.message.trim()) parts.push(err.message.trim())
+  else if (typeof err.reason === 'string' && err.reason.trim()) parts.push(err.reason.trim())
+  else if (typeof err.detail === 'string' && err.detail.trim()) parts.push(err.detail.trim())
+  return parts.join(': ')
+}
+
+function extractEventErrorText(type, data) {
+  if (data === undefined || data === null || typeof data !== 'object') return ''
+  let raw = ''
+  if (type === 'tool/result') {
+    const isErr = data.isError === true || data.error !== undefined && data.error !== null
+    if (!isErr) return ''
+    raw = formatErrorPayload(data.error)
+    if (raw === '' && data.message && typeof data.message === 'object' && Array.isArray(data.message.content)) {
+      for (const block of data.message.content) {
+        if (block && typeof block === 'object' && block.type === 'tool-result' && Array.isArray(block.content)) {
+          const text = textOfBlocks(block.content)
+          if (text) { raw = text; break }
+        }
+      }
+    }
+  } else if (type === 'turn/end') {
+    raw = formatErrorPayload(data.error)
+    if (raw === '' && typeof data.errorMessage === 'string') raw = data.errorMessage.trim()
+    const failed = data.failed === true
+      || data.status === 'error'
+      || data.status === 'failed'
+      || data.outcome === 'error'
+      || data.outcome === 'failed'
+      || data.stopReason === 'error'
+    if (raw === '' && failed) {
+      if (typeof data.reason === 'string' && data.reason.trim()) raw = data.reason.trim()
+      else if (typeof data.message === 'string' && data.message.trim()) raw = data.message.trim()
+    }
+  } else {
+    raw = formatErrorPayload(data.error)
+    if (raw === '' && typeof data.message === 'string') raw = data.message.trim()
+    if (raw === '' && typeof data.reason === 'string') raw = data.reason.trim()
+  }
+  const normalized = raw.replace(/\s+/g, ' ').trim()
+  if (normalized === '') return ''
+  return normalized.length <= MAX_ERROR_CHARS ? normalized : `${normalized.slice(0, MAX_ERROR_CHARS - 1).trimEnd()}…`
 }
 
 /** Parse a Tool call's raw arguments; a non-object or malformed value names nothing. */
@@ -847,8 +1026,8 @@ function parseArguments(raw) {
   }
 }
 
-/** Every plausible file name one arguments object carries. */
-function pathsIn(args) {
+/** Every plausible file path one arguments object carries. */
+function rawPathsIn(args) {
   const out = []
   for (const key of PATH_KEYS) {
     const value = args[key]
@@ -866,7 +1045,7 @@ function pathsIn(args) {
       }
     }
   }
-  return out.filter(looksLikePath).map(basename).filter((name) => name !== '')
+  return out.filter(looksLikePath)
 }
 
 /** Whether one Tool argument really names a file rather than a label or a command. */
@@ -880,7 +1059,7 @@ function looksLikePath(value) {
 }
 
 /** Paths an `apply_patch` body adds, updates, or deletes. */
-function patchPaths(args) {
+function rawPatchPaths(args) {
   const out = []
   for (const key of ['patch', 'input', 'diff', 'text']) {
     const value = args[key]
@@ -890,7 +1069,7 @@ function patchPaths(args) {
       if (match !== null) out.push(match[1].trim())
     }
   }
-  return out.filter(looksLikePath).map(basename).filter((name) => name !== '')
+  return out.filter(looksLikePath)
 }
 
 function basename(value) {
@@ -942,17 +1121,18 @@ function containsAll(text, words) {
   return true
 }
 
-async function metadataMatches(readMetadata, spec, words) {
+async function metadataMatches(readMetadata, spec, parsed) {
   const matches = new Map()
-  if (!readMetadata || (!spec.note && !spec.tag) || words.length === 0) return matches
+  if (!readMetadata || (!spec.note && !spec.tag) || !parsed || parsed.clauses.length === 0) return matches
   const { notes, tags, assignments } = await readMetadata()
+  const words = parsed.highlightWords
   if (spec.note) {
     for (const [id, note] of Object.entries(notes ?? {})) {
-      if (containsAll(note, words)) matches.set(id, { noteMatch: snippetOf(note, words, SNIPPET_CHARS) })
+      if (matchesTextForField(note, parsed, 'note')) matches.set(id, { noteMatch: snippetOf(note, words, SNIPPET_CHARS) })
     }
   }
   if (spec.tag) {
-    const names = new Map(tags.filter(tag => containsAll(tag.name, words)).map(tag => [tag.id, tag.name]))
+    const names = new Map(tags.filter(tag => matchesTextForField(tag.name, parsed, 'tag')).map(tag => [tag.id, tag.name]))
     if (names.size) {
       for (const [id, ids] of Object.entries(assignments)) {
         const tagMatches = ids.map(tag => names.get(tag)).filter(Boolean)
@@ -963,14 +1143,34 @@ async function metadataMatches(readMetadata, spec, words) {
   return matches
 }
 
-/** The file names that satisfy every keyword on their own. */
-function matchesFiles(files, words) {
+/** The file names (or full paths) that satisfy the parsed query. */
+function matchesFiles(files, parsed, filePaths = []) {
   const out = []
-  if (!Array.isArray(files)) return out
-  for (const name of files) {
-    if (containsAll(name, words)) out.push(name)
+  if (Array.isArray(files)) {
+    for (const name of files) {
+      if (matchesTextForField(name, parsed, 'file')) pushUnique(out, name, MAX_FILES)
+    }
+  }
+  if (Array.isArray(filePaths)) {
+    for (const fullPath of filePaths) {
+      if (matchesTextForField(fullPath, parsed, 'file')) {
+        const base = basename(fullPath) || fullPath
+        pushUnique(out, base, MAX_FILES)
+      }
+    }
   }
   return out
+}
+
+function matchesWorkspaceTerms(cwd, parsed) {
+  const lower = String(cwd ?? '').toLowerCase()
+  for (const term of parsed.workspaceTerms) {
+    if (!lower.includes(term)) return false
+  }
+  for (const term of parsed.negWorkspaceTerms) {
+    if (lower.includes(term)) return false
+  }
+  return true
 }
 
 function countHits(text, words) {
@@ -1026,12 +1226,13 @@ function emptyResult(query, scope, started) {
  * Every returned Session keeps only the questions and paragraphs that matched (plus the
  * containers needed to place them), each flagged with which layer actually hit the keywords.
  */
-async function searchCorpus(corpus, query, scope, started, filters, pageSize, metadata) {
+async function searchCorpus(corpus, query, scope, spec, parsed, started, filters, pageSize, metadata) {
   const matchStarted = Date.now()
-  const words = normalizeWords(query)
-  const spec = SCOPES[scope]
-  const sinceMs = dayStartMs(filters.since)
-  const untilMs = dayEndMs(filters.until)
+  const words = parsed.highlightWords
+  const effSince = parsed.since !== '' ? parsed.since : filters.since
+  const effUntil = parsed.until !== '' ? parsed.until : filters.until
+  const sinceMs = dayStartMs(effSince)
+  const untilMs = dayEndMs(effUntil)
   const turnLimit = filters.turns > 0 ? filters.turns : 0
   const workspace = normalizeWorkspacePath(filters.workspacePath)
   const contentPage = []
@@ -1044,14 +1245,17 @@ async function searchCorpus(corpus, query, scope, started, filters, pageSize, me
   let unreadable = 0
   let limited = 0
   let truncated = false
+  const hasTurnScope = Boolean(spec.question || spec.paragraph || spec.file || spec.error)
+  const filterOnlyQuery = parsed.clauses.length === 0 && (parsed.workspaceTerms.length > 0 || parsed.negWorkspaceTerms.length > 0 || parsed.since !== '' || parsed.until !== '')
 
-  if (words.length > 0) {
+  if (!parsed.empty) {
     for await (const entry of corpus) {
       if (!entry) { unreadable++; continue }
       if ((workspace || filters.workspacePath === null) && normalizeWorkspacePath(entry.cwd) !== workspace) continue
+      if (!matchesWorkspaceTerms(entry.cwd, parsed)) continue
       indexed++
       if (entry.limited) limited++
-      const titleMatched = Boolean(spec.session && containsAll(entry.title, words))
+      const titleMatched = Boolean(spec.session && (filterOnlyQuery ? true : matchesTextForField(entry.title, parsed, 'title')))
       const fieldsMatched = metadata.get(entry.id)
       const questions = []
       /* Only the last N Turns of each Session are candidates; the date window narrows further.
@@ -1059,21 +1263,21 @@ async function searchCorpus(corpus, query, scope, started, filters, pageSize, me
          Turn gap (an aborted Turn yields no row) cannot shift the two windows apart. */
       const lastTurn = entry.questions.length === 0 ? -1 : entry.questions[entry.questions.length - 1].turn
       const minTurn = turnLimit > 0 && lastTurn >= 0 ? lastTurn - turnLimit + 1 : Number.NEGATIVE_INFINITY
-      for (const question of (spec.question || spec.paragraph ? entry.questions : [])) {
+      for (const question of (hasTurnScope && !filterOnlyQuery ? entry.questions : [])) {
         if (question.turn < minTurn) continue
         if (!inWindow(question.time, sinceMs, untilMs)) continue
         /* The Turn number DSH itself shows; the panel reads the same number off its Chat nodes. */
         const questionNumber = question.turn
         const parts = question.parts
         const partTextHit = spec.question
-          ? parts.find((part) => part.text !== '' && containsAll(part.text, words))
+          ? parts.find((part) => part.text !== '' && matchesTextForField(part.text, parsed, 'question'))
           : undefined
-        const partFileHit = spec.question
-          ? parts.find((part) => matchesFiles(part.files, words).length > 0)
+        const partFileHit = (spec.question || spec.file)
+          ? parts.find((part) => matchesFiles(part.files, parsed).length > 0)
           : undefined
         const matchedPart = partTextHit !== undefined ? partTextHit : partFileHit
         const questionMatched = matchedPart !== undefined
-        /* Input files are display metadata: keep them for every scope, match them only for question scope. */
+        /* Input files are display metadata: keep them for every scope, match them only for question/file scope. */
         const questionFiles = []
         for (const part of parts) {
           for (const name of part.files) pushUnique(questionFiles, name, MAX_FILES)
@@ -1083,34 +1287,37 @@ async function searchCorpus(corpus, query, scope, started, filters, pageSize, me
         const anchorText = anchorPart === undefined ? '' : anchorPart.text
         const anchor = anchorText !== '' ? anchorText.slice(0, ANCHOR_CHARS) : anchorPart === undefined ? '' : anchorPart.files[0] || ''
         const questionSeq = anchorPart === undefined ? question.seq : anchorPart.seq
-        const matchedFiles = matchedPart !== undefined && spec.question ? matchesFiles(matchedPart.files, words) : []
+        const matchedFiles = matchedPart !== undefined && (spec.question || spec.file) ? matchesFiles(matchedPart.files, parsed) : []
         const paragraphs = []
-        /* File rows name files; they are not paragraphs, so they never consume a number. The
-           panel skips them the same way, which keeps "第 N 段" identical in both views. */
+        /* File and error rows are not numbered paragraphs, so "第 N 段" stays aligned with DSH chat. */
         let paragraphIndex = 0
         let paragraphTotal = 0
         for (let index = 0; index < question.paragraphs.length; index += 1) {
           const paragraph = question.paragraphs[index]
           const isFile = paragraph.kind === 'file'
-          if (!isFile) {
+          const isError = paragraph.kind === 'error'
+          if (!isFile && !isError) {
             paragraphIndex += 1
             paragraphTotal += 1
           }
-          const textMatched = spec.paragraph && !isFile && containsAll(paragraph.text, words)
-          const fileHits = spec.paragraph ? matchesFiles(paragraph.files, words) : []
-          if (!textMatched && fileHits.length === 0) continue
+          const textMatched = spec.paragraph && !isFile && !isError && matchesTextForField(paragraph.text, parsed, 'paragraph')
+          const errorMatched = spec.error && isError && matchesTextForField(paragraph.text, parsed, 'error')
+          const fileHits = spec.file && isFile ? matchesFiles(paragraph.files, parsed, paragraph.filePaths) : []
+          if (!textMatched && !errorMatched && fileHits.length === 0) continue
           paragraphCount += 1
           paragraphs.push({
             seq: paragraph.seq,
-            index: isFile ? 0 : paragraphIndex,
+            index: isFile || isError ? 0 : paragraphIndex,
             turn: questionNumber,
-            kind: isFile ? 'file' : 'text',
+            kind: isFile ? 'file' : isError ? 'error' : 'text',
+            ...(isFile && paragraph.edited ? { edited: true } : {}),
             text: isFile ? '' : snippetOf(paragraph.text, words, SNIPPET_CHARS),
             anchor: isFile ? paragraph.files[0] || '' : paragraph.text.slice(0, ANCHOR_CHARS),
-            hits: (textMatched ? countHits(paragraph.text, words) : 0) + fileHits.length,
+            hits: ((textMatched || errorMatched) ? countHits(paragraph.text, words) : 0) + fileHits.length,
             matched: true,
-            textMatched,
+            textMatched: textMatched || errorMatched,
             outputFiles: paragraph.files,
+            ...(Array.isArray(paragraph.filePaths) && paragraph.filePaths.length > 0 ? { outputFilePaths: paragraph.filePaths } : {}),
             matchedFiles: fileHits,
           })
         }
