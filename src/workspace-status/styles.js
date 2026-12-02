@@ -126,10 +126,6 @@ export const BASE_WORKBENCH_CSS = `
 
 .${CLS.SR}{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
 
-${DOM_ATTRS.NATIVE_SCROLLPORT}{overflow:hidden!important;container-type:normal!important;grid-template-rows:8px max-content 2px minmax(0,1fr)!important;align-content:stretch!important}
-${DOM_ATTRS.NATIVE_SCROLLPORT}>div:has(${DOM_ATTRS.NATIVE_HEADER}){min-height:0!important;height:100%!important;display:flex!important;flex-direction:column!important;overflow:hidden!important}
-${DOM_ATTRS.NATIVE_SCROLLPORT}>div:has(${DOM_ATTRS.NATIVE_HEADER})>div{flex:1 1 0%!important;min-height:0!important;max-height:none!important;height:100%!important;display:flex!important;flex-direction:column!important;overflow:hidden!important}
-${DOM_ATTRS.NATIVE_SCROLLPORT} ${DOM_ATTRS.NATIVE_LIST_AREA}{flex:1 1 0%!important;min-height:0!important;overflow-x:hidden!important;overflow-y:auto!important;overflow-anchor:none;overscroll-behavior:contain}
 
 ${DOM_ATTRS.NATIVE_HEADER}>div:has(>div>input)>:not([${DOM_ATTRS.GLOBAL_SEARCH_HOST}]){display:none!important}
 ${DOM_ATTRS.NATIVE_HEADER} [${DOM_ATTRS.GLOBAL_SEARCH_HOST}]{flex:none;display:inline-flex;align-items:center;justify-content:center}
