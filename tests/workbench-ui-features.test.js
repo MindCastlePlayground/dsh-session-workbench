@@ -274,9 +274,9 @@ test('MessagesView renders Running, Waiting, Completed (unread first) and collap
   assert.ok(collectText(toggleBtn).includes('展开已读已完成'))
 })
 
-test('BASE_WORKBENCH_CSS freezes upper sidebar down to listArea and replaces native workspace search button', () => {
-  assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-scrollport\]\{[^}]*overflow:hidden!important;container-type:normal!important;grid-template-rows:8px max-content 2px minmax\(0,1fr\)!important/)
-  assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-scrollport\] \[data-sidebar-list-area\]\{[^}]*overflow-y:auto!important/)
+test('BASE_WORKBENCH_CSS keeps native two-level sidebar scrolling (no sidebar freeze) and replaces native workspace search button', () => {
+  assert.doesNotMatch(BASE_WORKBENCH_CSS, /\[data-sidebar-scrollport\]\{[^}]*overflow:hidden!important/, 'must not freeze the native scrollport')
+  assert.doesNotMatch(BASE_WORKBENCH_CSS, /container-type:normal!important/, 'must not disable the native scroll-state container')
   assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-workspace-header\]>div:has\(>div>input\)>:not\(\[data-dswb-global-search-host\]\)\{display:none!important\}/)
   assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-list-area\]:not\(\[data-dswb-view="messages"\]\) \[data-dswb-messages-host\]\{display:none!important\}/)
   assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-list-area\]\[data-dswb-view="messages"\] \[data-dswb-messages-host\]\{[^}]*display:flex;flex-direction:column;min-height:100%/)
