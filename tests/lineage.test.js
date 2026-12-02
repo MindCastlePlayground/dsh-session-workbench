@@ -360,17 +360,20 @@ test('groups every child of an exact fork cut and keeps older uncertain forks se
     { seq: 1, type: 'assistant/message', data: { turn: 7, message: { id: 'assistant-7' } } },
     { seq: 2, type: 'turn/end', data: { turn: 7 } },
     { seq: 3, type: 'session/title', data: { title: 'later' } },
+    { seq: 4, type: 'turn/start', data: { turn: 8 } },
+    { seq: 5, type: 'tool/call', data: { turn: 8, name: 'read' } },
   ]
   const result = groupBranchPoints(events, [
     { inheritedEventCount: 3, child: { id: 'fork-a' } },
     { inheritedEventCount: 3, child: { id: 'fork-b' } },
-    { inheritedEventCount: 4, child: { id: 'fork-other' } },
+    { inheritedEventCount: 4, child: { id: 'fork-trailing-title' } },
+    { inheritedEventCount: 6, child: { id: 'fork-mid-turn' } },
     { inheritedEventCount: 255, child: { id: 'legacy-fork' } },
   ])
   assert.deepEqual(result, {
     points: [
-      { atSeq: 2, recordIndex: 2, turn: 7, messageId: 'assistant-7', children: [{ id: 'fork-a' }, { id: 'fork-b' }] },
-      { atSeq: 3, recordIndex: 3, turn: null, messageId: null, children: [{ id: 'fork-other' }] },
+      { atSeq: 2, recordIndex: 2, turn: 7, messageId: 'assistant-7', children: [{ id: 'fork-a' }, { id: 'fork-b' }, { id: 'fork-trailing-title' }] },
+      { atSeq: 5, recordIndex: 5, turn: null, messageId: null, children: [{ id: 'fork-mid-turn' }] },
     ],
     unanchored: [{ id: 'legacy-fork' }],
   })

@@ -24,12 +24,13 @@ import { createAutoArchiveStore, pickInactiveCandidates } from './auto-archive.j
 import { createSessionMetaCache, fingerprintOf, persistFingerprintOf } from './session-meta-cache.js'
 import { createTitleIndexStore } from './title-persist-index.js'
 import { createEmptyScanStore } from './empty-scan-index.js'
+import { createForkFamilyStore, extractForkIdentity, forkEntryUsable } from './fork-family-index.js'
 import { createActiveSessionTracker } from './active-session.js'
 import { createPersistenceAdapter } from './compat/persistence.js'
 import { detectCapabilities, requireCapability } from './compat/capabilities.js'
 import { pathOwnsSession } from './path-guard.js'
 import { purgeSessionArtifacts, moveSessionToCwd } from './handle-era-ops.js'
-import { classifyLineage, collectFamilyBranchPoints, emptyScanCandidate, groupBranchPoints, isEmptyEventTypes, mergeBranchPoints, nativeForkCut, sharedForkPrefix, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
+import { canonicalForkCut, classifyLineage, collectFamilyBranchPoints, emptyScanCandidate, groupBranchPoints, isEmptyEventTypes, mergeBranchPoints, nativeForkCut, nativeForkCuts, sharedForkPrefix, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
 import { cachedTitleOf, readCachedHints } from './projection-hints.js'
 import { trackAgentHandles } from './agent-handles.js'
 
@@ -179,6 +180,10 @@ export function apply(ctx) {
   // T1（3.7.0）：空白精判结论的持久层。只有**真解码成功**的判定落盘（unknown
   // 与失败兜底都不是结论），sz 指纹 + 14 天 TTL 双闸门防「同尺寸原地改写」。
   const emptyIndex = createEmptyScanStore({ dir: TRASH_DIR })
+  // 原生分支家族持久索引：按会话首条内容消息 ID 与原生分叉截断增量维护，
+  // 避免每次切换会话都对全库无关会话做整本解压与 Session.create 重放。
+  const forkFamilyIndex = createForkFamilyStore({ dir: TRASH_DIR })
+  const branchPointsInflight = new Map()
   // 活跃会话（客户端心跳上报，见 src/active-session.js）：0.1.7+ host 侧无法
   // 自行判断「用户正在看哪个会话」，靠客户端周期性上报。过期即失效。
   const activeTracker = createActiveSessionTracker()
@@ -1129,6 +1134,7 @@ export function apply(ctx) {
     // 是唯一的彻底删除收口（trash/purge、trash/purge-many、到期清理都经过它），
     // 在这里落盘即覆盖所有路径，且"删除成功"不早于状态落盘。
     try { await tags.removeIds([sid]) } catch (e) { /* 标签清理失败不阻塞删除结果 */ }
+    try { await forkFamilyIndex.remove([sid]) } catch (e) { /* 分支家族索引清理失败不阻塞删除结果 */ }
     return { ok: true, purged: true }
   }
 
@@ -2220,19 +2226,38 @@ export function apply(ctx) {
   }
 
   async function sessionBranchPoints(sid) {
+    const key = String(sid || '')
+    if (!key) return { points: [], unanchored: [] }
+    const existing = branchPointsInflight.get(key)
+    if (existing) return existing
+    const task = computeSessionBranchPoints(key).finally(() => {
+      if (branchPointsInflight.get(key) === task) branchPointsInflight.delete(key)
+    })
+    branchPointsInflight.set(key, task)
+    return task
+  }
+
+  async function computeSessionBranchPoints(sid) {
     const live = ctx.get('sessions')
     const query = ctx.get('sessionQuery')
     const trash = await readTrashStore()
     const hidden = new Set([...(trash.purgedSessionIds ?? []), ...(trash.items ?? []).map(item => item.sessionId)])
     const visible = new Map()
-    const collect = (header, session) => {
+    const collect = (header, session, sizeBytes = null) => {
       if (!header || !header.id || header.origin === 'subagent' || hidden.has(header.id)) return
       const id = String(header.id)
       const prev = visible.get(id)
-      visible.set(id, { header, session: session || prev?.session || null })
+      const effectiveSize = Number.isFinite(sizeBytes) ? sizeBytes : (prev?.sizeBytes ?? null)
+      const fingerprint = Number.isFinite(effectiveSize) ? `sz:${effectiveSize}` : (prev?.fingerprint ?? null)
+      visible.set(id, {
+        header,
+        session: session || prev?.session || null,
+        sizeBytes: effectiveSize,
+        fingerprint,
+      })
     }
-    for (const entry of await persistence.listEntries()) collect(entry.header)
-    for (const session of live?.list?.() ?? []) collect(session.header, session)
+    for (const entry of await persistence.listEntries()) collect(entry.header, null, entry.sizeBytes)
+    for (const session of live?.list?.() ?? []) collect(session.header, session, null)
 
     // Build undirected adjacency across the fork family (including virtual nodes
     // for deleted/hidden intermediate parents so sibling forks remain linked).
@@ -2272,18 +2297,188 @@ export function apply(ctx) {
     if (rows.length <= 1 && !nativeForks.length) return { points: [], unanchored: [] }
 
     const workspaces = new Map(w.list().map(entity => [entity.path, entity.id]))
-    const read = (id) => query?.readSession ? query.readSession(id) : persistence.readSession(id, 0)
-    const source = await read(sid)
-    const sourceEvents = source?.events ?? []
-    const ownHeader = visible.get(sid).header
-    const ownCut = ownHeader.isSeeded === true ? nativeForkCut(source) : null
+    const readFull = async (id) => {
+      const liveSession = live?.get?.(id)
+      if (liveSession && typeof liveSession.snapshotEvents === 'function') {
+        return {
+          session: liveSession.header,
+          inheritedEventCount: Number.isSafeInteger(liveSession.inheritedEventCount) ? liveSession.inheritedEventCount : 0,
+          events: [...liveSession.snapshotEvents()],
+        }
+      }
+      if (query?.readSession) {
+        try {
+          return await query.readSession(id)
+        } catch { /* fall back to persistence */ }
+      }
+      return persistence.readSession(id, 0)
+    }
 
+    const readPrefix = async (id, maxEvents) => {
+      const liveSession = live?.get?.(id)
+      if (liveSession && typeof liveSession.snapshotEvents === 'function') {
+        const all = liveSession.snapshotEvents()
+        return {
+          session: liveSession.header,
+          inheritedEventCount: Number.isSafeInteger(liveSession.inheritedEventCount) ? liveSession.inheritedEventCount : 0,
+          events: maxEvents > 0 && all.length > maxEvents ? all.slice(0, maxEvents) : [...all],
+        }
+      }
+      if (persistence.kind === 'session-handle' && maxEvents > 0) {
+        try {
+          const events = []
+          const summary = await persistence.inspectSession(id, {
+            chunkSize: Math.min(256, Math.max(32, maxEvents)),
+            onEvents: (batch, { total }) => {
+              events.push(...batch)
+              if (total >= maxEvents) return false
+            },
+          })
+          if (events.length > 0) {
+            return {
+              session: summary.meta,
+              inheritedEventCount: summary.inheritedEventCount,
+              events: events.length > maxEvents ? events.slice(0, maxEvents) : events,
+            }
+          }
+        } catch { /* fall back to readFull */ }
+      }
+      return readFull(id)
+    }
+
+    const readIdentity = async (id, row) => {
+      const isSeeded = row.header.isSeeded === true
+      const liveSession = row.session || live?.get?.(id)
+      if (liveSession && typeof liveSession.snapshotEvents === 'function') {
+        const identity = extractForkIdentity(liveSession.snapshotEvents(), {
+          isSeeded,
+          inheritedEventCount: Number.isSafeInteger(liveSession.inheritedEventCount) ? liveSession.inheritedEventCount : 0,
+        })
+        return { ...identity, fingerprint: row.fingerprint, updatedAt: Date.now() }
+      }
+      if (persistence.kind === 'session-handle') {
+        try {
+          const events = []
+          let sawContent = false
+          const summary = await persistence.inspectSession(id, {
+            chunkSize: 32,
+            onEvents: (batch, { total, handle }) => {
+              for (const ev of batch) {
+                events.push(ev)
+                if (!sawContent && (
+                  (ev?.type === 'user/message' && typeof ev.data?.id === 'string' && ev.data.id) ||
+                  (ev?.type === 'assistant/message' && typeof ev.data?.message?.id === 'string' && ev.data.message.id)
+                )) {
+                  sawContent = true
+                }
+              }
+              if (!isSeeded && sawContent) return false
+              if (isSeeded) {
+                const need = (Number.isSafeInteger(handle?.inheritedEventCount) ? handle.inheritedEventCount : 0) + 1
+                if (total >= need && (sawContent || need <= 1)) return false
+              }
+            },
+          })
+          if (events.length > 0) {
+            const identity = extractForkIdentity(events, {
+              isSeeded,
+              inheritedEventCount: summary.inheritedEventCount,
+            })
+            return { ...identity, fingerprint: row.fingerprint, updatedAt: Date.now() }
+          }
+        } catch { /* fall back to readFull */ }
+      }
+      const log = await readFull(id)
+      const identity = extractForkIdentity(log?.events ?? [], {
+        isSeeded,
+        inheritedEventCount: Number.isSafeInteger(log?.inheritedEventCount) ? log.inheritedEventCount : 0,
+      })
+      return { ...identity, fingerprint: row.fingerprint, updatedAt: Date.now() }
+    }
+
+    // Incrementally sync only new or previously-empty sessions into the persisted fork-family index.
+    const persisted = await forkFamilyIndex.entries()
+    const indexById = { ...persisted }
+    const needIndex = []
+    for (const [id, row] of visible.entries()) {
+      const isSeeded = row.header.isSeeded === true
+      if (!forkEntryUsable(indexById[id], { isSeeded, fingerprint: row.fingerprint })) {
+        needIndex.push([id, row])
+      }
+    }
+    if (needIndex.length) {
+      const freshBatch = {}
+      for (let offset = 0; offset < needIndex.length; offset += 8) {
+        const batch = await Promise.all(needIndex.slice(offset, offset + 8).map(async ([id, row]) => {
+          try {
+            return [id, await readIdentity(id, row)]
+          } catch {
+            return null
+          }
+        }))
+        for (const pair of batch) {
+          if (!pair) continue
+          indexById[pair[0]] = pair[1]
+          freshBatch[pair[0]] = pair[1]
+        }
+      }
+      if (Object.keys(freshBatch).length) {
+        try { await forkFamilyIndex.merge(freshBatch) } catch { /* cache write best-effort */ }
+      }
+    }
+    const staleIndexIds = Object.keys(persisted).filter((id) => !visible.has(id))
+    if (staleIndexIds.length) {
+      try { await forkFamilyIndex.remove(staleIndexIds) } catch { /* prune best-effort */ }
+    }
+
+    const ownRow = visible.get(sid)
+    const ownHeader = ownRow.header
+    const ownEntry = indexById[sid] || null
+    const nativeIds = new Set(nativeForks.map(({ header }) => String(header.id)))
+    const ownCut = ownEntry?.canonicalCut ?? null
+    const ownAllCuts = Array.isArray(ownEntry?.allCuts) ? ownEntry.allCuts : []
+    const ownMaxCut = ownAllCuts.length ? ownAllCuts[ownAllCuts.length - 1] : (ownCut ?? 0)
+
+    // O(1) filter by shared first content message ID: eliminates 99%+ unrelated sessions without reading logs.
+    const candidates = ownEntry?.firstMsgId
+      ? [...visible].filter(([id, { header }]) => {
+        if (id === sid) return false
+        const entry = indexById[id]
+        if (!entry || entry.firstMsgId !== ownEntry.firstMsgId) return false
+        return nativeIds.has(id) || (ownCut !== null && !(header.createdAt > ownHeader.createdAt))
+      })
+      : []
+
+    if (rows.length <= 1 && !candidates.length) {
+      return { points: [], unanchored: [] }
+    }
+
+    const maxCandidateCut = candidates.reduce((max, [id]) => {
+      const entry = indexById[id]
+      const last = entry?.allCuts?.length ? entry.allCuts[entry.allCuts.length - 1] : (entry?.canonicalCut ?? 0)
+      return Math.max(max, last)
+    }, ownMaxCut)
+
+    const source = rows.length > 1 || maxCandidateCut <= 0
+      ? await readFull(sid)
+      : await readPrefix(sid, maxCandidateCut + 1)
+    const sourceEvents = source?.events ?? []
+
+    const persistedTitles = await titleIndex.entries().catch(() => ({}))
     const describe = (id, header, log) => {
       const cwd = header.cwd ?? null
       const titleEvent = log?.events?.findLast(event => event.type === 'session/title')
+      const title =
+        authorityTitleCache.get(id) ??
+        metaCache.peek?.(id)?.title ??
+        projectionTitleOf(live, id) ??
+        persistedTitles?.[id]?.title ??
+        header.title ??
+        titleEvent?.data?.title ??
+        ''
       return {
         id,
-        title: authorityTitleCache.get(id) ?? (metaCache.peek?.(id)?.title || header.title || titleEvent?.data?.title || ''),
+        title,
         cwd,
         workspaceId: workspaces.get(cwd) ?? null,
       }
@@ -2317,7 +2512,7 @@ export function apply(ctx) {
           // Root sessions without parentSession do not have an inheritedEventCount cut.
           if (!parentSession && title) return { ...base, inheritedEventCount: null }
           if (parentSession && Number.isSafeInteger(count) && title) return { ...base, inheritedEventCount: count }
-          const log = await read(id)
+          const log = await readFull(id)
           if (!title && Array.isArray(log?.events)) {
             const titleEvent = log.events.findLast(event => event.type === 'session/title')
             base.title = titleEvent?.data?.title ?? ''
@@ -2331,22 +2526,31 @@ export function apply(ctx) {
     }
 
     const explicit = collectFamilyBranchPoints(sid, familySessions, sourceEvents)
-    const nativeIds = new Set(nativeForks.map(({ header }) => String(header.id)))
-    const candidates = [...visible].filter(([id, { header }]) => id !== sid && (
-      nativeIds.has(id) || (ownCut !== null && !(header.createdAt > ownHeader.createdAt))
-    ))
     const observations = []
     const cuts = new Set(ownCut === null ? [] : [ownCut])
     for (let offset = 0; offset < candidates.length; offset += 8) {
       const batch = await Promise.all(candidates.slice(offset, offset + 8).map(async ([id, { header }]) => {
         try {
-          const log = await read(id)
-          const cut = nativeIds.has(id) ? nativeForkCut(log) : null
-          const { firstMessage, count } = sharedForkPrefix(sourceEvents, log.events, Math.max(cut ?? 0, ownCut ?? 0))
+          const entry = indexById[id]
+          const cut = nativeIds.has(id) ? (entry?.canonicalCut ?? null) : null
+          const allCuts = nativeIds.has(id) && Array.isArray(entry?.allCuts) ? entry.allCuts : []
+          const candMaxCut = allCuts.length ? allCuts[allCuts.length - 1] : (cut ?? 0)
+          const limit = Math.max(candMaxCut, ownMaxCut)
+          const log = await readPrefix(id, limit + 1)
+          const candEvents = Array.isArray(log?.events) ? log.events : []
+          const { firstMessage, count } = sharedForkPrefix(sourceEvents, candEvents, limit)
           if (firstMessage > count) return null
           if (cut !== null && firstMessage <= cut && cut <= count) cuts.add(cut)
+          // Include ancestor fork cuts when candidate diverged before its own primary cut (chained forks A -> B -> C).
+          const divergedBeforePrimary = cut !== null && count < cut
+          if (divergedBeforePrimary) {
+            for (const ancestorCut of allCuts) {
+              if (ancestorCut < cut && firstMessage <= ancestorCut && ancestorCut <= count) cuts.add(ancestorCut)
+            }
+          }
+          const inherited = canonicalForkCut(candEvents, entry?.inheritedEventCount ?? log?.inheritedEventCount ?? 0)
           return {
-            cut, firstMessage, count, inherited: log.inheritedEventCount ?? 0,
+            cut, allCuts, divergedBeforePrimary, firstMessage, count, inherited,
             child: { ...describe(id, header, log), relation: 'branch' },
           }
         } catch {
@@ -2361,7 +2565,12 @@ export function apply(ctx) {
         if (observation.firstMessage > cut || observation.count < cut) continue
         // A copied prefix proves the shared point, but it cannot identify the
         // immediate parent when the fork was made from another copy of the reply.
-        if (observation.cut === cut || (ownCut !== null && ownCut >= cut && observation.inherited < cut)) {
+        const isChainedBranchAtCut = observation.divergedBeforePrimary && observation.allCuts.includes(cut)
+        if (
+          observation.cut === cut ||
+          isChainedBranchAtCut ||
+          (ownCut !== null && ownCut >= cut && observation.inherited < cut)
+        ) {
           matched.push({ inheritedEventCount: cut, child: observation.child })
         }
       }
@@ -2378,11 +2587,38 @@ export function apply(ctx) {
   ctx.effect(() => {
     const disposers = []
 
-    if (typeof ctx.on === 'function') disposers.push(ctx.on('session/event', (session, event) => {
-      if (event && event.type === 'session/title' && event.data && typeof event.data.title === 'string') {
-        authorityTitleCache.set(String(session.id), event.data.title)
-      }
-    }))
+    const indexLiveSessionFork = (session) => {
+      if (!session || !session.header || !session.header.id || session.header.origin === 'subagent') return
+      if (typeof session.snapshotEvents !== 'function') return
+      const id = String(session.header.id)
+      const identity = extractForkIdentity(session.snapshotEvents(), {
+        isSeeded: session.header.isSeeded === true,
+        inheritedEventCount: Number.isSafeInteger(session.inheritedEventCount) ? session.inheritedEventCount : 0,
+      })
+      if (!identity.firstMsgId) return
+      forkFamilyIndex.merge({ [id]: { ...identity, fingerprint: null, updatedAt: Date.now() } }).catch(() => {})
+    }
+
+    if (typeof ctx.on === 'function') {
+      disposers.push(ctx.on('session/created', (session) => {
+        indexLiveSessionFork(session)
+      }))
+      disposers.push(ctx.on('session/event', (session, event) => {
+        if (event && event.type === 'session/title' && event.data && typeof event.data.title === 'string') {
+          authorityTitleCache.set(String(session.id), event.data.title)
+        }
+        if (!event || !session || !session.header || session.header.origin === 'subagent') return
+        const isRelevant =
+          event.type === 'user/message' ||
+          event.type === 'assistant/message' ||
+          (event.type === 'session/end-seed' && event.data?.inherited === true)
+        if (!isRelevant) return
+        const cur = forkFamilyIndex.peek()?.[String(session.id)]
+        if (!cur || !cur.firstMsgId || (event.type === 'session/end-seed' && event.data?.inherited === true)) {
+          indexLiveSessionFork(session)
+        }
+      }))
+    }
 
     // 客户端会随能力探测上报它实际启用的「会话 ⋯ 菜单」通道。回显在这里，
     // 排障时不必打开 devtools 就能判断「菜单三项没出来」到底是因为走了旧 DOM

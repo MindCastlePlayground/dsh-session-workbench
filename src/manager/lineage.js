@@ -177,13 +177,47 @@ export function emptyScanCandidate(sizeBytes) {
   return Number.isFinite(sizeBytes) && sizeBytes <= EMPTY_DECODE_LIMIT
 }
 
+// DSH's sidebar/header fork uses latestCompletedPrefixBoundary, which advances
+// past `turn/end` over trailing non-turn events (`session/title`,
+// `workspace/changes`, `session/end-seed`, `delivery-accepted`, etc.).
+// Map such trailing cuts back to the completed `turn/end` so all forks of the
+// same reply share one canonical anchor (`atSeq`, `turn`, `messageId`).
+export function canonicalForkCut(events, count) {
+  if (!Array.isArray(events) || !Number.isSafeInteger(count) || count <= 0) return count
+  const index = count - 1
+  if (events[index]?.seq !== index) return count
+  const endEvent = events[index]
+  if (
+    endEvent.type === 'turn/end' ||
+    endEvent.type === 'assistant/message' ||
+    endEvent.type === 'user/message'
+  ) {
+    return count
+  }
+  for (let i = index; i >= 0; i -= 1) {
+    const ev = events[i]
+    if (!ev || ev.seq !== i) break
+    if (ev.type === 'turn/end') return i + 1
+    if (
+      ev.type === 'turn/start' ||
+      ev.type === 'assistant/message' ||
+      ev.type === 'user/message' ||
+      ev.type === 'agent/inbox/spliced'
+    ) {
+      break
+    }
+  }
+  return count
+}
+
 // DSH persists the inclusive source cut as inheritedEventCount = atSeq + 1.
 export function groupBranchPoints(events, branches) {
   const cuts = new Map()
   const unanchored = []
   for (const { inheritedEventCount, child } of branches) {
-    const index = inheritedEventCount - 1
-    if (!Number.isSafeInteger(inheritedEventCount) || events[index]?.seq !== index) {
+    const canonicalCount = canonicalForkCut(events, inheritedEventCount)
+    const index = canonicalCount - 1
+    if (!Number.isSafeInteger(canonicalCount) || events[index]?.seq !== index) {
       unanchored.push(child)
       continue
     }
@@ -192,7 +226,9 @@ export function groupBranchPoints(events, branches) {
       point = { atSeq: index, recordIndex: index, turn: null, messageId: null, children: [] }
       cuts.set(index, point)
     }
-    point.children.push(child)
+    if (!point.children.some((c) => c && child && String(c.id) === String(child.id))) {
+      point.children.push(child)
+    }
   }
 
   let turn = null
@@ -232,6 +268,20 @@ export function nativeForkCut(log) {
   const marker = log.events?.[count]
   if (marker?.seq !== count || marker.type !== 'session/end-seed' || marker.data?.inherited !== true) return null
   return count
+}
+
+export function nativeForkCuts(log) {
+  const events = Array.isArray(log?.events) ? log.events : []
+  const cuts = new Set()
+  const primary = nativeForkCut(log)
+  if (primary !== null) cuts.add(canonicalForkCut(events, primary))
+  for (const event of events) {
+    if (!event || !Number.isSafeInteger(event.seq) || event.seq <= 0) continue
+    if (event.type === 'session/end-seed' && event.data?.inherited === true) {
+      cuts.add(canonicalForkCut(events, event.seq))
+    }
+  }
+  return [...cuts].sort((a, b) => a - b)
 }
 
 export function sharedForkPrefix(source, candidate, limit) {

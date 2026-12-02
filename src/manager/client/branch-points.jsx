@@ -72,6 +72,7 @@ const BRANCH_POINTS_CSS = `
 .dsm-bp-tray-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:1px 4px 4px;font-size:11px;color:var(--dsw-alias-label-secondary);border-bottom:.5px solid var(--dsw-alias-border-l1)}
 .dsm-bp-flash{outline:2px solid var(--dsw-alias-state-success-primary,#2f8f4e);outline-offset:2px;border-radius:10px;transition:outline-color .5s ease}
 .dsm-bp-err{font-size:11.5px;color:var(--dsw-alias-state-error-primary);padding:4px 2px}
+[data-turn-tail][data-actions-reveal="hover"] > :has(.dsm-bp-pill){opacity:1 !important}
 @media (prefers-reduced-motion:reduce){.dsm-bp-pop{animation:none}.dsm-bp-hdr-btn,.dsm-bp-pill,.dsm-bp-caret,.dsm-bp-child,.dsm-bp-flash{transition:none}}
 `
 
@@ -175,6 +176,7 @@ export function installBranchPointsIntegration(ctx, {
     error: null,
     reqSeq: 0,
     controller: null,
+    pendingRefresh: false,
     slotKeys: new Set(),
     pendingJump: null,
     listeners: new Set(),
@@ -210,6 +212,7 @@ export function installBranchPointsIntegration(ctx, {
     store.points = []
     store.unanchored = []
     store.error = null
+    store.pendingRefresh = false
     store.slotKeys.clear()
     if (sid == null) store.pendingJump = null
     removeAllDomAnchors()
@@ -219,7 +222,10 @@ export function installBranchPointsIntegration(ctx, {
   const fetchBranchPoints = async (sid, { force = false } = {}) => {
     const id = sid ? String(sid) : ''
     if (!id) return
-    if (!force && store.sessionId === id && store.status === 'loading') return
+    if (!force && store.sessionId === id && store.status === 'loading') {
+      store.pendingRefresh = true
+      return
+    }
     if (store.controller) {
       try { store.controller.abort() } catch (e) {}
       store.controller = null
@@ -231,6 +237,7 @@ export function installBranchPointsIntegration(ctx, {
     store.sessionId = id
     store.status = 'loading'
     store.error = null
+    store.pendingRefresh = false
     if (isSwitch) {
       store.points = []
       store.unanchored = []
@@ -262,6 +269,11 @@ export function installBranchPointsIntegration(ctx, {
       store.error = String((e && e.message) || e)
       store.controller = null
       emit()
+    } finally {
+      if (store.pendingRefresh && reqId === store.reqSeq && store.sessionId === id && store.status !== 'loading') {
+        store.pendingRefresh = false
+        fetchBranchPoints(id, { force: false })
+      }
     }
   }
 
@@ -540,7 +552,7 @@ export function installBranchPointsIntegration(ctx, {
         if (timer) clearTimeout(timer)
         timer = setTimeout(() => {
           timer = null
-          fetchBranchPoints(sid, { force: true })
+          fetchBranchPoints(sid, { force: false })
         }, 250)
       }
       const unsubs = []
@@ -550,7 +562,7 @@ export function installBranchPointsIntegration(ctx, {
       try {
         if (typeof ctx.on === 'function') {
           const off = ctx.on('session/created', (session) => {
-            if (session && session.header && session.header.parentSession && session.header.origin !== 'subagent') {
+            if (session && session.header && (session.header.parentSession || session.header.isSeeded) && session.header.origin !== 'subagent') {
               scheduleRefresh()
             }
           })
@@ -560,15 +572,20 @@ export function installBranchPointsIntegration(ctx, {
       try {
         const sessionsSvc = ctx.get('sessions')
         if (sessionsSvc && sessionsSvc.list && typeof sessionsSvc.list.subscribe === 'function') {
-          let prevCount = -1
-          const off = sessionsSvc.list.subscribe(() => {
+          const readCount = () => {
             try {
               const snap = typeof sessionsSvc.list.getSnapshot === 'function' ? sessionsSvc.list.getSnapshot() : null
               const items = snap && Array.isArray(snap.items) ? snap.items : null
-              const count = items ? items.length : -1
-              if (prevCount >= 0 && count !== prevCount) scheduleRefresh()
-              if (count >= 0) prevCount = count
-            } catch (err) { /* ignore */ }
+              return items ? items.length : -1
+            } catch (err) {
+              return -1
+            }
+          }
+          let prevCount = readCount()
+          const off = sessionsSvc.list.subscribe(() => {
+            const count = readCount()
+            if (prevCount >= 0 && count !== prevCount) scheduleRefresh()
+            if (count >= 0) prevCount = count
           })
           if (typeof off === 'function') unsubs.push(off)
         }

@@ -131,7 +131,10 @@ export function createPersistenceAdapter(service) {
         if (events.length === 0) break
         cursor += events.length
         total += events.length
-        if (onEvents) await onEvents(events, { offset: cursor - events.length, total })
+        if (onEvents) {
+          const cont = await onEvents(events, { offset: cursor - events.length, total, handle })
+          if (cont === false) break
+        }
         if (events.length < chunkSize) break
       }
     } finally {
