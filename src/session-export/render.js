@@ -1,10 +1,11 @@
 /**
- * Pure HTML renderer & Canvas rasterizer for Session-to-Image export.
+ * Native-DSH-styled HTML renderer & Canvas rasterizer for Turn / Selection / Session-to-Image export.
  *
- * Generates self-contained, inline-styled HTML (so SVG `<foreignObject>`
- * rasterization produces identical output across browsers with zero external
- * stylesheets and zero CORS tainting), including inline-rendered Mermaid and
- * PlantUML diagrams.
+ * Generates self-contained, inline-styled HTML aligned with DSH's native
+ * `design-platform.css` light & dark tokens (including syntax-highlighted code
+ * blocks, clickable-styled links, tables, blockquotes, and inline Mermaid /
+ * PlantUML SVGs) so SVG `<foreignObject>` rasterization matches the live DSH
+ * conversation window.
  */
 import { detectDiagramByContent, normalizeDiagramLang } from '../diagrams/detect.js'
 import { ensureSvgXmlns } from '../diagrams/image-utils.js'
@@ -13,68 +14,78 @@ const MAX_CANVAS_DIM = 14000
 
 const THEMES = {
   light: {
-    pageBg: '#f4f6fb',
-    cardBg: '#ffffff',
-    cardBorder: '#e2e8f0',
-    headerBg: 'linear-gradient(135deg, #f8faff 0%, #eef2ff 100%)',
-    text: '#1e293b',
-    textSecondary: '#64748b',
-    textMuted: '#94a3b8',
-    userBg: '#eef2ff',
-    userBorder: '#c7d2fe',
-    userBadgeBg: '#4f46e5',
-    userBadgeText: '#ffffff',
-    assistantBg: '#ffffff',
-    assistantBorder: '#e2e8f0',
-    assistantBadgeBg: '#0f172a',
-    assistantBadgeText: '#ffffff',
-    reasoningBg: '#f8fafc',
-    reasoningBorder: '#cbd5e1',
-    toolBg: '#f8fafc',
-    toolBorder: '#e2e8f0',
-    codeBg: '#0f172a',
-    codeHeaderBg: '#1e293b',
-    codeText: '#e2e8f0',
-    inlineCodeBg: '#f1f5f9',
-    inlineCodeText: '#0f172a',
-    blockquoteBorder: '#94a3b8',
-    blockquoteBg: '#f8fafc',
-    tableBorder: '#cbd5e1',
-    tableHeaderBg: '#f1f5f9',
+    pageBg: '#ffffff',
+    surfaceBg: '#ffffff',
+    text: '#0f1115',
+    textSecondary: '#61666b',
+    textTertiary: '#81858c',
+    border: 'rgba(0, 0, 0, 0.10)',
+    borderSubtle: 'rgba(0, 0, 0, 0.06)',
+    userBubbleBg: '#f1f3f5',
+    userBubbleBorder: 'rgba(0, 0, 0, 0.06)',
+    reasoningBg: '#f9fafb',
+    reasoningBorder: 'rgba(0, 0, 0, 0.09)',
+    toolBg: '#f5f7fa',
+    toolBorder: 'rgba(0, 0, 0, 0.08)',
+    codeBg: '#f5f7fa',
+    codeHeaderBg: '#edf0f4',
+    codeBorder: 'rgba(0, 0, 0, 0.08)',
+    codeText: '#1e293b',
+    inlineCodeBg: '#f1f3f5',
+    inlineCodeText: '#0f1115',
+    link: '#4176e6',
+    blockquoteBorder: '#cfd3d6',
+    blockquoteBg: '#f9fafb',
+    tableBorder: 'rgba(0, 0, 0, 0.12)',
+    tableHeaderBg: '#f5f6f7',
     diagramBg: '#ffffff',
-    divider: '#e2e8f0',
+    divider: 'rgba(0, 0, 0, 0.08)',
+    hl: {
+      comment: '#6a737d',
+      keyword: '#cf222e',
+      string: '#0a3069',
+      number: '#0550ae',
+      fn: '#8250df',
+      type: '#953800',
+      attr: '#116329',
+    },
   },
   dark: {
-    pageBg: '#0f1117',
-    cardBg: '#161922',
-    cardBorder: '#262b38',
-    headerBg: 'linear-gradient(135deg, #181c28 0%, #1c2235 100%)',
-    text: '#e6ebf5',
-    textSecondary: '#9aa4b8',
-    textMuted: '#6b758a',
-    userBg: '#1d2540',
-    userBorder: '#324272',
-    userBadgeBg: '#5b7cfa',
-    userBadgeText: '#ffffff',
-    assistantBg: '#161922',
-    assistantBorder: '#262b38',
-    assistantBadgeBg: '#334155',
-    assistantBadgeText: '#f1f5f9',
-    reasoningBg: '#12151e',
-    reasoningBorder: '#2d3446',
-    toolBg: '#131722',
-    toolBorder: '#262b38',
-    codeBg: '#0b0d12',
-    codeHeaderBg: '#181c26',
-    codeText: '#e2e8f0',
-    inlineCodeBg: '#222736',
-    inlineCodeText: '#f1f5f9',
-    blockquoteBorder: '#475569',
-    blockquoteBg: '#12151e',
-    tableBorder: '#2e3547',
-    tableHeaderBg: '#1c2130',
-    diagramBg: '#181b22',
-    divider: '#242938',
+    pageBg: '#151517',
+    surfaceBg: '#151517',
+    text: '#f9fafb',
+    textSecondary: '#cfd3d6',
+    textTertiary: '#adb2b8',
+    border: 'rgba(255, 255, 255, 0.12)',
+    borderSubtle: 'rgba(255, 255, 255, 0.07)',
+    userBubbleBg: '#2c2c2e',
+    userBubbleBorder: 'rgba(255, 255, 255, 0.08)',
+    reasoningBg: '#1b1b1c',
+    reasoningBorder: 'rgba(255, 255, 255, 0.10)',
+    toolBg: '#1b1b1c',
+    toolBorder: 'rgba(255, 255, 255, 0.10)',
+    codeBg: '#1b1b1c',
+    codeHeaderBg: '#232324',
+    codeBorder: 'rgba(255, 255, 255, 0.10)',
+    codeText: '#e6ebf5',
+    inlineCodeBg: '#2c2c2e',
+    inlineCodeText: '#f9fafb',
+    link: '#7aaaff',
+    blockquoteBorder: '#43454a',
+    blockquoteBg: '#1b1b1c',
+    tableBorder: 'rgba(255, 255, 255, 0.14)',
+    tableHeaderBg: '#232324',
+    diagramBg: '#1b1b1c',
+    divider: 'rgba(255, 255, 255, 0.10)',
+    hl: {
+      comment: '#8b949e',
+      keyword: '#ff7b72',
+      string: '#a5d6ff',
+      number: '#79c0ff',
+      fn: '#d2a8ff',
+      type: '#ffa657',
+      attr: '#7ee787',
+    },
   },
 }
 
@@ -85,6 +96,108 @@ export function escapeHtml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;')
+}
+
+const HL_KEYWORDS = new Set([
+  'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
+  'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally',
+  'for', 'from', 'function', 'if', 'implements', 'import', 'in', 'instanceof', 'interface',
+  'let', 'new', 'null', 'of', 'package', 'private', 'protected', 'public', 'return',
+  'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'type', 'typeof', 'undefined',
+  'var', 'void', 'while', 'with', 'yield',
+  // Python / Go / Rust / SQL / Bash
+  'def', 'elif', 'except', 'lambda', 'None', 'True', 'False', 'pass', 'raise', 'as', 'assert', 'global', 'nonlocal', 'not', 'and', 'or', 'is',
+  'func', 'go', 'defer', 'chan', 'struct', 'map', 'range', 'select', 'fn', 'let', 'mut', 'pub', 'impl', 'trait', 'match', 'use', 'mod', 'crate', 'where',
+  'SELECT', 'FROM', 'WHERE', 'INSERT', 'INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE', 'CREATE', 'TABLE', 'INDEX', 'JOIN', 'LEFT', 'RIGHT', 'INNER', 'ON', 'GROUP', 'ORDER', 'BY', 'LIMIT', 'AS', 'AND', 'OR', 'NOT', 'NULL',
+  'fi', 'then', 'elif', 'esac', 'done', 'local', 'echo', 'exit',
+])
+
+/**
+ * Lightweight deterministic syntax highlighter with inline colors matching DSH's
+ * Shiki light & dark themes. Safe for `<foreignObject>` SVG rasterization.
+ */
+export function highlightCodeToHtml(code, lang, theme) {
+  const src = String(code ?? '')
+  const hl = (theme && theme.hl) || THEMES.light.hl
+  const normLang = String(lang || '').trim().toLowerCase()
+  const isHashComment = ['py', 'python', 'sh', 'bash', 'zsh', 'shell', 'yaml', 'yml', 'toml', 'rb', 'ruby', 'r', 'dockerfile', 'makefile'].includes(normLang)
+  const isSqlComment = normLang === 'sql'
+  const isDiff = normLang === 'diff'
+
+  if (isDiff) {
+    return src.split('\n').map((line) => {
+      const esc = escapeHtml(line)
+      if (line.startsWith('+') && !line.startsWith('+++')) {
+        return `<span style="color:${hl.attr};background:rgba(34,197,94,0.12);display:inline-block;width:100%;">${esc}</span>`
+      }
+      if (line.startsWith('-') && !line.startsWith('---')) {
+        return `<span style="color:${hl.keyword};background:rgba(239,68,68,0.12);display:inline-block;width:100%;">${esc}</span>`
+      }
+      if (line.startsWith('@@')) {
+        return `<span style="color:${hl.fn};">${esc}</span>`
+      }
+      return esc
+    }).join('\n')
+  }
+
+  // Tokenize line by line for predictable performance and clean comments/strings
+  const tokenRe = new RegExp(
+    [
+      isSqlComment ? '(--[^\\n]*)' : '(\\/\\/[^\\n]*)',
+      '(\\/\\*[\\s\\S]*?\\*\\/)',
+      isHashComment ? '(#[^\\n]*)' : '(?!)()',
+      '("(?:\\\\.|[^"\\\\\\n])*"|\'(?:\\\\.|[^\'\\\\\\n])*\'|`(?:\\\\.|[^`\\\\])*`)',
+      '(\\b(?:0x[0-9a-fA-F]+|\\d+(?:\\.\\d+)?)\\b)',
+      '(\\b[A-Za-z_$][A-Za-z0-9_$]*\\b)(?=\\s*\\()',
+      '(\\b[A-Z][A-Za-z0-9_$]*\\b)',
+      '(\\b[A-Za-z_$][A-Za-z0-9_$]*\\b)',
+    ].join('|'),
+    'g',
+  )
+
+  let out = ''
+  let last = 0
+  let m
+  while ((m = tokenRe.exec(src)) !== null) {
+    if (m.index > last) out += escapeHtml(src.slice(last, m.index))
+    const raw = m[0]
+    const esc = escapeHtml(raw)
+    if (m[1] || m[2] || m[3]) {
+      out += `<span style="color:${hl.comment};font-style:italic;">${esc}</span>`
+    } else if (m[4]) {
+      // JSON property keys: "key":
+      if (normLang === 'json' && src.slice(tokenRe.lastIndex).match(/^\s*:/)) {
+        out += `<span style="color:${hl.attr};">${esc}</span>`
+      } else {
+        out += `<span style="color:${hl.string};">${esc}</span>`
+      }
+    } else if (m[5]) {
+      out += `<span style="color:${hl.number};">${esc}</span>`
+    } else if (m[6]) {
+      if (HL_KEYWORDS.has(raw)) {
+        out += `<span style="color:${hl.keyword};">${esc}</span>`
+      } else {
+        out += `<span style="color:${hl.fn};">${esc}</span>`
+      }
+    } else if (m[7]) {
+      if (HL_KEYWORDS.has(raw)) {
+        out += `<span style="color:${hl.keyword};">${esc}</span>`
+      } else {
+        out += `<span style="color:${hl.type};">${esc}</span>`
+      }
+    } else if (m[8]) {
+      if (HL_KEYWORDS.has(raw)) {
+        out += `<span style="color:${hl.keyword};">${esc}</span>`
+      } else {
+        out += esc
+      }
+    } else {
+      out += esc
+    }
+    last = tokenRe.lastIndex
+  }
+  if (last < src.length) out += escapeHtml(src.slice(last))
+  return out
 }
 
 /**
@@ -118,281 +231,337 @@ export function extractSessionDiagrams(items) {
 }
 
 function renderInlineMarkdown(text, theme) {
-  let out = escapeHtml(text)
-  // Inline code: `...`
-  out = out.replace(/`([^`\n]+)`/g, (_, code) => (
-    `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.9em;padding:1px 5px;border-radius:4px;background:${theme.inlineCodeBg};color:${theme.inlineCodeText};">${code}</code>`
+  // Protect inline code spans first so URLs/asterisks inside `...` aren't mangled
+  const codeSpans = []
+  let s = String(text ?? '').replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = codeSpans.length
+    codeSpans.push(
+      `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.88em;padding:1.5px 5px;border-radius:4px;background:${theme.inlineCodeBg};color:${theme.inlineCodeText};">${escapeHtml(code)}</code>`,
+    )
+    return `\u0000CODE${idx}\u0000`
+  })
+
+  // Protect Markdown links [label](url)
+  const linkSpans = []
+  s = s.replace(/\[([^\]]+)\]\(((?:https?:\/\/|mailto:|file:\/\/)[^)\s]+)\)/g, (_, label, url) => {
+    const idx = linkSpans.length
+    linkSpans.push(
+      `<a href="${escapeHtml(url)}" style="color:${theme.link};text-decoration:underline;text-underline-offset:2px;word-break:break-all;">${escapeHtml(label)}</a>`,
+    )
+    return `\u0000LINK${idx}\u0000`
+  })
+
+  s = escapeHtml(s)
+
+  // Bare URLs: https://...
+  s = s.replace(/(https?:\/\/[^\s<>"')]+)/g, (url) => (
+    `<a href="${url}" style="color:${theme.link};text-decoration:underline;text-underline-offset:2px;word-break:break-all;">${url}</a>`
   ))
+
   // Bold: **...**
-  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong style="font-weight:600;">$1</strong>')
+  // Strikethrough: ~~...~~
+  s = s.replace(/~~([^~\n]+)~~/g, '<del style="opacity:0.75;">$1</del>')
   // Italic: *...*
-  out = out.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
-  // Links: [label](url)
-  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, url) => (
-    `<span style="color:#4f6ef7;text-decoration:underline;">${label}</span>`
-  ))
-  return out
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+
+  // Restore protected links & inline code
+  s = s.replace(/\u0000LINK(\d+)\u0000/g, (_, i) => linkSpans[Number(i)] || '')
+  s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeSpans[Number(i)] || '')
+  return s
 }
 
-function renderMarkdownBlocks(markdown, theme, diagramSvgs) {
+function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true) {
   const src = String(markdown ?? '').replace(/\r\n?/g, '\n')
   if (!src.trim()) return ''
 
-  // Split around fenced code blocks first so code is never touched by inline rules.
-  const segments = []
-  const fenceRe = /```([^\n`]*)\n([\s\S]*?)```/g
-  let lastIdx = 0
-  let match
-  while ((match = fenceRe.exec(src)) !== null) {
-    if (match.index > lastIdx) {
-      segments.push({ type: 'md', text: src.slice(lastIdx, match.index) })
-    }
-    segments.push({
-      type: 'code',
-      lang: (match[1] || '').trim().split(/\s+/)[0] || '',
-      code: (match[2] || '').replace(/\n$/, ''),
-    })
-    lastIdx = fenceRe.lastIndex
-  }
-  if (lastIdx < src.length) {
-    segments.push({ type: 'md', text: src.slice(lastIdx) })
-  }
-
+  const lines = src.split('\n')
   const htmlParts = []
-  for (const seg of segments) {
-    if (seg.type === 'code') {
-      const trimmed = seg.code.trim()
-      const kind = normalizeDiagramLang(seg.lang) || (!seg.lang ? detectDiagramByContent(trimmed) : null)
-      const diagKey = kind ? `${kind}:${trimmed}` : null
-      const renderedSvg = diagKey && diagramSvgs && diagramSvgs.get(diagKey)
+  let i = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+
+    // Fenced code block
+    const fenceMatch = line.match(/^```([^\n`]*)$/)
+    if (fenceMatch) {
+      const rawLang = (fenceMatch[1] || '').trim().split(/\s+/)[0] || ''
+      const codeLines = []
+      i++
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i])
+        i++
+      }
+      if (i < lines.length) i++
+      const code = codeLines.join('\n')
+      const trimmedCode = code.trim()
+      const diagramKind = renderMermaid
+        ? (normalizeDiagramLang(rawLang) || (!rawLang ? detectDiagramByContent(trimmedCode) : null))
+        : null
+      const diagramKey = diagramKind ? `${diagramKind}:${trimmedCode}` : null
+      const renderedSvg = diagramKey && diagramSvgs && diagramSvgs.get(diagramKey)
+
       if (renderedSvg) {
-        const bg = kind === 'plantuml' ? '#ffffff' : theme.diagramBg
-        const badge = kind === 'mermaid' ? 'Mermaid' : 'PlantUML'
+        const cleanSvg = ensureSvgXmlns(renderedSvg)
         htmlParts.push(
-          `<div style="margin:10px 0;border:1px solid ${theme.cardBorder};border-radius:8px;overflow:hidden;background:${bg};">`
-          + `<div style="padding:5px 10px;font-size:11px;font-weight:600;color:${theme.textSecondary};background:${theme.tableHeaderBg};border-bottom:1px solid ${theme.cardBorder};">${badge}</div>`
-          + `<div style="padding:14px;display:flex;justify-content:center;align-items:center;overflow:hidden;">${ensureSvgXmlns(renderedSvg)}</div>`
+          `<div style="margin:12px 0;padding:14px;border-radius:10px;background:${theme.diagramBg};border:1px solid ${theme.codeBorder};text-align:center;overflow:hidden;">`
+          + `<div style="display:inline-block;max-width:100%;">${cleanSvg}</div>`
           + `</div>`,
         )
       } else {
-        const langLabel = seg.lang ? escapeHtml(seg.lang) : 'code'
+        const langLabel = escapeHtml(rawLang || 'code')
+        const highlighted = highlightCodeToHtml(code, rawLang, theme)
         htmlParts.push(
-          `<div style="margin:10px 0;border-radius:8px;overflow:hidden;background:${theme.codeBg};border:1px solid ${theme.cardBorder};">`
-          + `<div style="padding:4px 10px;font-size:11px;color:#94a3b8;background:${theme.codeHeaderBg};font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;">${langLabel}</div>`
-          + `<pre style="margin:0;padding:10px 12px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55;color:${theme.codeText};white-space:pre-wrap;word-break:break-word;"><code>${escapeHtml(seg.code)}</code></pre>`
+          `<div style="margin:12px 0;border-radius:10px;overflow:hidden;border:1px solid ${theme.codeBorder};background:${theme.codeBg};">`
+          + `<div style="padding:6px 12px;background:${theme.codeHeaderBg};border-bottom:1px solid ${theme.codeBorder};font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:${theme.textSecondary};display:flex;align-items:center;justify-content:space-between;"><span>${langLabel}</span></div>`
+          + `<pre style="margin:0;padding:12px 14px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.58;color:${theme.codeText};white-space:pre-wrap;word-break:break-word;"><code>${highlighted}</code></pre>`
           + `</div>`,
         )
       }
       continue
     }
 
-    // Parse plain markdown lines: headings, lists, blockquotes, tables, paragraphs.
-    const lines = seg.text.split('\n')
-    let i = 0
-    while (i < lines.length) {
-      const line = lines[i]
-      const trimmed = line.trim()
-      if (!trimmed) {
-        i++
-        continue
-      }
-      // Horizontal rule
-      if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-        htmlParts.push(`<hr style="border:none;border-top:1px solid ${theme.divider};margin:12px 0;" />`)
-        i++
-        continue
-      }
-      // Heading
-      const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed)
-      if (hMatch) {
-        const level = hMatch[1].length
-        const sizes = { 1: '18px', 2: '16px', 3: '14.5px', 4: '13.5px' }
-        htmlParts.push(
-          `<div style="font-size:${sizes[level]};font-weight:700;margin:12px 0 6px;line-height:1.35;color:${theme.text};">${renderInlineMarkdown(hMatch[2], theme)}</div>`,
-        )
-        i++
-        continue
-      }
-      // Blockquote
-      if (trimmed.startsWith('>')) {
-        const qLines = []
-        while (i < lines.length && lines[i].trim().startsWith('>')) {
-          qLines.push(lines[i].trim().replace(/^>\s?/, ''))
-          i++
-        }
-        htmlParts.push(
-          `<div style="margin:8px 0;padding:8px 12px;border-left:3px solid ${theme.blockquoteBorder};background:${theme.blockquoteBg};border-radius:0 6px 6px 0;color:${theme.textSecondary};font-size:13px;line-height:1.6;">${qLines.map((l) => renderInlineMarkdown(l, theme)).join('<br/>')}</div>`,
-        )
-        continue
-      }
-      // Markdown table
-      if (trimmed.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-        const parseRow = (row) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
-        const headers = parseRow(line)
-        i += 2
-        const rows = []
-        while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim() !== '') {
-          rows.push(parseRow(lines[i]))
-          i++
-        }
-        const ths = headers.map((h) => `<th style="text-align:left;padding:6px 10px;border:1px solid ${theme.tableBorder};background:${theme.tableHeaderBg};font-weight:600;font-size:12px;">${renderInlineMarkdown(h, theme)}</th>`).join('')
-        const trs = rows.map((r) => (
-          `<tr>${headers.map((_, ci) => `<td style="padding:6px 10px;border:1px solid ${theme.tableBorder};font-size:12px;">${renderInlineMarkdown(r[ci] || '', theme)}</td>`).join('')}</tr>`
-        )).join('')
-        htmlParts.push(
-          `<table style="border-collapse:collapse;width:100%;margin:10px 0;"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`,
-        )
-        continue
-      }
-      // Unordered list
-      if (/^[-*+]\s+/.test(trimmed)) {
-        const listItems = []
-        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-          listItems.push(lines[i].replace(/^\s*[-*+]\s+/, ''))
-          i++
-        }
-        htmlParts.push(
-          `<ul style="margin:6px 0;padding-left:20px;line-height:1.65;">${listItems.map((li) => `<li style="margin:2px 0;">${renderInlineMarkdown(li, theme)}</li>`).join('')}</ul>`,
-        )
-        continue
-      }
-      // Ordered list
-      if (/^\d+\.\s+/.test(trimmed)) {
-        const listItems = []
-        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-          listItems.push(lines[i].replace(/^\s*\d+\.\s+/, ''))
-          i++
-        }
-        htmlParts.push(
-          `<ol style="margin:6px 0;padding-left:20px;line-height:1.65;">${listItems.map((li) => `<li style="margin:2px 0;">${renderInlineMarkdown(li, theme)}</li>`).join('')}</ol>`,
-        )
-        continue
-      }
-      // Paragraph
-      const pLines = []
-      while (
-        i < lines.length
-        && lines[i].trim() !== ''
-        && !/^(?:#{1,4}\s+|>|[-*+]\s+|\d+\.\s+|(?:-{3,}|\*{3,}|_{3,})$)/.test(lines[i].trim())
-      ) {
-        pLines.push(lines[i])
+    // Blank line
+    if (!line.trim()) {
+      i++
+      continue
+    }
+
+    // Horizontal rule
+    if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+      htmlParts.push(`<hr style="border:none;border-top:1px solid ${theme.divider};margin:14px 0;" />`)
+      i++
+      continue
+    }
+
+    // Heading
+    const headingMatch = line.match(/^(#{1,6})\s+(.+)$/)
+    if (headingMatch) {
+      const level = headingMatch[1].length
+      const sizes = [20, 17.5, 15.5, 14.5, 13.5, 13]
+      const sz = sizes[level - 1] || 14
+      htmlParts.push(
+        `<div style="font-size:${sz}px;font-weight:650;line-height:1.4;margin:${level <= 2 ? '16px 0 8px' : '12px 0 6px'};color:${theme.text};">${renderInlineMarkdown(headingMatch[2], theme)}</div>`,
+      )
+      i++
+      continue
+    }
+
+    // Blockquote
+    if (/^>\s?/.test(line)) {
+      const qLines = []
+      while (i < lines.length && /^>\s?/.test(lines[i])) {
+        qLines.push(lines[i].replace(/^>\s?/, ''))
         i++
       }
       htmlParts.push(
-        `<p style="margin:6px 0;line-height:1.65;word-break:break-word;">${pLines.map((l) => renderInlineMarkdown(l, theme)).join('<br/>')}</p>`,
+        `<blockquote style="margin:10px 0;padding:8px 14px;border-left:3px solid ${theme.blockquoteBorder};background:${theme.blockquoteBg};border-radius:0 8px 8px 0;color:${theme.textSecondary};font-size:13.5px;line-height:1.6;">${qLines.map((l) => renderInlineMarkdown(l, theme)).join('<br/>')}</blockquote>`,
+      )
+      continue
+    }
+
+    // Table
+    if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+      const splitRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
+      const headers = splitRow(line)
+      i += 2
+      const rows = []
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+        rows.push(splitRow(lines[i]))
+        i++
+      }
+      const thHtml = headers.map((h) => `<th style="padding:7px 11px;border:1px solid ${theme.tableBorder};background:${theme.tableHeaderBg};text-align:left;font-weight:600;color:${theme.text};">${renderInlineMarkdown(h, theme)}</th>`).join('')
+      const trHtml = rows.map((row) => (
+        `<tr>${headers.map((_, idx) => `<td style="padding:7px 11px;border:1px solid ${theme.tableBorder};color:${theme.text};">${renderInlineMarkdown(row[idx] || '', theme)}</td>`).join('')}</tr>`
+      )).join('')
+      htmlParts.push(
+        `<div style="margin:12px 0;overflow-x:auto;"><table style="border-collapse:collapse;width:100%;font-size:13px;line-height:1.5;"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>`,
+      )
+      continue
+    }
+
+    // Unordered list
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items = []
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*+]\s+/, ''))
+        i++
+      }
+      htmlParts.push(
+        `<ul style="margin:8px 0;padding-left:22px;line-height:1.65;">${items.map((it) => `<li style="margin:3px 0;">${renderInlineMarkdown(it, theme)}</li>`).join('')}</ul>`,
+      )
+      continue
+    }
+
+    // Ordered list
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = []
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''))
+        i++
+      }
+      htmlParts.push(
+        `<ol style="margin:8px 0;padding-left:22px;line-height:1.65;">${items.map((it) => `<li style="margin:3px 0;">${renderInlineMarkdown(it, theme)}</li>`).join('')}</ol>`,
+      )
+      continue
+    }
+
+    // Paragraph
+    const pLines = []
+    while (
+      i < lines.length
+      && lines[i].trim()
+      && !/^```/.test(lines[i])
+      && !/^#{1,6}\s+/.test(lines[i])
+      && !/^>\s?/.test(lines[i])
+      && !/^\s*[-*+]\s+/.test(lines[i])
+      && !/^\s*\d+\.\s+/.test(lines[i])
+      && !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(lines[i])
+    ) {
+      pLines.push(lines[i])
+      i++
+    }
+    if (pLines.length) {
+      htmlParts.push(
+        `<p style="margin:8px 0;line-height:1.7;word-break:break-word;">${pLines.map((l) => renderInlineMarkdown(l, theme)).join('<br/>')}</p>`,
       )
     }
   }
   return htmlParts.join('')
 }
 
-function formatDateTime(ts) {
-  if (!ts || !Number.isFinite(ts)) return ''
-  try {
-    const d = new Date(ts)
-    const pad = (n) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-  } catch {
-    return ''
-  }
+function formatDurationMs(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  const sec = ms / 1000
+  if (sec < 60) return `${sec.toFixed(1)}s`
+  const m = Math.floor(sec / 60)
+  const rem = Math.round(sec % 60)
+  return `${m}m ${rem}s`
 }
 
 /**
- * Render structured session export data into self-contained, inline-styled HTML.
+ * Filter session items to a specific turn number (if requested).
+ */
+export function filterItemsForTurn(items, turnNumber) {
+  const list = Array.isArray(items) ? items : []
+  if (turnNumber == null || !Number.isFinite(Number(turnNumber))) return list
+  const target = Number(turnNumber)
+  return list.filter((it) => it && Number(it.turn) === target)
+}
+
+/**
+ * Render structured session / turn / selection export data into self-contained,
+ * native-DSH-styled inline HTML.
+ *
+ * Defaults (matching user specification):
+ * - includeUserInput: false
+ * - includeTools: false
+ * - includeDuration: false
+ * - renderMermaid: true
+ * - includeReasoning: false
  */
 export function renderSessionExportHtml(data, options = {}) {
   const themeName = options.theme === 'dark' ? 'dark' : 'light'
   const theme = THEMES[themeName]
   const width = Number.isFinite(options.width) && options.width >= 360 ? Math.round(options.width) : 800
+  const includeUserInput = options.includeUserInput === true
+  const includeTools = options.includeTools === true
+  const includeDuration = options.includeDuration === true
+  const renderMermaid = options.renderMermaid !== false
   const includeReasoning = options.includeReasoning === true
-  const includeTools = options.includeTools !== false
   const diagramSvgs = options.diagramSvgs instanceof Map ? options.diagramSvgs : new Map()
+  const turnNumber = options.turnNumber != null && Number.isFinite(Number(options.turnNumber))
+    ? Number(options.turnNumber)
+    : null
+  const selectionText = typeof options.selectionText === 'string' && options.selectionText.trim()
+    ? options.selectionText
+    : null
+  const selectionHtml = typeof options.selectionHtml === 'string' && options.selectionHtml.trim()
+    ? options.selectionHtml
+    : null
 
   const meta = (data && data.meta) || {}
-  const items = Array.isArray(data && data.items) ? data.items : []
-  const title = meta.title || '未命名会话'
-  const shortId = meta.id ? meta.id.slice(0, 12) : ''
-  const createdStr = formatDateTime(meta.createdAt)
-  const exportedStr = formatDateTime(meta.exportedAt || Date.now())
+  const turnDurations = (meta && meta.turnDurations && typeof meta.turnDurations === 'object') ? meta.turnDurations : {}
+  const bodyBlocks = []
 
-  const metaBits = []
-  if (shortId) metaBits.push(`ID: ${escapeHtml(shortId)}`)
-  if (meta.turnCount) metaBits.push(`${meta.turnCount} 轮对话`)
-  if (createdStr) metaBits.push(`创建于 ${escapeHtml(createdStr)}`)
-  if (meta.cwd) metaBits.push(`目录: ${escapeHtml(meta.cwd)}`)
+  if (selectionHtml || selectionText) {
+    const inner = selectionHtml
+      ? `<div style="font-size:14px;line-height:1.7;color:${theme.text};word-break:break-word;">${selectionHtml}</div>`
+      : `<div style="font-size:14px;color:${theme.text};">${renderMarkdownBlocks(selectionText, theme, diagramSvgs, renderMermaid)}</div>`
+    bodyBlocks.push(inner)
+  } else {
+    const allItems = Array.isArray(data && data.items) ? data.items : []
+    const scopedItems = filterItemsForTurn(allItems, turnNumber)
 
-  const bodyCards = []
-  for (const item of items) {
-    if (!item) continue
-    if (item.kind === 'user') {
-      const imgNote = item.imageCount > 0
-        ? `<div style="margin-top:6px;font-size:12px;color:${theme.textSecondary};">[附带 ${item.imageCount} 张图片]</div>`
-        : ''
-      bodyCards.push(
-        `<div style="margin:14px 0;padding:14px 16px;border-radius:12px;background:${theme.userBg};border:1px solid ${theme.userBorder};">`
-        + `<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">`
-        + `<span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:${theme.userBadgeBg};color:${theme.userBadgeText};">用户</span>`
-        + (item.turn ? `<span style="font-size:11px;color:${theme.textMuted};">#${item.turn}</span>` : '')
-        + `</div>`
-        + `<div style="font-size:14px;color:${theme.text};">${renderMarkdownBlocks(item.text, theme, diagramSvgs)}${imgNote}</div>`
-        + `</div>`,
-      )
-      continue
-    }
-
-    if (item.kind === 'assistant') {
-      const reasoningHtml = includeReasoning && item.reasoning
-        ? `<div style="margin:0 0 10px;padding:10px 12px;border-radius:8px;background:${theme.reasoningBg};border:1px solid ${theme.reasoningBorder};font-size:12.5px;color:${theme.textSecondary};line-height:1.55;">`
-          + `<div style="font-size:11px;font-weight:600;margin-bottom:4px;color:${theme.textMuted};">思考过程</div>`
-          + `${escapeHtml(item.reasoning).replace(/\n/g, '<br/>')}`
+    for (const item of scopedItems) {
+      if (!item) continue
+      if (item.kind === 'user') {
+        if (!includeUserInput) continue
+        const imgNote = item.imageCount > 0
+          ? `<div style="margin-top:6px;font-size:12px;color:${theme.textSecondary};">[附带 ${item.imageCount} 张图片]</div>`
+          : ''
+        bodyBlocks.push(
+          `<div style="display:flex;justify-content:flex-end;margin:14px 0 18px;">`
+          + `<div style="max-width:85%;padding:10px 16px;border-radius:16px;background:${theme.userBubbleBg};border:1px solid ${theme.userBubbleBorder};font-size:14px;line-height:1.65;color:${theme.text};word-break:break-word;">`
+          + `${renderMarkdownBlocks(item.text, theme, diagramSvgs, renderMermaid)}${imgNote}`
           + `</div>`
-        : ''
-      const textHtml = item.text ? renderMarkdownBlocks(item.text, theme, diagramSvgs) : ''
-      if (!reasoningHtml && !textHtml) continue
-      bodyCards.push(
-        `<div style="margin:14px 0;padding:14px 16px;border-radius:12px;background:${theme.assistantBg};border:1px solid ${theme.assistantBorder};">`
-        + `<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">`
-        + `<span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:${theme.assistantBadgeBg};color:${theme.assistantBadgeText};">助手</span>`
-        + `</div>`
-        + reasoningHtml
-        + `<div style="font-size:14px;color:${theme.text};">${textHtml}</div>`
-        + `</div>`,
-      )
-      continue
+          + `</div>`,
+        )
+        continue
+      }
+
+      if (item.kind === 'assistant') {
+        const reasoningHtml = includeReasoning && item.reasoning
+          ? `<div style="margin:0 0 12px;padding:10px 14px;border-radius:10px;background:${theme.reasoningBg};border:1px solid ${theme.reasoningBorder};font-size:12.5px;color:${theme.textSecondary};line-height:1.6;">`
+            + `<div style="font-size:11.5px;font-weight:600;margin-bottom:5px;color:${theme.textTertiary};">思考过程</div>`
+            + `${escapeHtml(item.reasoning).replace(/\n/g, '<br/>')}`
+            + `</div>`
+          : ''
+        const textHtml = item.text ? renderMarkdownBlocks(item.text, theme, diagramSvgs, renderMermaid) : ''
+        if (!reasoningHtml && !textHtml) continue
+        bodyBlocks.push(
+          `<div style="margin:10px 0 16px;font-size:14px;color:${theme.text};">`
+          + reasoningHtml
+          + textHtml
+          + `</div>`,
+        )
+        continue
+      }
+
+      if (item.kind === 'tool' && includeTools) {
+        const summary = item.summary ? escapeHtml(item.summary) : ''
+        bodyBlocks.push(
+          `<div style="margin:6px 0;padding:7px 11px;border-radius:8px;background:${theme.toolBg};border:1px solid ${theme.toolBorder};font-size:12px;color:${theme.textSecondary};display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;">`
+          + `<span style="font-weight:600;color:${theme.text};font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;">⚙ ${escapeHtml(item.name || 'tool')}</span>`
+          + (summary ? `<span style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;word-break:break-all;">${summary}</span>` : '')
+          + `</div>`,
+        )
+      }
     }
 
-    if (item.kind === 'tool' && includeTools) {
-      const summary = item.summary ? escapeHtml(item.summary) : ''
-      bodyCards.push(
-        `<div style="margin:8px 0;padding:8px 12px;border-radius:8px;background:${theme.toolBg};border:1px solid ${theme.toolBorder};font-size:12px;color:${theme.textSecondary};display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;">`
-        + `<span style="font-weight:600;color:${theme.text};font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;">⚙ ${escapeHtml(item.name || 'tool')}</span>`
-        + (summary ? `<span style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;word-break:break-all;">${summary}</span>` : '')
-        + `</div>`,
-      )
+    if (includeDuration) {
+      const durMs = turnNumber != null
+        ? turnDurations[turnNumber]
+        : Object.values(turnDurations).reduce((a, b) => a + (Number(b) || 0), 0)
+      const durText = formatDurationMs(durMs)
+      if (durText) {
+        bodyBlocks.push(
+          `<div style="margin-top:8px;font-size:11.5px;color:${theme.textTertiary};font-variant-numeric:tabular-nums;">耗时 ${escapeHtml(durText)}</div>`,
+        )
+      }
     }
   }
 
-  if (bodyCards.length === 0) {
-    bodyCards.push(
-      `<div style="padding:32px 16px;text-align:center;color:${theme.textMuted};font-size:13px;">该会话暂无可导出的对话内容</div>`,
+  if (bodyBlocks.length === 0) {
+    bodyBlocks.push(
+      `<div style="padding:28px 16px;text-align:center;color:${theme.textTertiary};font-size:13px;">当前范围暂无可导出的内容</div>`,
     )
   }
 
   return (
-    `<div style="box-sizing:border-box;width:${width}px;padding:24px;background:${theme.pageBg};color:${theme.text};font-family:system-ui,-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;">`
-    + `<div style="border-radius:16px;overflow:hidden;border:1px solid ${theme.cardBorder};background:${theme.cardBg};box-shadow:0 8px 28px rgba(15,23,42,0.08);">`
-    + `<div style="padding:20px 24px;background:${theme.headerBg};border-bottom:1px solid ${theme.cardBorder};">`
-    + `<div style="font-size:20px;font-weight:700;line-height:1.35;color:${theme.text};word-break:break-word;">${escapeHtml(title)}</div>`
-    + (metaBits.length > 0
-      ? `<div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:${theme.textSecondary};">${metaBits.map((b) => `<span>${b}</span>`).join('')}</div>`
-      : '')
-    + `</div>`
-    + `<div style="padding:12px 24px 20px;">${bodyCards.join('')}</div>`
-    + `<div style="padding:12px 24px;border-top:1px solid ${theme.divider};display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:${theme.textMuted};">`
-    + `<span>DSH Session Workbench</span>`
-    + `<span>导出时间：${escapeHtml(exportedStr)}</span>`
-    + `</div>`
-    + `</div>`
+    `<div style="box-sizing:border-box;width:${width}px;padding:24px 28px;background:${theme.pageBg};color:${theme.text};font-family:system-ui,-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;-webkit-font-smoothing:antialiased;">`
+    + bodyBlocks.join('')
     + `</div>`
   )
 }
@@ -425,7 +594,7 @@ export async function rasterizeElementToImageBlob(element, options = {}) {
   const format = options.format === 'jpg' || options.format === 'jpeg' ? 'jpg' : 'png'
   const quality = Number.isFinite(options.quality) ? options.quality : 0.92
   const requestedScale = Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 2
-  const background = options.background || (options.theme === 'dark' ? '#0f1117' : '#f4f6fb')
+  const background = options.background || (options.theme === 'dark' ? '#151517' : '#ffffff')
 
   const rect = element.getBoundingClientRect ? element.getBoundingClientRect() : { width: 800, height: 600 }
   const width = Math.max(1, Math.ceil(element.scrollWidth || rect.width || 800))

@@ -18,6 +18,7 @@ import { installHeaderActionsIntegration } from './header-actions.jsx'
 import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.js'
 import { flushClientPerfReport, measureClientPerf } from '../../perf/client.js'
 import { openSessionImageExport, SessionImageExportController } from '../../session-export/client.jsx'
+import { DRAFT_SORT_MODES, getActiveDraftMap, getDraftSortMode, isManualWorkspaceSortMode, setDraftSortMode, subscribeDraftSortMode, subscribeDraftState } from '../../input-history/client.jsx'
 
 export const inject = ['slots']
 
@@ -1112,6 +1113,8 @@ function SessionPanel({ workspacesSvc }) {
   const [aaOpen, setAaOpen] = useState(false)
   const [aaBusy, setAaBusy] = useState(false)
   const [perfOpen, setPerfOpen] = useState(false)
+  const [draftSortMode, setDraftSortModeState] = useState(() => getDraftSortMode())
+  useEffect(() => subscribeDraftSortMode((m) => setDraftSortModeState(m)), [])
   const [perfData, setPerfData] = useState(null)
   const [perfBusy, setPerfBusy] = useState(false)
   const [perfError, setPerfError] = useState(null)
@@ -2564,6 +2567,24 @@ function SessionPanel({ workspacesSvc }) {
               </button>
               <button
                 type="button"
+                className={'archv-btn' + (draftSortMode === DRAFT_SORT_MODES.PINNED_GROUP ? ' archv-go' : '')}
+                title={draftSortMode === DRAFT_SORT_MODES.PINNED_GROUP
+                  ? '模式 2（当前）：有输入草稿的会话置顶显示（消息栏独立分组、项目视图前置，手动排序下仅显示图标）。点击切换至模式 1'
+                  : '模式 1（当前）：最后输入时间参与时间排序。点击切换至模式 2（草稿置顶/独立分组）'}
+                onClick={() => {
+                  const next = draftSortMode === DRAFT_SORT_MODES.PINNED_GROUP
+                    ? DRAFT_SORT_MODES.RECENCY
+                    : DRAFT_SORT_MODES.PINNED_GROUP
+                  setDraftSortMode(next)
+                  showToast(next === DRAFT_SORT_MODES.PINNED_GROUP
+                    ? '草稿排序：模式 2（草稿置顶 / 消息栏独立分组）'
+                    : '草稿排序：模式 1（最后输入时间参与时间排序）')
+                }}
+              >
+                草稿排序：{draftSortMode === DRAFT_SORT_MODES.PINNED_GROUP ? '置顶分组' : '时间混排'}
+              </button>
+              <button
+                type="button"
                 className="archv-btn"
                 aria-expanded={perfOpen}
                 onClick={() => {
@@ -3434,7 +3455,7 @@ const SIDEBAR_AUG_CSS = `
 .dsm-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dsm-del{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,transparent)}
 .dsm-del:hover{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsw-alias-state-error-primary)}
-.dsm-toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483601;background:Canvas;color:CanvasText;border:1px solid color-mix(in srgb,CanvasText 25%,transparent);padding:9px 16px;border-radius:999px;font-size:12px;box-shadow:0 8px 24px rgb(0 0 0/.25);max-width:min(92vw,520px);cursor:pointer;display:flex;align-items:center;gap:10px}
+.dsm-toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483601;background:var(--dsw-alias-bg-layer-2,Canvas);color:var(--dsw-alias-label-primary,CanvasText);border:1px solid var(--dsw-alias-border-l3,color-mix(in srgb,CanvasText 25%,transparent));padding:9px 16px;border-radius:999px;font-size:12px;box-shadow:0 8px 24px rgb(0 0 0/.25);max-width:min(92vw,520px);cursor:pointer;display:flex;align-items:center;gap:10px}
 .dsm-toast-long{border-radius:14px;text-align:left;line-height:18px}
 .dsm-toast-warn{background:var(--dsw-alias-bg-layer-2,Canvas);color:var(--dsw-alias-label-primary,CanvasText);border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#EAB308) 65%,transparent);font-weight:500}
 .dsm-toast-err{background:#4A1D1D;color:#FFD9D9;border:1px solid var(--dsw-alias-state-error-primary)}
@@ -3444,7 +3465,7 @@ const SIDEBAR_AUG_CSS = `
 .dsm-toast-act:focus-visible{outline:2px solid currentColor;outline-offset:1px}
 .dsm-toast-act:disabled{opacity:.6;cursor:default}
 .dsm-toast-close{appearance:none;flex:none;width:20px;height:20px;padding:0;border:none;border-radius:6px;background:transparent;color:inherit;opacity:.75;font-size:14px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
-.dsm-toast-close:hover{opacity:1;background:rgba(255,255,255,.14)}
+.dsm-toast-close:hover{opacity:1;background:color-mix(in srgb,currentColor 14%,transparent)}
 .dsm-sub{position:fixed;z-index:1100;box-sizing:border-box;min-width:190px;max-width:320px;max-height:min(320px,calc(100vh - 24px));overflow-y:auto;scrollbar-width:thin;padding:4px;display:flex;flex-direction:column;gap:0;background:var(--dsw-specific-menu);backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));border:1px solid var(--dsw-alias-border-inverted);border-radius:12px;box-shadow:var(--dsw-shadow-lv3)}
 .dsm-sub-loading,.dsm-sub-empty{font-size:12px;color:var(--dsw-alias-label-tertiary);padding:6px 10px}
 .dsm-sub-err{font-size:12px;color:var(--dsw-alias-state-error-primary);padding:6px 10px}
@@ -3458,7 +3479,7 @@ const SIDEBAR_AUG_CSS = `
 .dsm-dot-manual{background:var(--dsw-alias-state-business-primary)}
 .dsm-drag-source{opacity:.48}
 .dsm-drop-target{position:relative;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent)!important;outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px;border-radius:8px}
-.dsm-drop-target::after{content:'移动到这里';position:absolute;right:8px;top:50%;transform:translateY(-50%);padding:1px 6px;border-radius:4px;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground);font-size:10px;font-weight:600;line-height:16px;pointer-events:none}
+.dsm-drop-target::after{content:'移动到这里';position:absolute;right:8px;top:50%;transform:translateY(-50%);padding:1px 6px;border-radius:4px;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-on-color,#fff);font-size:10px;font-weight:600;line-height:16px;pointer-events:none}
 .dsm-drag-busy{cursor:progress!important}
 .dsm-trash{margin-top:18px;border-top:1px solid var(--dsw-alias-border-l2);padding-top:14px}
 .dsm-trash-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
@@ -3473,15 +3494,15 @@ const SIDEBAR_AUG_CSS = `
 .dsm-storage-sum{font-size:12px;color:var(--dsw-alias-label-secondary);margin-bottom:10px}
 .dsm-perf-meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--dsw-alias-label-secondary);margin-bottom:10px;word-break:break-all}
 .dsm-perf-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px;margin-bottom:10px}
-.dsm-perf-card{padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-tertiary);background:var(--dsw-alias-bg-layer-2)}
+.dsm-perf-card{padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2)}
 .dsm-perf-card-t{font-size:11.5px;font-weight:600;color:var(--dsw-alias-label-primary);margin-bottom:4px}
 .dsm-perf-card-b{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11.5px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-.dsm-perf-list{max-height:240px;overflow-y:auto;border:1px solid var(--dsw-alias-border-tertiary);border-radius:8px;padding:4px 8px;background:var(--dsw-alias-bg-layer-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.55;margin-bottom:8px}
-.dsm-perf-row{display:flex;align-items:baseline;gap:8px;padding:2px 0;border-bottom:1px dashed var(--dsw-alias-border-tertiary)}
+.dsm-perf-list{max-height:240px;overflow-y:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:4px 8px;background:var(--dsw-alias-bg-layer-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.55;margin-bottom:8px}
+.dsm-perf-row{display:flex;align-items:baseline;gap:8px;padding:2px 0;border-bottom:1px dashed var(--dsw-alias-border-l2)}
 .dsm-perf-row:last-child{border-bottom:none}
 .dsm-perf-ts{flex:0 0 auto;color:var(--dsw-alias-label-tertiary)}
 .dsm-perf-tag{flex:0 0 auto;padding:0 5px;border-radius:4px;font-size:10px;font-weight:600}
-.dsm-perf-tag-host{background:color-mix(in srgb,var(--dsw-alias-accent-primary,#3b82f6) 16%,transparent);color:var(--dsw-alias-accent-primary,#3b82f6)}
+.dsm-perf-tag-host{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3b82f6) 16%,transparent);color:var(--dsw-alias-state-business-primary,#3b82f6)}
 .dsm-perf-tag-client{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 16%,transparent);color:var(--dsw-alias-state-success-primary,#16a34a)}
 .dsm-perf-detail{min-width:0;color:var(--dsw-alias-label-primary);word-break:break-word}
 .dsm-storage-list{display:flex;flex-direction:column;gap:6px}
@@ -3506,7 +3527,7 @@ const SIDEBAR_AUG_CSS = `
 .dsm-lineage-row:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}
 .dsm-lineage-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsm-lineage-kids,.dsm-lineage-size{font-size:11px;opacity:.65;white-space:nowrap}
-.dsm-lineage-livechip{font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(234,179,8,.18);color:#A16207;white-space:nowrap}
+.dsm-lineage-livechip{font-size:10px;padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#eab308) 18%,transparent);color:var(--dsw-alias-state-warn-secondary,var(--dsw-alias-state-warn-primary,#eab308));white-space:nowrap}
 .dsm-lineage-acts{display:flex;gap:4px}
 .dsm-kids-badge{appearance:none;display:inline-flex;align-items:center;gap:3px;margin-left:auto;padding:1px 7px;border:none;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent);color:var(--dsw-alias-state-business-primary);font-size:10px;font-weight:600;line-height:15px;cursor:pointer;flex:none;pointer-events:auto}
 .dsm-subs{display:flex;flex-direction:column;gap:2px;padding:2px 0 6px 26px;pointer-events:auto}
@@ -3534,6 +3555,9 @@ const SIDEBAR_AUG_CSS = `
 .dsm-row-fork-family.dsm-fork-conn-top::before{top:-1px;border-top-left-radius:0;border-top-right-radius:0}
 .dsm-row-fork-family.dsm-fork-conn-bottom::before{bottom:-1px;border-bottom-left-radius:0;border-bottom-right-radius:0}
 .dsm-row-flash{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px;border-radius:8px;transition:outline-color .6s ease}
+.dsm-draft-ico{display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:auto;padding:0 2px;color:var(--dsw-alias-label-secondary);opacity:.88;pointer-events:none}
+[role="treeitem"]:hover .dsm-draft-ico{opacity:1;color:var(--dsw-alias-label-primary)}
+[data-dsm-draft-flex="1"]{display:flex!important;flex-direction:column!important}
 /* 徽标/标签统一显隐（对齐「子代理折叠」的节奏）：默认一律隐藏，维持 DSH
    原生行外观；行被选中（dsm-row-active，paint 按 activeId 刷新）、鼠标悬
    停、键盘聚焦或已展开子代理列表（dsm-row-open）时才出现。display 切换
@@ -3614,6 +3638,32 @@ let dsmCapabilities = null
 // 血缘分层披露（issue #6）：服务端血缘分类 + 本地视图状态。
 // dsmLineage: id → { origin, parentSession, delegationDepth, empty }
 const dsmLineage = new Map()
+function dsmLiveSessionsById() {
+  try {
+    const svc = dsmClientCtx && typeof dsmClientCtx.get === 'function' ? dsmClientCtx.get('sessions') : null
+    if (svc && svc.list && typeof svc.list.getSnapshot === 'function') {
+      return svc.list.getSnapshot()?.byId || null
+    }
+  } catch (e) { /* optional */ }
+  return null
+}
+function dsmIsLiveNonEmptySummary(summary) {
+  if (!summary || typeof summary !== 'object') return false
+  if (summary.blank === false) return true
+  if (summary.running === true) return true
+  if (summary.lastPromptAt != null) return true
+  if (typeof summary.title === 'string' && summary.title.trim() !== '') return true
+  return false
+}
+function dsmIsEffectivelyEmpty(id, info, liveById) {
+  if (!info || !info.empty) return false
+  const live = liveById && liveById[id]
+  if (dsmIsLiveNonEmptySummary(live)) {
+    info.empty = false
+    return false
+  }
+  return true
+}
 // 轻量会话元数据缓存（workspacePath / archived / title），仅在展开分支树或拖拽刷新时按需填充。
 const dsmSessionMetaCache = new Map()
 let dsmSessionMetaAt = 0
@@ -4928,13 +4978,19 @@ function installSidebarStatusDots() {
       hiddenIds = new Set()
       if (dsmTrashIds) for (const id of dsmTrashIds) hiddenIds.add(id)
       for (const id of purged) hiddenIds.add(id)
+      const liveById = dsmLiveSessionsById()
       for (const [id, info] of dsmLineage.entries()) {
-        if (!info || !info.empty) continue
+        if (!dsmIsEffectivelyEmpty(id, info, liveById)) continue
         if (activeId && id === activeId) continue
         hiddenIds.add(id)
       }
       return hiddenIds
     }
+    const activeDrafts = getActiveDraftMap()
+    const draftMode = getDraftSortMode()
+    const manualSort = isManualWorkspaceSortMode()
+    const draftSortContainers = new Map()
+    const DRAFT_SVG = '<svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M11.2 2.4a1.45 1.45 0 0 1 2.05 2.05L6.1 11.6l-2.75.7.7-2.75 7.15-7.15Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M9.8 3.8l2.05 2.05M8.8 13.4h4.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>'
     rows.forEach((row) => {
       try {
         // 容器必须是无 role 的普通元素（顶层分组）。子分组容器 role="group"
@@ -5060,13 +5116,14 @@ function installSidebarStatusDots() {
         // 另外排除插件自己会藏掉的空白行——当前会话那一条不藏（与上游同口径），
         // 所以要单独放行，否则本组可见集会算成空、按钮永远不校准。
         const ids = new Set()
+        const liveById = dsmLiveSessionsById()
         for (const node of (nodes && nodes.length ? nodes : [])) {
           if (!node || node.blank) continue
           const id = node.id != null ? String(node.id) : ''
           if (!id) continue
           if ((dsmTrashIds && dsmTrashIds.has(id)) || purgedNow.has(id)) continue
           const li = dsmLineage.get(id)
-          if (li && li.empty && id !== activeId) continue
+          if (dsmIsEffectivelyEmpty(id, li, liveById) && id !== activeId) continue
           ids.add(id)
         }
         // 已渲染进 DOM 的可见行：本组会话行里不在隐藏标记中的那些。
@@ -5189,11 +5246,12 @@ function installSidebarStatusDots() {
     const purgedNow = dsmLoadPurged()
     const excludedIds = new Set(purgedNow)
     if (dsmTrashIds) for (const tid of dsmTrashIds) excludedIds.add(tid)
+    const liveById = dsmLiveSessionsById()
     const familyExcludedIds = new Set(excludedIds)
     const kidsByParent = (() => {
       const m = new Map()
       for (const [id, info] of dsmLineage.entries()) {
-        if (info.empty && id !== activeId) familyExcludedIds.add(id)
+        if (dsmIsEffectivelyEmpty(id, info, liveById) && id !== activeId) familyExcludedIds.add(id)
         if (info.origin !== 'subagent' || !info.parentSession) continue
         // 已进回收站 / 已彻底删除的子代理不计数：否则删掉了徽标数字还挂着。
         if (excludedIds.has(id)) continue
@@ -5229,7 +5287,7 @@ function installSidebarStatusDots() {
       }
       if (excludedIds.has(rid)) return
       const liCheck = dsmLineage.get(rid)
-      if (liCheck && liCheck.empty && rid !== activeId) return
+      if (dsmIsEffectivelyEmpty(rid, liCheck, liveById) && rid !== activeId) return
       let gIdx = groupIdxByScope.get(scope)
       if (gIdx === undefined) {
         gIdx = visibleGroups.length
@@ -5262,6 +5320,11 @@ function installSidebarStatusDots() {
       if (!prev || rowId(prev) !== pid) box.remove()
     })
     document.querySelectorAll('[data-dsm-fork-tree]').forEach((box) => box.remove())
+    const activeDrafts = getActiveDraftMap()
+    const draftMode = getDraftSortMode()
+    const manualSort = isManualWorkspaceSortMode()
+    const draftSortContainers = new Map()
+    const DRAFT_SVG = '<svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M11.2 2.4a1.45 1.45 0 0 1 2.05 2.05L6.1 11.6l-2.75.7.7-2.75 7.15-7.15Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M9.8 3.8l2.05 2.05M8.8 13.4h4.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>'
     rows.forEach((row) => {
       const id = rowId(row)
       if (!id) return
@@ -5294,7 +5357,7 @@ function installSidebarStatusDots() {
       // 「藏哪些行」与「计数扣哪些行」才是同一份事实。
       const li = dsmLineage.get(id)
       const isSub = !!(li && li.origin === 'subagent')
-      const isEmpty = !!(li && li.empty)
+      const isEmpty = dsmIsEffectivelyEmpty(id, li, liveById)
       // React 会复用行 DOM：每次先按当前 id 重置血缘视觉，再按需加回。
       // classList 的 add/remove 对已处于目标状态的行是无操作（不触发
       // MutationObserver），徽标节点只允许「缺失才创建」。
@@ -5342,6 +5405,37 @@ function installSidebarStatusDots() {
         if (staleForks) staleForks.remove()
       } else {
         clearForkVisual(row)
+      }
+      // 输入中草稿铅笔图标（如截图）+ 非手动排序下的置顶/时间排序收集
+      const draftInfo = activeDrafts && activeDrafts.get(id)
+      const hasDraft = Boolean(draftInfo && draftInfo.hasDraft)
+      const existingDraftIco = row.querySelector('[data-dsm-draft-ico]')
+      if (hasDraft) {
+        if (!existingDraftIco) {
+          const ico = document.createElement('span')
+          ico.dataset.dsmDraftIco = '1'
+          ico.className = 'dsm-draft-ico'
+          ico.title = '输入中（有未发送草稿）'
+          ico.innerHTML = DRAFT_SVG
+          row.appendChild(ico)
+        }
+      } else if (existingDraftIco) {
+        existingDraftIco.remove()
+      }
+      // 收集本行所属的列表容器用于草稿排序（使用 CSS order 不破坏 React DOM 顺序）
+      const rowItemEl = (row.parentElement && row.parentElement.tagName === 'DIV' && row.parentElement.children.length === 1 && row.parentElement.parentElement)
+        ? row.parentElement
+        : row
+      const listContainer = rowItemEl && rowItemEl.parentElement
+      if (listContainer && listContainer !== document.body) {
+        if (!draftSortContainers.has(listContainer)) draftSortContainers.set(listContainer, [])
+        draftSortContainers.get(listContainer).push({
+          el: rowItemEl,
+          id,
+          hasDraft,
+          lastInputAt: hasDraft ? (draftInfo.lastInputAt || 0) : 0,
+          updatedAt: Number(liveById && liveById[id] && liveById[id].updatedAt) || 0,
+        })
       }
       if (!isEmpty && !isSub) {
         const kids = kidsByParent.get(id)
@@ -5447,6 +5541,40 @@ function installSidebarStatusDots() {
         if (sd && sd.style.display === 'none') sd.style.display = ''
       }
     })
+    // 应用项目视图草稿排序：手动排序模式下仅显示图标、不改变排序；
+    // 模式 1（recency）以 max(updatedAt, lastInputAt) 降序；模式 2（pinned）草稿置顶并按 lastInputAt 降序。
+    for (const [container, items] of draftSortContainers.entries()) {
+      const anyDraft = !manualSort && items.some((it) => it.hasDraft)
+      if (!anyDraft) {
+        if (container.hasAttribute('data-dsm-draft-flex')) container.removeAttribute('data-dsm-draft-flex')
+        for (const it of items) {
+          if (it.el.style.order !== '') it.el.style.order = ''
+        }
+        continue
+      }
+      if (container.getAttribute('data-dsm-draft-flex') !== '1') {
+        container.setAttribute('data-dsm-draft-flex', '1')
+      }
+      if (draftMode === DRAFT_SORT_MODES.PINNED_GROUP) {
+        const draftRanked = items
+          .filter((it) => it.hasDraft)
+          .sort((a, b) => (b.lastInputAt - a.lastInputAt) || a.id.localeCompare(b.id))
+        const rankById = new Map(draftRanked.map((it, idx) => [it.id, -100000 + idx]))
+        for (const it of items) {
+          const nextOrder = rankById.has(it.id) ? String(rankById.get(it.id)) : ''
+          if (it.el.style.order !== nextOrder) it.el.style.order = nextOrder
+        }
+      } else {
+        const ranked = items
+          .map((it, idx) => ({ it, idx, ts: Math.max(it.updatedAt, it.lastInputAt) }))
+          .sort((a, b) => (b.ts - a.ts) || (a.idx - b.idx))
+        const orderById = new Map(ranked.map((entry, pos) => [entry.it.id, String(pos)]))
+        for (const it of items) {
+          const nextOrder = orderById.get(it.id) || ''
+          if (it.el.style.order !== nextOrder) it.el.style.order = nextOrder
+        }
+      }
+    }
     dsmSyncEmptyGroups(purgedNow, activeId)
     // issue #16：等隐藏标记落定后再校准展开计数（数据层优先，DOM 标记兜底）。
     dsmSyncOverflowLabels(purgedNow, activeId)
@@ -5645,6 +5773,8 @@ function installSidebarStatusDots() {
     characterData: true,
   })
   const tickTimer = setInterval(tick, FALLBACK_TICK_MS)
+  const unsubDraftState = subscribeDraftState(() => { paint() })
+  const unsubDraftMode = subscribeDraftSortMode(() => { paint() })
   let unsubSessionSync = null
   let sessionSyncTimer = null
   try {
@@ -5653,20 +5783,30 @@ function installSidebarStatusDots() {
       const prevById = new Map()
       const seed = sessionsSvc.list.getSnapshot()?.byId || {}
       for (const [id, row] of Object.entries(seed)) {
-        if (row) prevById.set(String(id), { cwd: row.cwd ?? null, running: Boolean(row.running) })
+        if (row) prevById.set(String(id), { cwd: row.cwd ?? null, running: Boolean(row.running), blank: row.blank === true })
       }
       unsubSessionSync = sessionsSvc.list.subscribe(() => {
         const byId = sessionsSvc.list.getSnapshot()?.byId || {}
         let changed = false
+        let becameNonEmpty = false
         for (const [id, row] of Object.entries(byId)) {
           if (!row) continue
           const key = String(id)
           const prev = prevById.get(key)
           const cwd = row.cwd ?? null
           const running = Boolean(row.running)
-          if (prev && (prev.cwd !== cwd || (prev.running && !running))) changed = true
-          prevById.set(key, { cwd, running })
+          const blank = row.blank === true
+          if (dsmIsLiveNonEmptySummary(row)) {
+            const li = dsmLineage.get(key)
+            if (li && li.empty) {
+              li.empty = false
+              becameNonEmpty = true
+            }
+          }
+          if (prev && (prev.cwd !== cwd || prev.running !== running || (prev.blank && !blank))) changed = true
+          prevById.set(key, { cwd, running, blank })
         }
+        if (becameNonEmpty) paint()
         if (changed && sessionSyncTimer === null) {
           sessionSyncTimer = setTimeout(() => {
             sessionSyncTimer = null
@@ -5681,6 +5821,8 @@ function installSidebarStatusDots() {
   return () => {
     clearInterval(tickTimer)
     clearTimeout(coldSecondBeat)
+    try { unsubDraftState() } catch (e) {}
+    try { unsubDraftMode() } catch (e) {}
     if (sessionSyncTimer !== null) clearTimeout(sessionSyncTimer)
     if (typeof unsubSessionSync === 'function') { try { unsubSessionSync() } catch (e) {} }
     obs.disconnect()

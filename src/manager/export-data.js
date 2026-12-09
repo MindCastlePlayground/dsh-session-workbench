@@ -48,9 +48,21 @@ function eventTimestamp(ev) {
 function createExportFold(items, header) {
   let title = typeof header.title === 'string' && header.title.trim() ? header.title.trim() : null
   let currentTurn = null
+  const turnStartTs = new Map()
+  const turnEndTs = new Map()
 
   return {
     get title() { return title },
+    get turnDurations() {
+      const out = {}
+      for (const [turn, start] of turnStartTs.entries()) {
+        const end = turnEndTs.get(turn)
+        if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+          out[turn] = end - start
+        }
+      }
+      return out
+    },
     add(events) {
       const list = Array.isArray(events) ? events : []
       for (const ev of list) {
@@ -65,7 +77,15 @@ function createExportFold(items, header) {
         }
 
         if (type === 'turn/start') {
-          if (Number.isInteger(data.turn)) currentTurn = data.turn
+          if (Number.isInteger(data.turn)) {
+            currentTurn = data.turn
+            if (ts && !turnStartTs.has(currentTurn)) turnStartTs.set(currentTurn, ts)
+          }
+          continue
+        }
+
+        if (type === 'turn/end' || type === 'turn/finish') {
+          if (currentTurn !== null && ts) turnEndTs.set(currentTurn, ts)
           continue
         }
 
@@ -74,6 +94,7 @@ function createExportFold(items, header) {
           const text = textFromBlocks(blocks)
           const imageCount = imageCountOf(blocks)
           if (!text && imageCount === 0) continue
+          if (currentTurn !== null && ts && !turnStartTs.has(currentTurn)) turnStartTs.set(currentTurn, ts)
           items.push({
             kind: 'user',
             turn: currentTurn,
@@ -90,9 +111,14 @@ function createExportFold(items, header) {
           const text = textFromBlocks(blocks)
           const reasoning = reasoningFromBlocks(blocks)
           if (!text && !reasoning) continue
+          if (currentTurn !== null && ts) turnEndTs.set(currentTurn, ts)
+          const messageId = typeof message.id === 'string' && message.id
+            ? message.id
+            : (typeof data.messageId === 'string' && data.messageId ? data.messageId : null)
           items.push({
             kind: 'assistant',
             turn: currentTurn,
+            messageId,
             text,
             reasoning,
             timestamp: ts,
@@ -171,6 +197,7 @@ export function createSessionExportDataBuilder(meta = {}, options = {}) {
             : Date.now(),
           turnCount,
           itemCount: items.length,
+          turnDurations: fold.turnDurations,
         },
         items,
       }

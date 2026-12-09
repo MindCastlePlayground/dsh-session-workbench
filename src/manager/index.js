@@ -2007,13 +2007,29 @@ export function apply(ctx) {
       const hints = hintsById.get(id) || null
       const candidate = emptyScanCandidate(size)
       let verdict = null
+      // 实时活跃会话检查：刚发完首条消息的会话在内存里已有 turn/start 或 user/message，
+      // 磁盘 sizeBytes 或 emptyScanCache 可能尚未刷新；绝不把活跃/有内容的会话判空。
+      const liveSession = ctx.sessions && typeof ctx.sessions.get === 'function' ? ctx.sessions.get(id) : null
+      if (liveSession) {
+        const liveAgent = ctx.agents && typeof ctx.agents.get === 'function' ? ctx.agents.get(id) : null
+        if (liveAgent && liveAgent.status === 'running') {
+          verdict = false
+        } else if (typeof liveSession.snapshotEvents === 'function') {
+          try {
+            const liveEvents = liveSession.snapshotEvents()
+            if (Array.isArray(liveEvents) && liveEvents.length > 0 && !isEmptyEventTypes(liveEvents)) {
+              verdict = false
+            }
+          } catch (e) { /* fall through to hints/cache */ }
+        }
+      }
       // 单向预筛：官方投影确认过 turn/start ⇒ 必有内容，这一次解码可以省掉。
       // 反方向不成立（blank===true 仍要事件精判），理由见 projection-hints.js。
-      if (hints && hints.blank === false) {
+      if (verdict === null && hints && hints.blank === false) {
         verdict = false
-      } else if (!candidate) {
+      } else if (verdict === null && !candidate) {
         if (size !== null) verdict = false // 超出解码上限 = 必有内容（事实，不是猜测）
-      } else {
+      } else if (verdict === null) {
         const mem = emptyScanCache.get(id)
         if (mem && mem.sizeBytes === size) {
           verdict = !!mem.empty
@@ -2898,7 +2914,19 @@ export function apply(ctx) {
             }
           }
         } catch (e) { /* 老客户端不带 body：保留上一次记录 */ }
-        json(res, { ...capabilities, buildStamp: BUILD_STAMP, clientMenu: clientMenuProbe, clientUi: clientUiProbe })
+        const titlesSvc = typeof ctx.get === 'function' ? ctx.get('sessionTitle') : ctx.sessionTitle
+        const refreshTitleAvailable = !!(titlesSvc && typeof titlesSvc.refresh === 'function')
+        const dynamicCapabilities = {
+          ...capabilities,
+          actions: {
+            ...(capabilities && capabilities.actions),
+            refreshTitle: {
+              available: refreshTitleAvailable,
+              reason: refreshTitleAvailable ? null : '当前 DSH 环境未挂载 sessionTitle 刷新服务',
+            },
+          },
+        }
+        json(res, { ...dynamicCapabilities, buildStamp: BUILD_STAMP, clientMenu: clientMenuProbe, clientUi: clientUiProbe })
       },
     }))
 
@@ -2918,6 +2946,47 @@ export function apply(ctx) {
           ok: accepted,
           activeSessionIds: [...activeTracker.activeIds()],
         })
+      },
+    }))
+
+    // 重新触发会话自动重命名（调用 DSH 原生 SessionTitleService.refresh，解除手动标题锁定并重新生成）。
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/refresh-title',
+      handler: async (req, res) => {
+        try {
+          const body = await readJsonBody(req)
+          const sid = body && typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+          if (!sid) return json(res, { ok: false, code: 'bad-request', error: '缺少 sessionId' }, 400)
+          const titlesSvc = typeof ctx.get === 'function' ? ctx.get('sessionTitle') : ctx.sessionTitle
+          if (!titlesSvc || typeof titlesSvc.refresh !== 'function') {
+            return json(res, { ok: false, code: 'unavailable', error: '当前环境暂不支持重新生成会话标题' }, 409)
+          }
+          let session = ctx.sessions && typeof ctx.sessions.get === 'function' ? ctx.sessions.get(sid) : null
+          if (!session && ctx.agents && typeof ctx.agents.resume === 'function') {
+            try {
+              const agent = await ctx.agents.resume(sid)
+              if (agent && agent.session) session = agent.session
+            } catch (e) { /* fall through */ }
+          }
+          if (!session) {
+            return json(res, { ok: false, code: 'not-live', error: '会话未加载，无法重新生成标题' }, 404)
+          }
+          const accepted = await titlesSvc.refresh(session)
+          if (!accepted || !accepted.title) {
+            return json(res, { ok: false, code: 'no-input', error: '当前会话暂无可用于生成标题的对话内容' }, 409)
+          }
+          authorityTitleCache.set(sid, String(accepted.title))
+          json(res, {
+            ok: true,
+            sessionId: sid,
+            title: String(accepted.title),
+            source: accepted.source || null,
+            seq: accepted.eventSeq ?? null,
+          })
+        } catch (e) {
+          json(res, { ok: false, code: 'refresh-failed', error: (e && e.message) || String(e) }, 500)
+        }
       },
     }))
 

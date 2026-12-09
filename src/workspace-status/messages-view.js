@@ -19,6 +19,7 @@ const DICTIONARIES = {
     'view.messages': 'Messages',
     'view.messagesAria': 'Messages ({counts})',
     'msg.panelLabel': 'Messages list',
+    'msg.section.drafting': 'Drafting',
     'msg.section.running': 'Running',
     'msg.section.waiting': 'Waiting for reply',
     'msg.section.finished': 'Completed',
@@ -58,6 +59,7 @@ const DICTIONARIES = {
     'view.messages': '消息',
     'view.messagesAria': '消息列表（{counts}）',
     'msg.panelLabel': '消息列表',
+    'msg.section.drafting': '输入中',
     'msg.section.running': '运行中',
     'msg.section.waiting': '待回复',
     'msg.section.finished': '已完成',
@@ -477,13 +479,15 @@ function ChevronRightIcon(size = 12) {
 /** Partition sorted activity rows into Messages sections with collapsible read+completed slicing. */
 export function partitionMessageRows(rows, { visibleLimit = LIMITS.INITIAL_PAGE_SIZE, readCollapsed = false } = {}) {
   const safeRows = Array.isArray(rows) ? rows : []
+  const drafting = []
   const running = []
   const waiting = []
   const finishedUnread = []
   const finishedRead = []
   for (const row of safeRows) {
     const group = row.group ?? (row.waiting ? MESSAGE_GROUP.WAITING : row.running ? MESSAGE_GROUP.RUNNING : MESSAGE_GROUP.FINISHED)
-    if (group === MESSAGE_GROUP.RUNNING) running.push(row)
+    if (group === MESSAGE_GROUP.DRAFTING) drafting.push(row)
+    else if (group === MESSAGE_GROUP.RUNNING) running.push(row)
     else if (group === MESSAGE_GROUP.WAITING) waiting.push(row)
     else if (row.unread) finishedUnread.push(row)
     else finishedRead.push(row)
@@ -498,18 +502,20 @@ export function partitionMessageRows(rows, { visibleLimit = LIMITS.INITIAL_PAGE_
     return slice
   }
 
+  const draftingSlice = take(drafting)
   const runningSlice = take(running)
   const waitingSlice = take(waiting)
   const finishedUnreadSlice = take(finishedUnread)
   const finishedReadSlice = readCollapsed ? [] : take(finishedRead)
 
-  const shownCount = runningSlice.length + waitingSlice.length + finishedUnreadSlice.length + finishedReadSlice.length
-  const expandedTotal = running.length + waiting.length + finishedUnread.length + (readCollapsed ? 0 : finishedRead.length)
+  const shownCount = draftingSlice.length + runningSlice.length + waitingSlice.length + finishedUnreadSlice.length + finishedReadSlice.length
+  const expandedTotal = drafting.length + running.length + waiting.length + finishedUnread.length + (readCollapsed ? 0 : finishedRead.length)
   const remaining = Math.max(0, expandedTotal - shownCount)
 
   return {
     totals: {
       total: safeRows.length,
+      drafting: drafting.length,
       running: running.length,
       waiting: waiting.length,
       unread: finishedUnread.length,
@@ -518,6 +524,7 @@ export function partitionMessageRows(rows, { visibleLimit = LIMITS.INITIAL_PAGE_
       finishedRead: finishedRead.length,
     },
     slices: {
+      drafting: draftingSlice,
       running: runningSlice,
       waiting: waitingSlice,
       finishedUnread: finishedUnreadSlice,
@@ -588,6 +595,21 @@ function renderMessageRow({ row, session, status, currentId, now, onSelectSessio
           'span',
           { className: CLS.MSG_TOP },
           h('span', { className: CLS.MSG_TITLE, title }, title),
+          row.hasDraft && h(
+            'span',
+            {
+              className: 'dswb-draft-ico',
+              title: getMessage('msg.section.drafting'),
+              'aria-label': getMessage('msg.section.drafting'),
+              style: { display: 'inline-flex', alignItems: 'center', flex: 'none', color: 'var(--dsw-alias-label-secondary)', opacity: 0.9 },
+            },
+            h(
+              'svg',
+              { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+              h('path', { d: 'M11.2 2.4a1.45 1.45 0 0 1 2.05 2.05L6.1 11.6l-2.75.7.7-2.75 7.15-7.15Z', stroke: 'currentColor', strokeWidth: '1.35', strokeLinejoin: 'round' }),
+              h('path', { d: 'M9.8 3.8l2.05 2.05M8.8 13.4h4.7', stroke: 'currentColor', strokeWidth: '1.35', strokeLinecap: 'round' }),
+            ),
+          ),
           relTime !== '' && h('span', { className: CLS.MSG_TIME, title: absTime || undefined }, relTime),
         ),
         h(
@@ -776,6 +798,7 @@ export function MessagesView({
             getMessage('msg.summary.progress', { shown: shownCount, total: expandedTotal }),
           ),
         ),
+        renderSection(getMessage('msg.section.drafting'), totals.drafting, slices.drafting, rowContext),
         renderSection(getMessage('msg.section.running'), totals.running, slices.running, rowContext),
         renderSection(getMessage('msg.section.waiting'), totals.waiting, slices.waiting, rowContext),
         renderFinishedSection({

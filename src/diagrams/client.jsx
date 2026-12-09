@@ -47,12 +47,12 @@ const DIAGRAMS_CSS = `
 .dswb-dg-seg{display:inline-flex;align-items:center;padding:2px;border-radius:7px;background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.12));border:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.18))}
 .dswb-dg-seg-btn{appearance:none;border:none;background:transparent;color:var(--dsw-alias-label-secondary,#8b95a7);font:inherit;font-size:11px;font-weight:500;padding:3px 8px;border-radius:5px;cursor:pointer;transition:background-color .12s ease,color .12s ease}
 .dswb-dg-seg-btn:hover{color:var(--dsw-alias-label-primary,inherit)}
-.dswb-dg-seg-btn--active{background:var(--dsw-alias-bg-layer-3,rgba(128,128,128,.22));color:var(--dsw-alias-label-primary,inherit);font-weight:600}
+.dswb-dg-seg-btn--active{background:var(--dsw-alias-button-elevated-fill,var(--dsw-alias-bg-layer-3,rgba(128,128,128,.22)));color:var(--dsw-alias-label-primary,inherit);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .dswb-dg-actions{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
 .dswb-dg-btn{appearance:none;display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.24));border-radius:6px;background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.06));color:var(--dsw-alias-label-secondary,#98a2b3);font:inherit;font-size:11.5px;font-weight:500;line-height:1;cursor:pointer;white-space:nowrap;transition:background-color .12s ease,color .12s ease,border-color .12s ease}
 .dswb-dg-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.16));color:var(--dsw-alias-label-primary,inherit);border-color:var(--dsw-alias-border-l3,rgba(128,128,128,.38))}
 .dswb-dg-btn:disabled{opacity:.45;cursor:default}
-.dswb-dg-btn--ok{color:#16a34a !important;border-color:rgba(22,163,74,.45) !important}
+.dswb-dg-btn--ok{color:var(--dsw-alias-state-success-secondary,var(--dsw-alias-state-success-primary,#16a34a)) !important;border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 45%,transparent) !important}
 .dswb-dg-btn--icon{padding:0 6px}
 .dswb-dg-stage{position:relative;display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto;min-height:72px;max-height:560px;background:var(--dsw-alias-bg-layer-1,transparent)}
 .dswb-dg-stage--light-surface{background:#ffffff}
@@ -64,6 +64,8 @@ const DIAGRAMS_CSS = `
 .dswb-dg-toast{font-size:11px;color:#16a34a;font-weight:500;padding:0 4px}
 .dswb-dg-lightbox{position:fixed;inset:0;z-index:99999;display:flex;flex-direction:column;background:rgba(10,12,18,.82);backdrop-filter:blur(4px)}
 .dswb-dg-lb-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;background:rgba(20,24,33,.92);border-bottom:1px solid rgba(255,255,255,.1);color:#f1f5f9;font-size:12.5px}
+.dswb-dg-lb-bar .dswb-dg-btn{background:rgba(255,255,255,.08);color:#e2e8f0;border-color:rgba(255,255,255,.18)}
+.dswb-dg-lb-bar .dswb-dg-btn:hover:not(:disabled){background:rgba(255,255,255,.16);color:#ffffff;border-color:rgba(255,255,255,.32)}
 .dswb-dg-lb-body{flex:1;overflow:auto;display:flex;align-items:center;justify-content:center;padding:24px}
 .dswb-dg-lb-canvas{background:#ffffff;border-radius:12px;padding:20px;box-shadow:0 20px 60px rgba(0,0,0,.45);transform-origin:center center;transition:transform .12s ease}
 .dswb-dg-lb-canvas--dark{background:#181b22}

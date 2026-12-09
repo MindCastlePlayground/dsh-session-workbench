@@ -96,7 +96,7 @@ const FORK_TREE_CSS = `
 .dswb-fft-branch-card.is-current{background:color-mix(in srgb,var(--fft-stroke) 12%,var(--dsw-alias-bg-layer-1,#161b26));box-shadow:0 0 0 1.5px var(--fft-stroke),0 6px 18px rgba(0,0,0,.22)}
 .dswb-fft-branch-card.is-selected{outline:2px solid var(--dsw-alias-state-business-primary,#5b7cfa);outline-offset:1px}
 .dswb-fft-branch-title{flex:1;min-width:0;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:2px}
-.dswb-fft-cur-tag{flex:none;font-size:10px;font-weight:600;padding:1px 5px;border-radius:4px;background:var(--dsw-alias-state-business-primary,#5b7cfa);color:#fff}
+.dswb-fft-cur-tag{flex:none;font-size:10px;font-weight:600;padding:1px 5px;border-radius:4px;background:var(--dsw-alias-state-business-primary,#5b7cfa);color:var(--dsw-alias-label-on-color,#fff)}
 .dswb-fft-fork-hub{display:flex;align-items:center;justify-content:center;width:100%;height:100%;border-radius:999px;border:2px solid var(--fft-stroke);background:color-mix(in srgb,var(--fft-stroke) 16%,var(--dsw-alias-bg-layer-1,#161b26));color:var(--dsw-alias-label-primary,inherit);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:700;cursor:pointer;transition:transform .14s ease,box-shadow .14s ease}
 .dswb-fft-fork-hub:hover{transform:scale(1.06);box-shadow:0 0 0 4px color-mix(in srgb,var(--fft-stroke) 20%,transparent)}
 .dswb-fft-fork-hub.is-selected{box-shadow:0 0 0 3px var(--dsw-alias-state-business-primary,#5b7cfa)}
@@ -800,10 +800,21 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
 function createForkFamilyTreeShell(ctx, deps = {}) {
   const openSessionById = typeof deps.openSessionById === 'function' ? deps.openSessionById : null
   return function ForkFamilyTreeShell(props) {
-    const sid = props && props.sessionId != null ? String(props.sessionId) : ''
-    const hostRef = useRef(null)
-    const [mounted, setMounted] = useState(false)
-    const hideTimerRef = useRef(null)
+    const resolveSid = () => {
+      if (props && props.sessionId != null && String(props.sessionId)) return String(props.sessionId)
+      try {
+        const ui = ctx.get?.('uiSession')
+        const s = ui?.selection?.getSnapshot?.()?.sessionId
+        if (s) return String(s)
+      } catch { /* ignore */ }
+      try {
+        const sessions = ctx.get?.('sessions')
+        const cur = sessions?.list?.getSnapshot?.()?.current
+        if (cur) return String(cur)
+      } catch { /* ignore */ }
+      return ''
+    }
+    const sid = resolveSid()
 
     const openSession = useCallback(async (targetId) => {
       if (!targetId) return
@@ -819,50 +830,12 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
       } catch { /* best-effort */ }
     }, [sid])
 
-    useEffect(() => {
-      const el = hostRef.current
-      if (!el) return undefined
-
-      const checkVisible = () => {
-        const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : { width: 1, height: 1 }
-        const isVis = rect.width > 0 && rect.height > 0 && (typeof document === 'undefined' || document.visibilityState !== 'hidden')
-        if (isVis) {
-          if (hideTimerRef.current) {
-            clearTimeout(hideTimerRef.current)
-            hideTimerRef.current = null
-          }
-          setMounted(true)
-        } else {
-          if (!hideTimerRef.current) {
-            hideTimerRef.current = setTimeout(() => {
-              hideTimerRef.current = null
-              setMounted(false)
-            }, UNLOAD_DELAY_MS)
-          }
-        }
-      }
-
-      checkVisible()
-      const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(checkVisible) : null
-      if (ro) ro.observe(el)
-      const io = typeof IntersectionObserver === 'function'
-        ? new IntersectionObserver(checkVisible, { threshold: 0 })
-        : null
-      if (io) io.observe(el)
-
-      return () => {
-        if (hideTimerRef.current) {
-          clearTimeout(hideTimerRef.current)
-          hideTimerRef.current = null
-        }
-        if (ro) ro.disconnect()
-        if (io) io.disconnect()
-      }
-    }, [])
-
+    // DSH's `conversation.view` slot mounts only the active view (`{ only: viewId }`),
+    // so rendering the canvas directly when `sid` is present guarantees zero idle
+    // overhead while hidden AND avoids the 0px height deadlock before styles mount.
     return (
-      <div ref={hostRef} className="dswb-fft-host">
-        {mounted && sid ? <ForkFamilyTreeCanvas sessionId={sid} openSession={openSession} /> : null}
+      <div className="dswb-fft-host" style={{ width: '100%', height: '100%', minHeight: 240 }}>
+        {sid ? <ForkFamilyTreeCanvas sessionId={sid} openSession={openSession} /> : null}
       </div>
     )
   }
@@ -882,6 +855,7 @@ export function installForkFamilyTreeIntegration(ctx, deps = {}) {
           order: 60,
           pinned: false,
           label: () => '分支树',
+          inject: (sessionId) => ({ sessionId }),
         },
         Shell,
       ),

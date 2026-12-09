@@ -4,12 +4,14 @@ import { TIMESTAMPS_PROJECTION_KEY } from './timestamps-projection.js'
  * Pure activity projection for the sidebar workspace indicators and Messages inbox.
  */
 export const MESSAGE_GROUP = Object.freeze({
+  DRAFTING: 'drafting',
   RUNNING: 'running',
   WAITING: 'waiting',
   FINISHED: 'finished',
 })
 
 const TIER = Object.freeze({
+  DRAFTING: -1,
   RUNNING: 0,
   WAITING: 1,
   FINISHED_UNREAD: 2,
@@ -90,12 +92,13 @@ function resolveSortAt(group, session, timestamps, liveEntry, waitingParentAtVal
 export function rowPriorityTier(row) {
   if (!row) return TIER.FINISHED_READ
   const group = row.group ?? resolveGroup(Boolean(row.running), Boolean(row.waiting))
+  if (group === MESSAGE_GROUP.DRAFTING) return TIER.DRAFTING
   if (group === MESSAGE_GROUP.RUNNING) return TIER.RUNNING
   if (group === MESSAGE_GROUP.WAITING) return TIER.WAITING
   return row.unread ? TIER.FINISHED_UNREAD : TIER.FINISHED_READ
 }
 
-export function projectActivity(items, byId, statuses, archivedIds, liveTimestamps) {
+export function projectActivity(items, byId, statuses, archivedIds, liveTimestamps, draftOptions = null) {
   const counts = new Map()
   const rows = []
   if (!byId || typeof byId !== 'object') return { counts, rows }
@@ -103,6 +106,8 @@ export function projectActivity(items, byId, statuses, archivedIds, liveTimestam
   const archived = new Set(Array.isArray(archivedIds) ? archivedIds : [])
   const statusMap = resolveStatusMap(statuses)
   const liveMap = liveTimestamps instanceof Map ? liveTimestamps : undefined
+  const draftMap = draftOptions && draftOptions.draftMap instanceof Map ? draftOptions.draftMap : null
+  const draftSortMode = draftOptions && draftOptions.draftSortMode === 'pinned' ? 'pinned' : 'recency'
   const isRunning = (id, session) => statusMap.get(id)?.running ?? session.running === true
   const { activeParents, waitingParentAt } = collectSubagentStates(
     byId,
@@ -137,21 +142,36 @@ export function projectActivity(items, byId, statuses, archivedIds, liveTimestam
     }
 
     if (session.blank) continue
-    const group = resolveGroup(running, waiting)
+    const draft = draftMap ? draftMap.get(id) : null
+    const hasDraft = Boolean(draft && draft.hasDraft)
+    const lastInputAt = hasDraft ? pickTime(draft.lastInputAt) : 0
+    const baseGroup = resolveGroup(running, waiting)
+    const group = (hasDraft && draftSortMode === 'pinned') ? MESSAGE_GROUP.DRAFTING : baseGroup
     const timestamps = session.projectionValues?.[TIMESTAMPS_PROJECTION_KEY]
     const liveEntry = liveMap?.get?.(id)
-    const sortAt = resolveSortAt(group, session, timestamps, liveEntry, waitingParentAt.get(id))
+    let sortAt = resolveSortAt(baseGroup, session, timestamps, liveEntry, waitingParentAt.get(id))
+    let updatedAt = pickTime(session.updatedAt)
+    if (hasDraft && lastInputAt > 0) {
+      if (draftSortMode === 'pinned') {
+        sortAt = lastInputAt
+      } else {
+        sortAt = Math.max(sortAt, lastInputAt)
+        updatedAt = Math.max(updatedAt, lastInputAt)
+      }
+    }
 
     rows.push({
       id,
       title: session.displayTitle || session.title || id,
       workspaceTitle: workspace?.title ?? '',
-      updatedAt: pickTime(session.updatedAt),
+      updatedAt,
       sortAt,
       group,
       running,
       unread,
       waiting,
+      hasDraft,
+      lastInputAt,
       failed: status?.completionFailed === true,
     })
   }

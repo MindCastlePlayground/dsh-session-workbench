@@ -657,6 +657,14 @@ test('header title removes width caps for widescreen display, syncs tooltip, exp
     assert.equal(collectNodes(metaNode, (n) => n?.props?.['data-dsm-hdr-meta'] === 'size').length, 1)
     assert.equal(collectNodes(actsNode, (n) => n?.props?.['data-dsm-hdr-act'] === 'session-id').length, 0)
     assert.equal(collectNodes(actsNode, (n) => n?.props?.['data-dsm-hdr-meta'] === 'size').length, 0)
+    assert.equal(collectNodes(actsNode, (n) => n?.props?.['data-dsm-hdr-act'] === 'refresh-title').length, 1)
+
+    // CSS contract: session ID and storage size are borderless & transparent at rest; ID gets background only on hover;
+    // dark mode save button uses --dsw-alias-label-on-color instead of inverted foreground.
+    assert.match(styleEl.textContent, /\.dsm-hdr-idchip\{[^}]*border:0;[^}]*background:transparent/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-idchip:hover,\.dsm-hdr-idchip:focus-visible\{background:var\(--dsw-alias-interactive-bg-hover\)/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-size\{[^}]*border:0;[^}]*background:transparent/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-rename-btn--save\{[^}]*color:var\(--dsw-alias-label-on-color,#fff\)/)
 
     // Clicking titleSpan enters inline rename with expanded widescreen input width (> 220px).
     titleSpan.dispatchEvent({ type: 'click' })

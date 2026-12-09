@@ -64,7 +64,7 @@ const MESSAGE_EDIT_CSS = `
 .dswb-me-btn{appearance:none;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 11px;border-radius:8px;border:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.3));background:var(--dsw-alias-bg-layer-2,transparent);color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:background-color .12s ease,opacity .12s ease}
 .dswb-me-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.18))}
 .dswb-me-btn:disabled{opacity:.5;cursor:default}
-.dswb-me-btn.primary{border-color:transparent;background:var(--dsw-alias-state-business-primary,#5b7cfa);color:#fff;font-weight:600}
+.dswb-me-btn.primary{border-color:transparent;background:var(--dsw-alias-state-business-primary,#5b7cfa);color:var(--dsw-alias-label-on-color,#fff);font-weight:600}
 .dswb-me-btn.primary:hover:not(:disabled){filter:brightness(1.07)}
 .dswb-me-kbd{font-size:10px;padding:1px 4px;border-radius:4px;background:rgba(255,255,255,.16);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 @media (prefers-reduced-motion:reduce){[${DIM_ATTR}="1"],.dswb-me-edit-btn,.dswb-me-ver-btn,.dswb-me-btn,[${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]){transition:none}}

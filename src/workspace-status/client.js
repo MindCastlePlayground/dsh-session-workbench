@@ -3,6 +3,7 @@ import React from 'react'
 import { createPortal } from 'react-dom'
 import { measureClientPerf } from '../perf/client.js'
 import { projectActivity } from './activity.js'
+import { getActiveDraftMap, getDraftSortMode, subscribeDraftSortMode, subscribeDraftState } from '../input-history/client.jsx'
 import {
   BASE_WORKBENCH_CSS,
   CLS,
@@ -377,16 +378,27 @@ export function WorkspaceStatus({
   const liveTimestampsRef = React.useRef(undefined)
   if (liveTimestampsRef.current === undefined) liveTimestampsRef.current = new Map()
 
+  const [draftTick, setDraftTick] = React.useState(0)
+  React.useEffect(() => {
+    const bump = () => setDraftTick((n) => n + 1)
+    const u1 = subscribeDraftState(bump)
+    const u2 = subscribeDraftSortMode(bump)
+    return () => { u1(); u2() }
+  }, [])
+
   const projected = React.useMemo(() => {
     const liveMap = syncLiveTimestamps(liveTimestampsRef.current, sessions, statuses, archived)
     const result = typeof projectActivity === 'function'
-      ? projectActivity(items, sessions, statuses, archived, liveMap)
+      ? projectActivity(items, sessions, statuses, archived, liveMap, {
+        draftMap: getActiveDraftMap(),
+        draftSortMode: getDraftSortMode(),
+      })
       : null
     return {
       counts: result?.counts instanceof Map ? result.counts : EMPTY_MAP,
       rows: Array.isArray(result?.rows) ? result.rows : EMPTY_ITEMS,
     }
-  }, [items, sessions, statuses, archived])
+  }, [items, sessions, statuses, archived, draftTick])
 
   const legacyActivity = React.useMemo(
     () => deriveActivity(items, sessions, statuses, archived, Date.now(), watch.current),

@@ -62,16 +62,30 @@ test('buildSessionExportData & streaming builder fold turns, reasoning, tools, a
   assert.equal(oneShot.items[2].result, 'README.md')
 })
 
-test('extractSessionDiagrams and renderSessionExportHtml embed Mermaid & PlantUML SVGs and escape XSS', () => {
+test('extractSessionDiagrams and renderSessionExportHtml support native DSH style, turn/selection export, links, syntax highlight, and defaults', () => {
   const data = {
-    meta: { id: 'sess-abc12345', title: '图表 <script>x</script>', cwd: '/work', createdAt: 1700000000000, exportedAt: 1700000100000, turnCount: 1 },
+    meta: {
+      id: 'sess-abc12345',
+      title: '图表 <script>x</script>',
+      cwd: '/work',
+      createdAt: 1700000000000,
+      exportedAt: 1700000100000,
+      turnCount: 2,
+      turnDurations: { 1: 2400, 2: 1200 },
+    },
     items: [
-      { kind: 'user', turn: 1, text: '请画 Mermaid 和 PlantUML', imageCount: 0 },
+      { kind: 'user', turn: 1, text: '请画 Mermaid 和 PlantUML <script>x</script>', imageCount: 0 },
       {
         kind: 'assistant',
         turn: 1,
         reasoning: '思考中...',
         text: [
+          '参考 [DeepSeek](https://deepseek.com) 与代码：',
+          '',
+          '```js',
+          'const answer = 42 // hi',
+          '```',
+          '',
           '```mermaid',
           'graph LR',
           '  A --> B',
@@ -85,6 +99,7 @@ test('extractSessionDiagrams and renderSessionExportHtml embed Mermaid & PlantUM
         ].join('\n'),
       },
       { kind: 'tool', turn: 1, name: 'read_file', summary: 'README.md' },
+      { kind: 'assistant', turn: 2, text: '第二轮输出内容' },
     ],
   }
 
@@ -98,30 +113,51 @@ test('extractSessionDiagrams and renderSessionExportHtml embed Mermaid & PlantUM
     [diagrams[1].key, '<svg viewBox="0 0 120 50"><text>PUML_OK</text></svg>'],
   ])
 
-  const htmlLight = renderSessionExportHtml(data, {
+  // Default options: userInput=off, tools=off, duration=off, mermaid=on, reasoning=off
+  const htmlDefault = renderSessionExportHtml(data, {
     theme: 'light',
     width: 800,
-    includeReasoning: true,
-    includeTools: true,
+    turnNumber: 1,
     diagramSvgs: svgMap,
   })
-  assert.ok(!htmlLight.includes('<script>x</script>'))
-  assert.ok(htmlLight.includes('&lt;script&gt;x&lt;/script&gt;'))
-  assert.ok(htmlLight.includes('MERMAID_OK'))
-  assert.ok(htmlLight.includes('PUML_OK'))
-  assert.ok(htmlLight.includes('思考过程'))
-  assert.ok(htmlLight.includes('read_file'))
+  assert.ok(!htmlDefault.includes('请画 Mermaid'))
+  assert.ok(!htmlDefault.includes('思考过程'))
+  assert.ok(!htmlDefault.includes('read_file'))
+  assert.ok(!htmlDefault.includes('耗时'))
+  assert.ok(!htmlDefault.includes('第二轮输出内容'))
+  assert.ok(htmlDefault.includes('MERMAID_OK'))
+  assert.ok(htmlDefault.includes('PUML_OK'))
+  assert.ok(htmlDefault.includes('<a href="https://deepseek.com"'))
+  assert.ok(htmlDefault.includes('<span style="color:'))
 
-  const htmlDarkNoExtras = renderSessionExportHtml(data, {
+  // All optional toggles enabled + XSS escaping
+  const htmlAll = renderSessionExportHtml(data, {
     theme: 'dark',
     width: 1080,
-    includeReasoning: false,
-    includeTools: false,
+    turnNumber: 1,
+    includeUserInput: true,
+    includeReasoning: true,
+    includeTools: true,
+    includeDuration: true,
+    renderMermaid: false,
     diagramSvgs: svgMap,
   })
-  assert.ok(htmlDarkNoExtras.includes('width:1080px'))
-  assert.ok(!htmlDarkNoExtras.includes('思考过程'))
-  assert.ok(!htmlDarkNoExtras.includes('read_file'))
+  assert.ok(htmlAll.includes('width:1080px'))
+  assert.ok(!htmlAll.includes('<script>x</script>'))
+  assert.ok(htmlAll.includes('&lt;script&gt;x&lt;/script&gt;'))
+  assert.ok(htmlAll.includes('思考过程'))
+  assert.ok(htmlAll.includes('read_file'))
+  assert.ok(htmlAll.includes('耗时 2.4s'))
+  assert.ok(!htmlAll.includes('MERMAID_OK'))
+
+  // Selection-to-image export
+  const htmlSel = renderSessionExportHtml(data, {
+    theme: 'dark',
+    width: 680,
+    selectionText: '划区选中内容 https://example.com',
+  })
+  assert.ok(htmlSel.includes('划区选中内容'))
+  assert.ok(htmlSel.includes('<a href="https://example.com"'))
 })
 
 test('DiagramsController mounts interactive portals on Mermaid and PlantUML code blocks', async () => {

@@ -101,6 +101,10 @@ const COPY = Object.freeze({
     renameNoAccess: '当前权限不允许重命名此会话',
     renameUnavailable: '当前环境暂不支持重命名会话',
     renameFailed: '重命名失败，请稍后重试',
+    refreshTitleLabel: '重新生成会话标题',
+    refreshTitleUnavailable: '当前环境暂不支持自动生成会话标题',
+    refreshTitleSuccess: '已重新生成会话标题',
+    refreshTitleFailed: '重新生成标题失败，请稍后重试',
     sessionIdHoverHint: '点击复制 Session ID',
     copiedToast: '已复制 Session ID',
     copyIdFailed: '复制 Session ID 失败',
@@ -160,6 +164,10 @@ const COPY = Object.freeze({
     renameNoAccess: 'Permission denied to rename this session',
     renameUnavailable: 'Renaming is unavailable in this environment',
     renameFailed: 'Could not rename session',
+    refreshTitleLabel: 'Regenerate session title',
+    refreshTitleUnavailable: 'Automatic title regeneration is unavailable in this environment',
+    refreshTitleSuccess: 'Session title regenerated',
+    refreshTitleFailed: 'Could not regenerate session title',
     sessionIdHoverHint: 'Click to copy Session ID',
     copiedToast: 'Session ID copied',
     copyIdFailed: 'Could not copy Session ID',
@@ -245,24 +253,24 @@ const HEADER_ACTIONS_CSS = `
 .dsm-hdr-rename-btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
 .dsm-hdr-rename-btn:disabled{opacity:.38;cursor:not-allowed}
 .dsm-hdr-rename-btn svg{flex:none;display:block}
-.dsm-hdr-rename-btn--save{background:var(--dsw-alias-state-business-primary,#4f6ef7);color:var(--dsw-alias-label-primary-foreground,#fff)}
-@media (hover:hover){.dsm-hdr-rename-btn--save:hover:not(:disabled){filter:brightness(1.08);background:var(--dsw-alias-state-business-primary,#4f6ef7);color:var(--dsw-alias-label-primary-foreground,#fff)}}
+.dsm-hdr-rename-btn--save{background:var(--dsw-alias-state-business-primary,#4f6ef7);color:var(--dsw-alias-label-on-color,#fff)}
+@media (hover:hover){.dsm-hdr-rename-btn--save:hover:not(:disabled){filter:brightness(1.08);background:var(--dsw-alias-state-business-primary,#4f6ef7);color:var(--dsw-alias-label-on-color,#fff)}}
 .dsm-hdr-rename-cancel{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);line-height:1;cursor:pointer;flex:none;transition:background-color 120ms ease,color 120ms ease,transform 80ms ease}
 @media (hover:hover){.dsm-hdr-rename-cancel:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .dsm-hdr-rename-cancel:active:not(:disabled){transform:scale(.94)}
 .dsm-hdr-rename-cancel:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
 .dsm-hdr-rename-cancel:disabled{opacity:.4;cursor:not-allowed}
 .dsm-hdr-rename-cancel svg{flex:none;display:block}
-.dsm-hdr-shell{display:inline-flex;align-items:center;gap:6px;flex:none;-webkit-app-region:no-drag}
-.dsm-hdr-meta{display:inline-flex;align-items:center;gap:5px;flex:none;-webkit-app-region:no-drag}
+.dsm-hdr-shell{display:inline-flex;align-items:center;gap:8px;flex:none;-webkit-app-region:no-drag}
+.dsm-hdr-meta{display:inline-flex;align-items:center;gap:4px;flex:none;-webkit-app-region:no-drag}
 .dsm-hdr-acts{display:inline-flex;align-items:center;height:32px;padding:2px;gap:2px;box-sizing:border-box;flex:none;border-radius:var(--dsw-radius-sm,8px);border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l2) 85%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 68%,transparent);-webkit-app-region:no-drag}
-.dsm-hdr-idchip{appearance:none;position:relative;display:inline-flex;align-items:center;gap:3.5px;height:26px;max-width:104px;padding:0 8px;border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l2) 90%,transparent);border-radius:7px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)) 80%,transparent);color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap;overflow:hidden;cursor:pointer;flex:none;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease}
-.dsm-hdr-idchip:hover,.dsm-hdr-idchip:focus-visible{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l3);color:var(--dsw-alias-label-primary)}
+.dsm-hdr-idchip{appearance:none;position:relative;display:inline-flex;align-items:center;gap:3.5px;height:26px;max-width:104px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap;overflow:hidden;cursor:pointer;flex:none;transition:background-color 140ms ease,color 140ms ease}
+.dsm-hdr-idchip:hover,.dsm-hdr-idchip:focus-visible{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
 .dsm-hdr-idchip:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:-1px}
 .dsm-hdr-idchip:active{transform:scale(.97)}
-.dsm-hdr-idchip--copied{color:var(--dsw-alias-state-success-primary,#16a34a);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent)}
+.dsm-hdr-idchip--copied{color:var(--dsw-alias-state-success-primary,#16a34a);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent)}
 .dsm-hdr-idchip-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsm-hdr-size{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;border-radius:7px;border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l1,var(--dsw-alias-border-l2)) 85%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)) 55%,transparent);color:var(--dsw-alias-label-tertiary);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1;white-space:nowrap;flex:none;cursor:default}
+.dsm-hdr-size{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 4px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1;white-space:nowrap;flex:none;cursor:default}
 .dsm-hdr-act{appearance:none;position:relative;display:inline-flex;align-items:center;justify-content:center;gap:3px;width:28px;height:26px;padding:0;border:0;border-radius:calc(var(--dsw-radius-sm,8px) - 2px);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;flex:none;transition:background-color 140ms ease,color 140ms ease,box-shadow 140ms ease,transform 80ms ease}
 .dsm-hdr-act--menu{width:auto;padding:0 6px 0 7px}
 @media (hover:hover){.dsm-hdr-act:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
@@ -470,6 +478,15 @@ function ExportImageIcon() {
       <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" stroke="currentColor" strokeWidth="1.35" />
       <circle cx="5.7" cy="6.1" r="1.1" fill="currentColor" />
       <path d="M3.2 11.4l2.9-3.1a.8.8 0 0 1 1.15-.02l1.8 1.85 1.55-1.6a.8.8 0 0 1 1.16.02l1.24 1.35" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function RefreshTitleIcon() {
+  return (
+    <svg width="15.5" height="15.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M8.5 2.2l.85 2.65a2 2 0 0 0 1.3 1.3l2.65.85-2.65.85a2 2 0 0 0-1.3 1.3L8.5 11.8l-.85-2.65a2 2 0 0 0-1.3-1.3L3.7 7l2.65-.85a2 2 0 0 0 1.3-1.3L8.5 2.2Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      <path d="M3.3 11.4l.4 1.15 1.15.4-1.15.4-.4 1.15-.4-1.15-1.15-.4 1.15-.4.4-1.15Z" fill="currentColor" />
     </svg>
   )
 }
@@ -938,6 +955,7 @@ export function installHeaderActionsIntegration(ctx, {
     const [titleHovered, setTitleHovered] = useState(false)
     const [titleEditing, setTitleEditing] = useState(false)
     const [titleSaving, setTitleSaving] = useState(false)
+    const [titleRefreshing, setTitleRefreshing] = useState(false)
     const [titleDraft, setTitleDraft] = useState('')
     const [editBaseWidthPx, setEditBaseWidthPx] = useState(null)
 
@@ -988,6 +1006,7 @@ export function installHeaderActionsIntegration(ctx, {
       setTitleHovered(false)
       setTitleEditing(false)
       setTitleSaving(false)
+      setTitleRefreshing(false)
       setEditBaseWidthPx(null)
       if (copiedTimerRef.current) {
         clearTimeout(copiedTimerRef.current)
@@ -1929,6 +1948,28 @@ export function installHeaderActionsIntegration(ctx, {
         ? copy.archiveNoAccess
         : (archived ? copy.unarchiveLabel : copy.archiveLabel)
 
+    const canRefreshTitle = typeof postJSON === 'function'
+
+    const handleRefreshTitleClick = async () => {
+      if (!sid || titleRefreshing || !canRefreshTitle) return
+      setTitleRefreshing(true)
+      try {
+        const res = await postJSON('/archived-sessions/refresh-title', { sessionId: sid })
+        if (!mountedRef.current) return
+        if (res && res.ok && res.title) {
+          setTitleDraft(String(res.title))
+          notifyUser(copy.refreshTitleSuccess, 'ok')
+        } else {
+          notifyUser((res && res.error) || copy.refreshTitleFailed, 'warn')
+        }
+      } catch (err) {
+        if (!mountedRef.current) return
+        notifyUser((err && err.message) || copy.refreshTitleFailed, 'warn')
+      } finally {
+        if (mountedRef.current) setTitleRefreshing(false)
+      }
+    }
+
     const moveDisabled = moveBusy || !canMove
     const moveTitle = !canMove
       ? ((moveCapability && moveCapability.reason) || copy.moveUnavailable)
@@ -2059,36 +2100,6 @@ export function installHeaderActionsIntegration(ctx, {
           : null}
 
         <div className="dsm-hdr-shell">
-          {/* Standalone Identity & Disk Footprint outside action toolbar frame */}
-          <div className="dsm-hdr-meta">
-            <button
-              ref={idChipRef}
-              type="button"
-              data-dsm-hdr-act="session-id"
-              className={'dsm-hdr-idchip' + (copied ? ' dsm-hdr-idchip--copied' : '')}
-              aria-label={`${sid} - ${copy.sessionIdHoverHint}`}
-              onMouseEnter={() => setIdHovered(true)}
-              onMouseLeave={() => setIdHovered(false)}
-              onFocus={() => setIdHovered(true)}
-              onBlur={() => setIdHovered(false)}
-              onClick={handleSessionIdClick}
-            >
-              {copied ? <CheckIcon size={12} /> : <HashIdIcon />}
-              <span className="dsm-hdr-idchip-txt">{idParts.prefix}</span>
-            </button>
-
-            {sizeLabel && (
-              <span
-                data-dsm-hdr-meta="size"
-                className="dsm-hdr-size"
-                title={`${copy.storageTitlePrefix}${sizeLabel} (${Number(sizeBytes).toLocaleString()} B)`}
-              >
-                <StorageDiskIcon />
-                <span>{sizeLabel}</span>
-              </span>
-            )}
-          </div>
-
           <div ref={toolbarRef} className="dsm-hdr-acts" role="group" aria-label={copy.groupLabel}>
             {!pinHostEl && pinButtonNode}
 
@@ -2130,7 +2141,19 @@ export function installHeaderActionsIntegration(ctx, {
 
           <span className="dsm-hdr-sep" aria-hidden="true" />
 
-          {/* Group 3: Filing & Lifecycle */}
+          {/* Group 3: Title & Filing / Lifecycle */}
+          <button
+            type="button"
+            data-dsm-hdr-act="refresh-title"
+            className="dsm-hdr-act"
+            disabled={!canRefreshTitle || titleRefreshing}
+            aria-busy={titleRefreshing || undefined}
+            aria-label={canRefreshTitle ? copy.refreshTitleLabel : copy.refreshTitleUnavailable}
+            title={canRefreshTitle ? copy.refreshTitleLabel : copy.refreshTitleUnavailable}
+            onClick={handleRefreshTitleClick}
+          >
+            {titleRefreshing ? <SpinnerIcon /> : <RefreshTitleIcon />}
+          </button>
           <button
             ref={moveBtnRef}
             type="button"
@@ -2177,6 +2200,36 @@ export function installHeaderActionsIntegration(ctx, {
           >
             {deleteBusy ? <SpinnerIcon /> : (deleteArmed ? <QuestionIcon /> : <TrashIcon />)}
           </button>
+          </div>
+
+          {/* Standalone Identity & Disk Footprint outside action toolbar frame */}
+          <div className="dsm-hdr-meta">
+            <button
+              ref={idChipRef}
+              type="button"
+              data-dsm-hdr-act="session-id"
+              className={'dsm-hdr-idchip' + (copied ? ' dsm-hdr-idchip--copied' : '')}
+              aria-label={`${sid} - ${copy.sessionIdHoverHint}`}
+              onMouseEnter={() => setIdHovered(true)}
+              onMouseLeave={() => setIdHovered(false)}
+              onFocus={() => setIdHovered(true)}
+              onBlur={() => setIdHovered(false)}
+              onClick={handleSessionIdClick}
+            >
+              {copied ? <CheckIcon size={12} /> : <HashIdIcon />}
+              <span className="dsm-hdr-idchip-txt">{idParts.prefix}</span>
+            </button>
+
+            {sizeLabel && (
+              <span
+                data-dsm-hdr-meta="size"
+                className="dsm-hdr-size"
+                title={`${copy.storageTitlePrefix}${sizeLabel} (${Number(sizeBytes).toLocaleString()} B)`}
+              >
+                <StorageDiskIcon />
+                <span>{sizeLabel}</span>
+              </span>
+            )}
           </div>
         </div>
 
