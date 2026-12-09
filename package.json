@@ -37,6 +37,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
+    "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('lib', { recursive: true, force: true }); for (const f of fs.readdirSync('.')) if (f.endsWith('.tgz')) fs.rmSync(f, { force: true }); })\"",
     "test": "node --test tests/*.test.js && node tests/search-host.mjs && node tests/search-client.mjs",
     "verify:patches": "node patches/verify-relocation-patches.mjs",
     "prepack": "npm run build"

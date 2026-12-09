@@ -27,7 +27,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,10 +53,7 @@ jobs:
           sha256sum -c "$RUNNER_TEMP/build-1.sha256"
 
       - name: Run full test suite
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm test 2>&1 | tee "$RUNNER_TEMP/ci-test.log"
+        run: npm test
 
       - name: Pack and validate tarball
         shell: bash
@@ -103,45 +99,8 @@ jobs:
             echo "- Relocation patches: verified"
             echo '- Reproducible build: verified (`lib/index.js`, `lib/client.js`)'
             echo "- Test suite & tarball smoke check: passed"
+            echo "- Actions artifacts retained: 0"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload failure diagnostics (failure only)
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-failure-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/ci-test.log
-          if-no-files-found: ignore
-          retention-days: 3
-
-      - name: Purge Actions artifacts on success
-        if: success() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          repo="${{ github.repository }}"
-          branch="${{ github.head_ref || github.ref_name }}"
-          run_ids="$({
-            echo "${{ github.run_id }}"
-            if [[ -n "$branch" && "${{ github.ref }}" != refs/tags/* ]]; then
-              gh api -X GET "repos/$repo/actions/workflows/ci-cd.yml/runs" -f branch="$branch" -F per_page=20 \
-                --jq '.workflow_runs[].id' 2>/dev/null || true
-            fi
-          } | sort -u)"
-          artifact_ids="$(gh api --paginate "repos/$repo/actions/artifacts?per_page=100" \
-            --jq '.artifacts[] | select(.expired == false) | "\(.id) \(.workflow_run.id)"' 2>/dev/null || true)"
-          deleted=0
-          while read -r aid wrun; do
-            [[ -z "${aid:-}" ]] && continue
-            if grep -qxF "$wrun" <<< "$run_ids"; then
-              gh api -X DELETE "repos/$repo/actions/artifacts/$aid" >/dev/null
-              deleted=$((deleted + 1))
-            fi
-          done <<< "$artifact_ids"
-          echo "Cleaned up $deleted Actions artifact(s) on success."
 
   release:
     name: Publish GitHub Release
@@ -150,7 +109,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
