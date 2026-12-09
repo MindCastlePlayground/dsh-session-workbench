@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { rewriteFrame0CwdInMemory, scanZstdFrames } from './zstd-frame.js'
 import { createSessionMarkdownBuilder } from './markdown.js'
+import { createSessionExportDataBuilder } from './export-data.js'
 import { createStarIndex } from './star-index.js'
 import { createTagIndex } from './tag-index.js'
 import { createSavedFilters } from './saved-filters.js'
@@ -25,6 +26,7 @@ import { createSessionMetaCache, fingerprintOf, persistFingerprintOf } from './s
 import { createTitleIndexStore } from './title-persist-index.js'
 import { createEmptyScanStore } from './empty-scan-index.js'
 import { createForkFamilyStore, extractForkIdentity, forkEntryUsable } from './fork-family-index.js'
+import { buildForkFamilyTree } from './fork-family-tree.js'
 import { createActiveSessionTracker } from './active-session.js'
 import { createPersistenceAdapter } from './compat/persistence.js'
 import { detectCapabilities, requireCapability } from './compat/capabilities.js'
@@ -2661,6 +2663,157 @@ export function apply(ctx) {
     return mergeBranchPoints(explicit, groupBranchPoints(sourceEvents, matched))
   }
 
+  const forkFamilyTreeInflight = new Map()
+
+  async function sessionForkFamilyTree(sid) {
+    const key = String(sid || '')
+    if (!key) return buildForkFamilyTree([], key)
+    const existing = forkFamilyTreeInflight.get(key)
+    if (existing) return existing
+    const task = computeSessionForkFamilyTree(key).finally(() => {
+      if (forkFamilyTreeInflight.get(key) === task) forkFamilyTreeInflight.delete(key)
+    })
+    forkFamilyTreeInflight.set(key, task)
+    return task
+  }
+
+  async function computeSessionForkFamilyTree(sid) {
+    const live = ctx.get('sessions')
+    const query = ctx.get('sessionQuery')
+    const trash = await readTrashStore()
+    const hidden = new Set([...(trash.purgedSessionIds ?? []), ...(trash.items ?? []).map(item => item.sessionId)])
+    const visible = new Map()
+    const collect = (header, session, sizeBytes = null) => {
+      if (!header || !header.id || header.origin === 'subagent' || hidden.has(header.id)) return
+      const id = String(header.id)
+      const prev = visible.get(id)
+      const effectiveSize = Number.isFinite(sizeBytes) ? sizeBytes : (prev?.sizeBytes ?? null)
+      const fingerprint = Number.isFinite(effectiveSize) ? `sz:${effectiveSize}` : (prev?.fingerprint ?? null)
+      visible.set(id, {
+        header,
+        session: session || prev?.session || null,
+        sizeBytes: effectiveSize,
+        fingerprint,
+      })
+    }
+    for (const entry of await persistence.listEntries()) collect(entry.header, null, entry.sizeBytes)
+    for (const session of live?.list?.() ?? []) collect(session.header, session, null)
+
+    if (!visible.has(sid)) return buildForkFamilyTree([], sid)
+
+    // 1. Collect explicit parentSession connected component.
+    const adj = new Map()
+    const link = (a, b) => {
+      if (!a || !b || a === b) return
+      if (!adj.has(a)) adj.set(a, new Set())
+      if (!adj.has(b)) adj.set(b, new Set())
+      adj.get(a).add(b)
+      adj.get(b).add(a)
+    }
+    for (const [id, { header }] of visible.entries()) {
+      const parent = typeof header.parentSession === 'string' && header.parentSession ? header.parentSession : null
+      if (parent) link(id, parent)
+    }
+
+    const TREE_FAMILY_LIMIT = 80
+    const familyIds = new Set([sid])
+    const queue = [sid]
+    while (queue.length && familyIds.size < TREE_FAMILY_LIMIT) {
+      const cur = queue.shift()
+      for (const next of adj.get(cur) || []) {
+        if (familyIds.has(next)) continue
+        familyIds.add(next)
+        queue.push(next)
+        if (familyIds.size >= TREE_FAMILY_LIMIT) break
+      }
+    }
+
+    const readFull = async (id) => {
+      const liveSession = live?.get?.(id)
+      if (liveSession && typeof liveSession.snapshotEvents === 'function') {
+        return {
+          session: liveSession.header,
+          inheritedEventCount: Number.isSafeInteger(liveSession.inheritedEventCount) ? liveSession.inheritedEventCount : 0,
+          events: [...liveSession.snapshotEvents()],
+        }
+      }
+      if (query?.readSession) {
+        try {
+          return await query.readSession(id)
+        } catch { /* fall back to persistence */ }
+      }
+      return persistence.readSession(id, 0)
+    }
+
+    // 2. Also include native seeded forks sharing the same first content message ID.
+    const persisted = await forkFamilyIndex.entries()
+    const ownEntry = persisted[sid] || null
+    let targetFirstMsgId = ownEntry?.firstMsgId || null
+    if (!targetFirstMsgId) {
+      try {
+        const ownLog = await readFull(sid)
+        const ownRow = visible.get(sid)
+        const identity = extractForkIdentity(ownLog?.events ?? [], {
+          isSeeded: ownRow?.header?.isSeeded === true,
+          inheritedEventCount: Number.isSafeInteger(ownLog?.inheritedEventCount) ? ownLog.inheritedEventCount : 0,
+        })
+        targetFirstMsgId = identity.firstMsgId || null
+      } catch { /* best-effort */ }
+    }
+    if (targetFirstMsgId) {
+      for (const [id, entry] of Object.entries(persisted)) {
+        if (familyIds.size >= TREE_FAMILY_LIMIT) break
+        if (!visible.has(id) || familyIds.has(id)) continue
+        if (entry && entry.firstMsgId === targetFirstMsgId) {
+          familyIds.add(id)
+        }
+      }
+    }
+
+    const workspaces = new Map(w.list().map(entity => [entity.path, entity.id]))
+    const persistedTitles = await titleIndex.entries().catch(() => ({}))
+    const memberIds = [...familyIds].filter((id) => visible.has(id))
+
+    const familySessions = []
+    for (let offset = 0; offset < memberIds.length; offset += 8) {
+      const batch = await Promise.all(memberIds.slice(offset, offset + 8).map(async (id) => {
+        const { header, session } = visible.get(id)
+        let log = null
+        try {
+          log = await readFull(id)
+        } catch { /* best-effort */ }
+        const events = Array.isArray(log?.events) ? log.events : []
+        const titleEvent = events.findLast((ev) => ev && ev.type === 'session/title')
+        const title =
+          authorityTitleCache.get(id) ??
+          metaCache.peek?.(id)?.title ??
+          projectionTitleOf(live, id) ??
+          persistedTitles?.[id]?.title ??
+          header.title ??
+          titleEvent?.data?.title ??
+          ''
+        const cwd = header.cwd ?? null
+        const parentSession = typeof header.parentSession === 'string' && header.parentSession ? header.parentSession : null
+        const inheritedEventCount = Number.isSafeInteger(session?.inheritedEventCount)
+          ? session.inheritedEventCount
+          : (Number.isSafeInteger(log?.inheritedEventCount) ? log.inheritedEventCount : null)
+        return {
+          id,
+          title,
+          cwd,
+          workspaceId: workspaces.get(cwd) ?? null,
+          createdAt: Number.isFinite(header.createdAt) ? header.createdAt : null,
+          parentSession,
+          inheritedEventCount,
+          events,
+        }
+      }))
+      familySessions.push(...batch)
+    }
+
+    return buildForkFamilyTree(familySessions, sid)
+  }
+
   const routeHandlers = new Map()
   function registerRoute(route) {
     const wrapped = route && typeof route.path === 'string' && !route.path.startsWith('/archived-sessions/perf/')
@@ -3303,6 +3456,38 @@ export function apply(ctx) {
       },
     }))
 
+    // Structured JSON export for client-side Session-to-Image rendering.
+    // Shares the same chunked inspectSession stream & exportLimiter as export-md.
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/export-data',
+      handler: async (req, res) => {
+        try {
+          const url = new URL(req.url, 'http://localhost')
+          const sid = url.searchParams.get('sessionId')
+          requireSessionId(sid)
+          const ac = new AbortController()
+          res.on('close', () => { if (!res.writableEnded) ac.abort() })
+          const data = await exportLimiter(async () => {
+            const builder = createSessionExportDataBuilder({ id: sid })
+            const summary = await persistence.inspectSession(sid, {
+              signal: ac.signal,
+              onEvents: (batch) => builder.addEvents(batch),
+            })
+            if (!summary || !summary.meta) {
+              const error = new Error('无法读取该会话的日志')
+              error.status = 404
+              throw error
+            }
+            return builder.finish({ ...summary.meta, id: sid })
+          })
+          json(res, data)
+        } catch (e) {
+          json(res, { error: String((e && e.message) || e) }, errorStatus(e))
+        }
+      },
+    }))
+
     disposers.push(registerRoute({
       kind: 'exact',
       path: '/archived-sessions/sidebar-state',
@@ -3468,6 +3653,19 @@ export function apply(ctx) {
         try {
           const body = await readJsonBody(req)
           json(res, await sessionBranchPoints(requireSessionId(body?.sessionId)))
+        } catch (error) {
+          json(res, { error: String(error.message || error) }, errorStatus(error))
+        }
+      },
+    }))
+
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/fork-family-tree',
+      handler: async (req, res) => {
+        try {
+          const body = await readJsonBody(req)
+          json(res, await sessionForkFamilyTree(requireSessionId(body?.sessionId)))
         } catch (error) {
           json(res, { error: String(error.message || error) }, errorStatus(error))
         }

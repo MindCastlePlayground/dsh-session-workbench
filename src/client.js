@@ -3,10 +3,12 @@ import { apply as applyManager, inject as managerServices } from './manager/clie
 import { createSearchClient } from './search/client.js'
 import { apply as applyWorkspaceStatus, inject as workspaceStatusServices } from './workspace-status/client.js'
 import { apply as applyMessageEdit, inject as messageEditServices } from './message-edit/client.jsx'
+import { apply as applyDiagrams, inject as diagramsServices } from './diagrams/client.jsx'
+import { apply as applySessionImageExport, inject as sessionImageExportServices } from './session-export/client.jsx'
 import { applyPerfClient } from './perf/client.js'
 
 const search = createSearchClient(React)
-export const inject = [...new Set([...managerServices, ...search.inject, ...workspaceStatusServices, ...messageEditServices])]
+export const inject = [...new Set([...managerServices, ...search.inject, ...workspaceStatusServices, ...messageEditServices, ...diagramsServices, ...sessionImageExportServices])]
 
 export function apply(ctx) {
   applyPerfClient(ctx)
@@ -14,4 +16,6 @@ export function apply(ctx) {
   search.apply(ctx)
   applyWorkspaceStatus(ctx)
   applyMessageEdit(ctx)
+  applyDiagrams(ctx)
+  applySessionImageExport(ctx)
 }

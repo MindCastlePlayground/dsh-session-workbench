@@ -3,6 +3,7 @@ import { apply as applySearch, inject as searchServices, registerSearchTools } f
 import { applyCoordination, coordinationServices } from './coordination/index.js'
 import { applyProjects, projectServices } from './projects/index.js'
 import { applyMessageEdit, messageEditServices } from './message-edit/host.js'
+import { applyDiagrams, diagramsServices } from './diagrams/host.js'
 import { registerTimestampsProjection } from './workspace-status/timestamps-projection.js'
 
 import { registerManagerAgentTools } from './manager/agent-tools.js'
@@ -28,4 +29,5 @@ export function apply(ctx) {
   ctx.inject(coordinationServices, applyCoordination)
   ctx.inject(projectServices, (services) => applyProjects(services, moves))
   ctx.inject(messageEditServices, applyMessageEdit)
+  ctx.inject(diagramsServices, applyDiagrams)
 }

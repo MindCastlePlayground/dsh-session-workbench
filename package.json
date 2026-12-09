@@ -41,6 +41,9 @@
     "verify:patches": "node patches/verify-relocation-patches.mjs",
     "prepack": "npm run build"
   },
+  "dependencies": {
+    "mermaid": "^11.12.2"
+  },
   "devDependencies": {
     "esbuild": "0.25.12"
   },

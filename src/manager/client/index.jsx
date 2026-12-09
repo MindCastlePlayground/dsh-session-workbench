@@ -13,9 +13,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { aliveSessionCount, analyzeMoveSource, applyTagFilter, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, planSidebarForkFamilies, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
 import { installBranchPointsIntegration } from './branch-points.jsx'
+import { installForkFamilyTreeIntegration } from './fork-family-tree.jsx'
 import { installHeaderActionsIntegration } from './header-actions.jsx'
 import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.js'
 import { flushClientPerfReport, measureClientPerf } from '../../perf/client.js'
+import { openSessionImageExport, SessionImageExportController } from '../../session-export/client.jsx'
 
 export const inject = ['slots']
 
@@ -3255,8 +3257,9 @@ function SessionPanel({ workspacesSvc }) {
                                     title={zipOk ? '含子会话与附件，由 DSH 提供' : '当前持久化后端不支持原始日志导出'}
                                   >下载原始日志 (ZIP)</a>
                                   <button type="button" className="archv-btn" disabled={mdBusy === it.sessionId} onClick={() => exportMarkdown(it)}>{mdBusy === it.sessionId ? '生成中…' : '导出 Markdown'}</button>
+                                  <button type="button" className="archv-btn" onClick={() => openSessionImageExport(it.sessionId)}>导出为图片</button>
                                 </div>
-                                <div className="dtl-note">ZIP 含子会话与附件，由 DSH 提供 · Markdown 为本插件生成的可读对话记录</div>
+                                <div className="dtl-note">ZIP 含子会话与附件，由 DSH 提供 · Markdown 与图片为本插件生成的可读对话记录</div>
                               </div>
                             </div>
                           )
@@ -3397,6 +3400,7 @@ function SessionPanel({ workspacesSvc }) {
           </div>
         </div>
       )}
+      <SessionImageExportController />
     </div>
   )
 }
@@ -6055,6 +6059,9 @@ export function apply(ctx) {
     subscribeLineageChange: dsmSubscribeForkLineage,
     getAuthoritativeTitle: (id) => dsmAuthoritativeTitles.get(String(id)) || null,
     getSessionCwd: dsmGetSessionCwd,
+  })
+  installForkFamilyTreeIntegration(ctx, {
+    openSessionById: dsmOpenSessionById,
   })
   installHeaderActionsIntegration(ctx, {
     postJSON,

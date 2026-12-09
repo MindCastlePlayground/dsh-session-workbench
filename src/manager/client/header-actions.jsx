@@ -20,6 +20,7 @@ import {
   sameWorkspacePath,
   splitSessionIdPrefix,
 } from './logic.js'
+import { openSessionImageExport } from '../../session-export/client.jsx'
 
 const HEADER_SLOT = Object.freeze({
   NAME: 'conversation.session.header.actions',
@@ -133,6 +134,7 @@ const COPY = Object.freeze({
     deleteLabel: '删除会话',
     deleteArmLabel: '再次点击确认删除（移入回收站）',
     deleteUnavailable: '当前环境暂不支持删除会话',
+    exportImageLabel: '将会话导出为图片',
   },
   en: {
     groupLabel: 'Session actions',
@@ -163,6 +165,7 @@ const COPY = Object.freeze({
     copyIdFailed: 'Could not copy Session ID',
     storageTitlePrefix: 'Session storage size: ',
     revealLabel: 'Locate session in sidebar',
+    exportImageLabel: 'Export session as image',
     revealTrashed: 'This session is in Trash and hidden from the sidebar',
     revealSubagent: 'Subagent conversations are omitted from the standard sidebar list',
     revealArchivedHidden: 'Session is archived and hidden by the sidebar filter. Enable "Show archived" in sidebar options.',
@@ -457,6 +460,16 @@ function SpinnerIcon({ size = 15 }) {
     <svg className="dsm-hdr-spin" width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeOpacity="0.24" strokeWidth="1.5" />
       <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function ExportImageIcon() {
+  return (
+    <svg width="15.5" height="15.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" stroke="currentColor" strokeWidth="1.35" />
+      <circle cx="5.7" cy="6.1" r="1.1" fill="currentColor" />
+      <path d="M3.2 11.4l2.9-3.1a.8.8 0 0 1 1.15-.02l1.8 1.85 1.55-1.6a.8.8 0 0 1 1.16.02l1.24 1.35" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
@@ -2103,6 +2116,16 @@ export function installHeaderActionsIntegration(ctx, {
             onClick={handleRevealClick}
           >
             {revealBusy ? <SpinnerIcon /> : <GpsLocateIcon />}
+          </button>
+          <button
+            type="button"
+            data-dsm-hdr-act="export-image"
+            className="dsm-hdr-act"
+            aria-label={copy.exportImageLabel}
+            title={copy.exportImageLabel}
+            onClick={() => openSessionImageExport(sid)}
+          >
+            <ExportImageIcon />
           </button>
 
           <span className="dsm-hdr-sep" aria-hidden="true" />
