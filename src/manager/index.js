@@ -33,6 +33,7 @@ import { purgeSessionArtifacts, moveSessionToCwd } from './handle-era-ops.js'
 import { canonicalForkCut, classifyLineage, collectFamilyBranchPoints, emptyScanCandidate, groupBranchPoints, isEmptyEventTypes, mergeBranchPoints, nativeForkCut, nativeForkCuts, sharedForkPrefix, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
 import { cachedTitleOf, readCachedHints } from './projection-hints.js'
 import { trackAgentHandles } from './agent-handles.js'
+import { createPerfCollector } from '../perf/host.js'
 
 // 构建指纹：build.mjs 以 define 在编译期注入；直接以源码运行（测试）时为 'dev'。
 // 用途：capabilities 带出 buildStamp，一眼判断「运行中的 host 是不是这份构建」——
@@ -187,6 +188,15 @@ export function apply(ctx) {
   // 活跃会话（客户端心跳上报，见 src/active-session.js）：0.1.7+ host 侧无法
   // 自行判断「用户正在看哪个会话」，靠客户端周期性上报。过期即失效。
   const activeTracker = createActiveSessionTracker()
+  const perf = createPerfCollector({
+    dir: STATE_DIR,
+    buildStamp: BUILD_STAMP,
+    getCaches: () => ({
+      metaCache: typeof metaCache.size === 'number' ? metaCache.size : 0,
+      authorityTitleCache: authorityTitleCache.size,
+      activeClients: activeTracker.size,
+    }),
+  })
   const agentHandles = new WeakMap()
   ctx.inject?.(['agents'], (scope) => {
     scope.effect(() => trackAgentHandles(scope.agents, agentHandles), 'session-workbench: track agent handles')
@@ -1796,10 +1806,69 @@ export function apply(ctx) {
 
   // Read-only rollup: per-workspace totals plus the largest sessions. The
   // aggregation itself is a pure function (src/storage-stats.js).
+  // Deliberately bypasses stars/tags/GC/persist-hydration/log-warming so storage
+  // reads stay purely parallel and never contend with search indexing or queries.
+  let storageInFlight = null
+  async function buildStorageItems() {
+    let entries = []
+    try {
+      const listed = await persistence.listEntries()
+      if (Array.isArray(listed)) entries = listed
+    } catch (e) { entries = [] }
+    const entryById = new Map(entries.map((entry) => [entry.id, entry]))
+    const live = ctx.get('sessions')
+    const ids = entries.map((entry) => entry.id)
+    if (live) {
+      try {
+        live.list().forEach((s) => {
+          const sid = String(s.id)
+          if (!ids.includes(sid)) ids.push(sid)
+        })
+      } catch (e) { /* ignore */ }
+    }
+    let hiddenIds = new Set()
+    try {
+      const store = await readTrashStore()
+      const present = new Set(ids)
+      hiddenIds = new Set([
+        ...store.items.map((t) => String(t.sessionId)),
+        ...store.purgedSessionIds.map(String).filter((id) => !present.has(id)),
+      ])
+    } catch (e) {}
+    const visibleIds = ids.filter((id) => !hiddenIds.has(id))
+    const localWsByPath = {}
+    try { for (const ent of w.list()) localWsByPath[ent.path] = ent } catch (e) {}
+    const usage = await collectUsage(entries)
+    const items = []
+    for (const id of visibleIds) {
+      const entry = entryById.get(id)
+      const header = entry && entry.header ? entry.header : null
+      const stat = (usage.statsById && usage.statsById.get(id)) || { mtimeMs: usage.mtimeById.get(id), size: usage.sizeById.get(id) }
+      const cached = metaCache.get(id, stat)
+      const title = (cached && cached.title)
+        || projectionTitleOf(live, id)
+        || (isLiveSession(live, id) ? null : cachedTitleOfHeader(header))
+        || (header && typeof header.title === 'string' && header.title ? header.title : null)
+      const cwd = (header && typeof header.cwd === 'string' && header.cwd) ? header.cwd : (cached && cached.cwd ? cached.cwd : null)
+      const ws = cwd && localWsByPath[cwd] ? localWsByPath[cwd] : null
+      items.push({
+        sessionId: id,
+        title,
+        workspacePath: cwd,
+        workspaceTitle: ws ? ws.title : null,
+        sizeBytes: usage.sizeById.has(id) ? usage.sizeById.get(id) : null,
+      })
+    }
+    return items
+  }
+
   async function buildStorage(opts = {}) {
-    const items = await allSessionItems({ usage: true })
     const raw = Number(opts && opts.topN)
     const topN = Number.isInteger(raw) && raw > 0 ? Math.min(raw, MAX_STORAGE_TOP) : 10
+    if (!storageInFlight) {
+      storageInFlight = buildStorageItems().finally(() => { storageInFlight = null })
+    }
+    const items = await storageInFlight
     return aggregateStorage(items, { topN })
   }
 
@@ -2144,6 +2213,20 @@ export function apply(ctx) {
             try { argsJ = typeof d.arguments === 'string' ? JSON.parse(d.arguments) : d.arguments } catch (e) { break }
             const fp = argsJ && typeof argsJ.file_path === 'string' && argsJ.file_path ? argsJ.file_path : undefined
             if (fp !== undefined && !fileSet.has(fp)) fileSet.set(fp, tn)
+          } else if (tn === 'acp_bridge_display') {
+            let argsJ
+            try { argsJ = typeof d.arguments === 'string' ? JSON.parse(d.arguments) : d.arguments } catch (e) { break }
+            const kind = typeof argsJ?.kind === 'string' ? argsJ.kind.toLowerCase() : ''
+            const desc = typeof argsJ?.description === 'string' ? argsJ.description : ''
+            const inp = argsJ?.input && typeof argsJ.input === 'object' ? argsJ.input : argsJ
+            if (kind === 'fetch' || FETCH_TOOL_RE.test(desc)) {
+              const query = typeof inp?.query === 'string' ? inp.query : typeof inp?.url === 'string' ? inp.url : typeof inp?.q === 'string' ? inp.q : undefined
+              stats.fetches.push({ tool: desc || 'acp_fetch', ...(query && query !== '' ? { query } : {}) })
+            }
+            if (['edit', 'write', 'delete', 'move'].includes(kind) || /(?:^|[\s_:/.-])(write|edit|patch|delete|move)/i.test(desc)) {
+              const fp = inp && (inp.file_path || inp.path || inp.filePath || inp.target_file)
+              if (typeof fp === 'string' && fp && !fileSet.has(fp)) fileSet.set(fp, kind || 'edit')
+            }
           }
           break
         }
@@ -2580,8 +2663,11 @@ export function apply(ctx) {
 
   const routeHandlers = new Map()
   function registerRoute(route) {
-    routeHandlers.set(route.path, route.handler)
-    return ctx.webServer.register(route)
+    const wrapped = route && typeof route.path === 'string' && !route.path.startsWith('/archived-sessions/perf/')
+      ? { ...route, handler: perf.wrapRouteHandler(route.path, route.handler) }
+      : route
+    routeHandlers.set(wrapped.path, wrapped.handler)
+    return ctx.webServer.register(wrapped)
   }
 
   ctx.effect(() => {
@@ -3654,6 +3740,85 @@ export function apply(ctx) {
       },
     }))
 
+    // Periodic performance telemetry: summary, raw log view/download, client report, on-demand sample, clear.
+    perf.start()
+    disposers.push(() => perf.stop())
+
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/perf/summary',
+      handler: async (req, res) => {
+        try {
+          const url = new URL(req.url || '/archived-sessions/perf/summary', 'http://localhost')
+          const limit = url.searchParams.get('limit')
+          json(res, await perf.readSummary({ limit }))
+        } catch (e) {
+          json(res, { ok: false, error: String((e && e.message) || e) }, 500)
+        }
+      },
+    }))
+
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/perf/log',
+      handler: async (req, res) => {
+        try {
+          const url = new URL(req.url || '/archived-sessions/perf/log', 'http://localhost')
+          const download = url.searchParams.get('download') === '1'
+          const content = await perf.readRawLog()
+          const headers = {
+            'content-type': 'text/plain; charset=utf-8',
+            'cache-control': 'no-store',
+          }
+          if (download) headers['content-disposition'] = 'attachment; filename="dsh-workbench-perf.jsonl"'
+          res.writeHead(200, headers)
+          res.end(content)
+        } catch (e) {
+          json(res, { ok: false, error: String((e && e.message) || e) }, 500)
+        }
+      },
+    }))
+
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/perf/report',
+      handler: async (req, res) => {
+        try {
+          const body = await readJsonBody(req)
+          const entry = await perf.recordClientReport(body)
+          if (!entry) return json(res, { ok: false, error: 'invalid perf report' }, 400)
+          json(res, { ok: true, entry })
+        } catch (e) {
+          json(res, { ok: false, error: String((e && e.message) || e) }, 500)
+        }
+      },
+    }))
+
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/perf/sample',
+      handler: async (_req, res) => {
+        try {
+          const entry = await perf.sampleHost()
+          json(res, { ok: true, entry })
+        } catch (e) {
+          json(res, { ok: false, error: String((e && e.message) || e) }, 500)
+        }
+      },
+    }))
+
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/perf/clear',
+      handler: async (_req, res) => {
+        try {
+          json(res, await perf.clear())
+        } catch (e) {
+          json(res, { ok: false, error: String((e && e.message) || e) }, 500)
+        }
+      },
+    }))
+
     return () => { for (const d of disposers) d() }
   }, 'dsh-sessions-manager: routes')
 
@@ -3670,9 +3835,20 @@ export function apply(ctx) {
     },
     async restoreMoveMembership(sid, cwd, projectId) {
       const { header } = await sp.stat(sid) ?? {}
+      if (header?.cwd !== cwd) throw new Error('Cannot reconcile the session with its project.')
       const target = (projectId ? w.get(projectId) : null) ?? w.list().find(workspace => workspace.path === cwd)
-      if (header?.cwd !== cwd || target?.path !== cwd) throw new Error('Cannot reconcile the session with its project.')
-      await assignWorkspace(sid, header, target)
+      if (target) {
+        if (target.path !== cwd) throw new Error('Cannot reconcile the session with its project.')
+        await assignWorkspace(sid, header, target)
+      } else if (projectId) {
+        throw new Error('Cannot reconcile the session with its project.')
+      } else {
+        for (const entity of w.list()) {
+          await entity.detachSession(sid)
+        }
+        w.headers?.set(sid, header)
+        w.sessionPaths?.set(sid, cwd)
+      }
       metaCache.invalidate(sid)
       moveRevision += 1
       await reindexRegistry()

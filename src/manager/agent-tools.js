@@ -25,7 +25,7 @@ const ACTIONS = [
   { name: 'pending_retry', description: 'Retry a historical move for another session.', route: '/archived-sessions/pending-moves/retry', method: 'POST', properties: { sessionId: SESSION_ID }, required: ['sessionId'], approval: true, excludeCaller: true },
   { name: 'move_many', description: 'Move other sessions to a project path. Use workbench_session_move for the current session.', route: '/archived-sessions/move-many', method: 'POST', properties: { sessionIds: SESSION_IDS, targetPath: { type: 'string', minLength: 1, maxLength: 4096 }, stopRunning: { type: 'boolean' } }, required: ['sessionIds', 'targetPath'], approval: true, excludeCaller: true },
   { name: 'details', description: 'Read details for one session.', route: '/archived-sessions/details', method: 'POST', properties: { sessionId: SESSION_ID }, required: ['sessionId'] },
-  { name: 'export_markdown', description: 'Export one session as Markdown.', route: '/archived-sessions/export-md', method: 'POST', properties: { sessionId: SESSION_ID }, required: ['sessionId'] },
+  { name: 'export_markdown', description: 'Export one session as Markdown.', route: '/archived-sessions/export-md', method: 'GET', properties: { sessionId: SESSION_ID }, required: ['sessionId'] },
   { name: 'archive', description: 'Archive one session.', route: '/archived-sessions/archive', method: 'POST', properties: { sessionId: SESSION_ID }, required: ['sessionId'], approval: true },
   { name: 'archive_many', description: 'Archive selected sessions.', route: '/archived-sessions/archive-many', method: 'POST', properties: { sessionIds: SESSION_IDS }, required: ['sessionIds'], approval: true },
   { name: 'restore', description: 'Restore one archived session.', route: '/archived-sessions/restore', method: 'POST', properties: { sessionId: SESSION_ID }, required: ['sessionId'], approval: true },
@@ -98,19 +98,66 @@ export const managerAgentActionNames = Object.freeze(ACTIONS.map((action) => act
 
 async function invoke(handler, { method, route }, body, signal) {
   const headers = new Map()
+  const listeners = new Map()
   let status = 200
   let payload
   const req = method === 'GET' ? emptyRequest() : jsonRequest(body)
   req.method = method
   req.url = method === 'GET' ? route + '?' + new URLSearchParams(body) : route
+  const emit = (event, ...args) => {
+    const list = listeners.get(event)
+    if (!list) return
+    for (const fn of [...list]) fn(...args)
+  }
   const res = {
+    writableEnded: false,
     setHeader(key, value) { headers.set(key.toLowerCase(), value) },
     writeHead(code, values = {}) { status = code; for (const [key, value] of Object.entries(values)) headers.set(key.toLowerCase(), value) },
-    end(text = '') { payload = text },
+    end(text = '') {
+      payload = text
+      this.writableEnded = true
+      emit('finish')
+      emit('close')
+    },
+    on(event, fn) {
+      if (typeof fn !== 'function') return this
+      let set = listeners.get(event)
+      if (!set) { set = new Set(); listeners.set(event, set) }
+      set.add(fn)
+      return this
+    },
+    once(event, fn) {
+      if (typeof fn !== 'function') return this
+      const wrapped = (...args) => { this.off(event, wrapped); fn(...args) }
+      return this.on(event, wrapped)
+    },
+    off(event, fn) {
+      listeners.get(event)?.delete(fn)
+      return this
+    },
+    removeListener(event, fn) {
+      return this.off(event, fn)
+    },
   }
-  signal?.throwIfAborted()
-  await handler(req, res)
-  signal?.throwIfAborted()
+  const onAbort = () => { if (!res.writableEnded) emit('close') }
+  signal?.addEventListener?.('abort', onAbort, { once: true })
+  try {
+    signal?.throwIfAborted()
+    await handler(req, res)
+    signal?.throwIfAborted()
+  } finally {
+    signal?.removeEventListener?.('abort', onAbort)
+  }
+  const contentType = String(headers.get('content-type') || '').toLowerCase()
+  if (status >= 200 && status < 300 && contentType.startsWith('text/')) {
+    const text = typeof payload === 'string' ? payload : String(payload ?? '')
+    return {
+      status,
+      data: contentType.includes('markdown')
+        ? { markdown: text, contentType }
+        : { text, contentType },
+    }
+  }
   let data
   try { data = JSON.parse(payload || 'null') } catch { throw failure('MANAGER_RESPONSE_INVALID', 'The manager route returned invalid JSON.') }
   if (status < 200 || status >= 300) {

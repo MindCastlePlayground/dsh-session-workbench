@@ -78,3 +78,45 @@ test('rejects unknown input and surfaces HTTP route failures with response detai
     return true
   })
 })
+
+test('details and export_markdown support res.on(close), GET query params, and text/markdown responses', async () => {
+  let closeRegistered = false
+  let exportUrl = null
+  let exportMethod = null
+  const tools = harness({
+    '/archived-sessions/details': async (_req, res) => {
+      res.on('close', () => { closeRegistered = true })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, id: 's1' }))
+    },
+    '/archived-sessions/export-md': async (req, res) => {
+      exportMethod = req.method
+      exportUrl = req.url
+      res.on('close', () => {})
+      res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' })
+      res.end('# Session s1\n\nHello world\n')
+    },
+  })
+
+  const det = await run(tools, 'details', { sessionId: 's1' })
+  assert.equal(det.status, 200)
+  assert.equal(det.data.id, 's1')
+  assert.equal(closeRegistered, true)
+
+  const exp = await run(tools, 'export_markdown', { sessionId: 's1' })
+  assert.equal(exportMethod, 'GET')
+  assert.equal(exportUrl, '/archived-sessions/export-md?sessionId=s1')
+  assert.equal(exp.status, 200)
+  assert.equal(exp.data.markdown, '# Session s1\n\nHello world\n')
+  assert.match(exp.data.contentType, /text\/markdown/)
+})
+
+test('excludeCaller blocks moving the caller own session via manager tools', async () => {
+  const tools = harness({
+    '/archived-sessions/move-many': async (_req, res) => { res.writeHead(200); res.end('{"ok":true}') },
+  }, { approve: async () => true })
+  await assert.rejects(
+    run(tools, 'move_many', { sessionIds: ['agent-1'], targetPath: '/tmp/proj' }),
+    { code: 'USE_SESSION_MOVE' },
+  )
+})

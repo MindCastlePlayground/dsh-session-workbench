@@ -118,6 +118,7 @@ export function apply(ctx, { deletedSessionIds, readMetadata } = {}) {
     warm: index.warm,
     start: () => index.start(),
     setCapacity: index.setCapacity,
+    setIncludeTools: index.setIncludeTools,
     status: index.status,
   }
 }
@@ -181,6 +182,13 @@ async function handleRequest(ctx, index, recent, filters, search, req, res) {
       sendJson(res, 200, { ok: true, value: await index.setCapacity(payload.maxBytes) })
       return
     }
+    if (payload.action === 'options') {
+      const value = typeof payload.includeTools === 'boolean'
+        ? await index.setIncludeTools(payload.includeTools)
+        : await index.status()
+      sendJson(res, 200, { ok: true, value })
+      return
+    }
     if (payload.action === 'warm') {
       await index.warm()
       sendJson(res, 200, { ok: true, value: await index.status() })
@@ -232,8 +240,8 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   const matches = showMetadata ? await metadataMatches(readMetadata, spec, parsed) : new Map()
   const snapshot = await index.snapshot({ partial: !payload.agent && payload.allowPartial === true })
   const { revision, buildMs } = snapshot
-  const { progress, error: indexError } = await index.status()
-  const partial = progress.active || indexError !== null
+  const { progress, stages, coreReady, toolsEnabled, error: indexError } = await index.status()
+  const partial = (progress.active && !coreReady) || indexError !== null
   /* An identical search inside the TTL reuses the folded result; the index version keys it. */
   const metadataKey = matches.size ? createHash('sha256').update(JSON.stringify([...matches])).digest('hex') : ''
   const cacheKey = JSON.stringify([revision, progress.active, progress.done, query, scope, fields, active, pageSize, metadataKey])
@@ -277,7 +285,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     coverage: {
       ...base.coverage, indexed: snapshot.indexed,
       total: Math.max(snapshot.indexed + snapshot.unreadable, progress.total),
-      unreadable: snapshot.unreadable, partial, progress, ...(indexError ? { error: indexError } : {}),
+      unreadable: snapshot.unreadable, partial, progress, stages, coreReady, toolsEnabled, ...(indexError ? { error: indexError } : {}),
     },
     stats: {
       ...base.stats,
@@ -661,6 +669,32 @@ function createIndex(ctx, directory, deletedSessionIds) {
       const log = events ?? (await query.readSession(header.id)).events
       return parseSession(header.id, header, log)
     },
+    async readStage(record, events, stage, baseEntry, cachedExtras) {
+      const query = ctx.get('sessionQuery')
+      const { header } = record
+      if (stage === 'core') {
+        const log = events ?? (await query.readSession(header.id)).events
+        return parseSessionCoreAndExtras(header.id, header, log)
+      }
+      if (stage === 'extras') {
+        if (baseEntry && cachedExtras) {
+          return { entry: mergeExtrasIntoEntry(baseEntry, cachedExtras) }
+        }
+        const log = events ?? (await query.readSession(header.id)).events
+        const { entry, extras } = parseSessionCoreAndExtras(header.id, header, log)
+        return { entry: mergeExtrasIntoEntry(baseEntry ?? entry, extras) }
+      }
+      if (stage === 'tools') {
+        const log = events ?? (await query.readSession(header.id)).events
+        const toolRows = parseSessionTools(log)
+        if (baseEntry) {
+          return { entry: mergeToolsIntoEntry(baseEntry, toolRows) }
+        }
+        return { entry: parseSession(header.id, header, log) }
+      }
+      const log = events ?? (await query.readSession(header.id)).events
+      return { entry: parseSession(header.id, header, log) }
+    },
     reportError(id, error) {
       ctx.logger?.warn?.('conversation-search: session ' + id + ': ' + messageOf(error))
     },
@@ -668,16 +702,12 @@ function createIndex(ctx, directory, deletedSessionIds) {
 }
 
 /**
- * Fold one Session log into the tree the page renders.
- *
- * DSH numbers Turns itself: `turn/start` carries `data.turn` and every `assistant/message`
- * repeats it. A Turn is one row here, so the page shows the same 「第 N 轮」 the in-conversation
- * panel reads from a Chat node's `location.turn.turn`. One Turn can hold several
- * `user/message` events (a steering message); their texts stay as parts of that one question.
- * Logs that predate Turn boundaries fall back to one question per user message, numbered in
- * order — the behaviour older releases had.
+ * Stage 1+2 single-pass parser:
+ * - `entry` contains Stage 1 core data only: title, user input text, assistant output text.
+ * - `extras` contains lightweight Stage 2 data: input attachments + error events.
+ * Tool calls are deliberately skipped here (handled only in opt-in Stage 3).
  */
-function parseSession(id, header, events) {
+function parseSessionCoreAndExtras(id, header, events) {
   let title = ''
   let chars = 0
   const questions = []
@@ -688,8 +718,9 @@ function parseSession(id, header, events) {
   let currentTurn = null
   let current = null
   let ordinal = 0
+  const inputAttachments = []
+  const errorRows = []
 
-  /** The one question row of a Turn (created on first sight, keyed by its real number). */
   const questionFor = (turn) => {
     const known = byTurn.get(turn)
     if (known !== undefined) return known
@@ -706,14 +737,15 @@ function parseSession(id, header, events) {
 
   for (const event of events) {
     if (event === null || typeof event !== 'object') continue
+    const type = event.type
 
-    if (event.type === 'session/title') {
+    if (type === 'session/title') {
       const value = event.data !== null && typeof event.data === 'object' ? event.data.title : undefined
       if (typeof value === 'string' && value !== '') title = value
       continue
     }
 
-    if (event.type === 'turn/start') {
+    if (type === 'turn/start') {
       const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
       const turn = data !== undefined && typeof data.turn === 'number' ? data.turn : null
       if (turn !== null) {
@@ -724,10 +756,9 @@ function parseSession(id, header, events) {
       continue
     }
 
-    if (event.type === 'user/message') {
+    if (type === 'user/message') {
       const part = readQuestion(event)
       if (part === null) continue
-      chars += part.text.length
       let question
       if (hasTurnBoundary && currentTurn !== null) {
         question = questionFor(currentTurn)
@@ -736,12 +767,18 @@ function parseSession(id, header, events) {
         question = questionFor(ordinal)
       }
       stamp(question, event)
-      question.parts.push(part)
+      if (part.files.length > 0) {
+        inputAttachments.push({ turn: question.turn, seq: part.seq, time: part.time, files: part.files })
+      }
+      if (part.text !== '') {
+        chars += part.text.length
+        question.parts.push({ seq: part.seq, time: part.time, text: part.text, files: [], paragraphs: [] })
+      }
       current = question
       continue
     }
 
-    if (event.type === 'assistant/message') {
+    if (type === 'assistant/message') {
       const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
       const message = data !== undefined ? data.message : undefined
       const content = message !== null && typeof message === 'object' ? message.content : undefined
@@ -757,86 +794,51 @@ function parseSession(id, header, events) {
       }
       stamp(current, event)
       const text = textOfBlocks(content)
-      const { files, filePaths, edited } = outputFileRecordsOf(content)
-      if (text === '' && files.length === 0) continue
+      if (text === '') continue
       const seq = typeof event.seq === 'number' ? event.seq : current.seq
       const paragraphs = splitParagraphs(text)
       for (let position = 0; position < paragraphs.length; position += 1) {
         current.paragraphs.push({ seq, kind: 'text', text: paragraphs[position], files: [] })
         chars += paragraphs[position].length
       }
-      /* A Tool-only step or file-edit record gets a file row so edited files are always searchable. */
-      if (files.length > 0 && (edited || !files.every((name) => text.includes(name)))) {
-        current.paragraphs.push({
-          seq,
-          kind: 'file',
-          text: '',
-          files,
-          ...(filePaths.length > 0 ? { filePaths } : {}),
-          ...(edited ? { edited: true } : {}),
-        })
-        chars += files.join(' ').length
-      }
-      continue
-    }
-
-    if (event.type === 'tool/call') {
-      const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
-      if (data === undefined) continue
-      const { files, filePaths, edited } = fileRecordsOfToolCall(data.name, data.arguments)
-      if (files.length === 0) continue
-      const turn = typeof data.turn === 'number' ? data.turn : null
-      if (hasTurnBoundary && turn !== null) {
-        currentTurn = turn
-        current = questionFor(turn)
-      }
-      if (current === null) {
-        ordinal += 1
-        current = questionFor(hasTurnBoundary && turn !== null ? turn : ordinal)
-      }
-      stamp(current, event)
-      const seq = typeof event.seq === 'number' ? event.seq : current.seq
-      current.paragraphs.push({
-        seq,
-        kind: 'file',
-        text: '',
-        files,
-        ...(filePaths.length > 0 ? { filePaths } : {}),
-        ...(edited ? { edited: true } : {}),
-      })
-      chars += files.join(' ').length
       continue
     }
 
     if (
-      event.type === 'turn/end'
-      || event.type === 'turn/error'
-      || event.type === 'session/error'
-      || event.type === 'agent/error'
-      || event.type === 'error'
-      || event.type === 'tool/result'
+      type === 'turn/end'
+      || type === 'turn/error'
+      || type === 'session/error'
+      || type === 'agent/error'
+      || type === 'error'
+      || type === 'tool/result'
     ) {
       const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
-      const errText = extractEventErrorText(event.type, data)
+      if (type === 'tool/result' && (!data || (data.isError !== true && (data.error === undefined || data.error === null)))) {
+        continue
+      }
+      const errText = extractEventErrorText(type, data)
       if (errText === '') continue
       const turn = data !== undefined && typeof data.turn === 'number' ? data.turn : null
+      let targetTurn
       if (hasTurnBoundary && turn !== null) {
         currentTurn = turn
         current = questionFor(turn)
-      }
-      if (current === null) {
+        targetTurn = turn
+      } else if (current !== null) {
+        targetTurn = current.turn
+      } else {
         ordinal += 1
-        current = questionFor(hasTurnBoundary && turn !== null ? turn : ordinal)
+        current = questionFor(ordinal)
+        targetTurn = current.turn
       }
       stamp(current, event)
       const seq = typeof event.seq === 'number' ? event.seq : current.seq
-      current.paragraphs.push({ seq, kind: 'error', text: errText, files: [] })
-      chars += errText.length
+      const time = typeof event.time === 'number' ? event.time : current.time
+      errorRows.push({ turn: targetTurn, seq, time, text: errText })
       continue
     }
   }
 
-  /* A Turn that started and ended without any searchable content is not a row. */
   const kept = questions.filter((question) => question.parts.length > 0 || question.paragraphs.length > 0)
   let displayTitle = title
   if (displayTitle === '') {
@@ -850,15 +852,193 @@ function parseSession(id, header, events) {
   }
 
   return {
-    id,
-    cwd: header !== null && header !== undefined && typeof header.cwd === 'string' ? header.cwd : '',
-    createdAt: header !== null && header !== undefined && typeof header.createdAt === 'number' ? header.createdAt : 0,
-    title,
-    displayTitle,
-    limited: false,
-    chars,
-    questions: kept,
+    entry: {
+      id,
+      cwd: header !== null && header !== undefined && typeof header.cwd === 'string' ? header.cwd : '',
+      createdAt: header !== null && header !== undefined && typeof header.createdAt === 'number' ? header.createdAt : 0,
+      title,
+      displayTitle,
+      limited: false,
+      chars,
+      questions: kept,
+    },
+    extras: { inputAttachments, errorRows },
   }
+}
+
+function ensureQuestionInEntry(entry, byTurn, turn, seq, time) {
+  let q = byTurn.get(turn)
+  if (q !== undefined) return q
+  q = { turn, seq: seq || 0, time: time || 0, parts: [], paragraphs: [] }
+  byTurn.set(turn, q)
+  entry.questions.push(q)
+  return q
+}
+
+function mergeExtrasIntoEntry(baseEntry, extras) {
+  if (!extras || (extras.inputAttachments.length === 0 && extras.errorRows.length === 0)) {
+    return baseEntry
+  }
+  const questions = baseEntry.questions.map((q) => ({
+    ...q,
+    parts: q.parts.map((p) => ({ ...p, files: Array.isArray(p.files) ? p.files.slice() : [] })),
+    paragraphs: q.paragraphs.slice(),
+  }))
+  const entry = { ...baseEntry, questions }
+  const byTurn = new Map(questions.map((q) => [q.turn, q]))
+  let added = false
+
+  for (const att of extras.inputAttachments) {
+    const q = ensureQuestionInEntry(entry, byTurn, att.turn, att.seq, att.time)
+    let part = q.parts.find((p) => p.seq === att.seq)
+    if (!part) {
+      part = { seq: att.seq, time: att.time, text: '', files: [], paragraphs: [] }
+      q.parts.push(part)
+      added = true
+    }
+    for (const name of att.files) {
+      if (!part.files.includes(name)) {
+        part.files.push(name)
+        added = true
+      }
+    }
+  }
+
+  for (const err of extras.errorRows) {
+    const q = ensureQuestionInEntry(entry, byTurn, err.turn, err.seq, err.time)
+    const exists = q.paragraphs.some((p) => p.kind === 'error' && p.seq === err.seq && p.text === err.text)
+    if (!exists) {
+      q.paragraphs.push({ seq: err.seq, kind: 'error', text: err.text, files: [] })
+      entry.chars = (entry.chars || 0) + err.text.length
+      added = true
+    }
+  }
+
+  if (added) {
+    entry.questions.sort((a, b) => a.turn - b.turn)
+  }
+  return entry
+}
+
+function parseSessionTools(events) {
+  const rows = []
+  const hasTurnBoundary = events.some(
+    (event) => event !== null && typeof event === 'object' && event.type === 'turn/start',
+  )
+  let currentTurn = null
+  let ordinal = 0
+  let currentSeq = 0
+  let currentTime = 0
+  const seenCallIds = new Set()
+
+  for (const event of events) {
+    if (event === null || typeof event !== 'object') continue
+    const type = event.type
+    if (type === 'turn/start') {
+      const turn = event.data && typeof event.data === 'object' && typeof event.data.turn === 'number' ? event.data.turn : null
+      if (turn !== null) {
+        currentTurn = turn
+        currentSeq = typeof event.seq === 'number' ? event.seq : 0
+        currentTime = typeof event.time === 'number' ? event.time : 0
+      }
+      continue
+    }
+    if (type === 'user/message') {
+      if (readQuestion(event) === null) continue
+      if (!hasTurnBoundary || currentTurn === null) ordinal += 1
+      if (typeof event.seq === 'number') currentSeq = event.seq
+      if (typeof event.time === 'number') currentTime = event.time
+      continue
+    }
+    if (type === 'assistant/message') {
+      const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
+      const message = data !== undefined ? data.message : undefined
+      const content = message !== null && typeof message === 'object' ? message.content : undefined
+      if (!Array.isArray(content)) continue
+      const turn = data !== undefined && typeof data.turn === 'number' ? data.turn : null
+      if (hasTurnBoundary && turn !== null) currentTurn = turn
+      if ((!hasTurnBoundary || currentTurn === null) && ordinal === 0) ordinal = 1
+      const targetTurn = hasTurnBoundary && currentTurn !== null ? currentTurn : ordinal
+      const text = textOfBlocks(content)
+      const { files, filePaths, edited, callIds } = outputFileRecordsOf(content, seenCallIds)
+      for (const cid of callIds) seenCallIds.add(cid)
+      if (files.length > 0 && (edited || !files.every((name) => text.includes(name)))) {
+        rows.push({
+          turn: targetTurn,
+          seq: typeof event.seq === 'number' ? event.seq : currentSeq,
+          time: typeof event.time === 'number' ? event.time : currentTime,
+          files,
+          filePaths,
+          edited,
+        })
+      }
+      continue
+    }
+    if (type === 'tool/call') {
+      const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
+      if (data === undefined) continue
+      const callId = typeof data.callId === 'string' ? data.callId : (typeof data.id === 'string' ? data.id : '')
+      if (callId !== '' && seenCallIds.has(callId)) continue
+      const { files, filePaths, edited } = fileRecordsOfToolCall(data.name, data.arguments)
+      if (files.length === 0) continue
+      if (callId !== '') seenCallIds.add(callId)
+      const turn = typeof data.turn === 'number' ? data.turn : null
+      if (hasTurnBoundary && turn !== null) currentTurn = turn
+      if ((!hasTurnBoundary || currentTurn === null) && ordinal === 0) ordinal = 1
+      const targetTurn = hasTurnBoundary && currentTurn !== null ? currentTurn : ordinal
+      rows.push({
+        turn: targetTurn,
+        seq: typeof event.seq === 'number' ? event.seq : currentSeq,
+        time: typeof event.time === 'number' ? event.time : currentTime,
+        files,
+        filePaths,
+        edited,
+      })
+    }
+  }
+  return rows
+}
+
+function mergeToolsIntoEntry(baseEntry, toolRows) {
+  if (!Array.isArray(toolRows) || toolRows.length === 0) return baseEntry
+  const questions = baseEntry.questions.map((q) => ({ ...q, paragraphs: q.paragraphs.slice() }))
+  const entry = { ...baseEntry, questions }
+  const byTurn = new Map(questions.map((q) => [q.turn, q]))
+  let added = false
+
+  for (const row of toolRows) {
+    const q = ensureQuestionInEntry(entry, byTurn, row.turn, row.seq, row.time)
+    const filesKey = row.files.join('\0')
+    const exists = q.paragraphs.some(
+      (p) => p.kind === 'file' && p.seq === row.seq && Array.isArray(p.files) && p.files.join('\0') === filesKey,
+    )
+    if (!exists) {
+      q.paragraphs.push({
+        seq: row.seq,
+        kind: 'file',
+        text: '',
+        files: row.files,
+        ...(row.filePaths.length > 0 ? { filePaths: row.filePaths } : {}),
+        ...(row.edited ? { edited: true } : {}),
+      })
+      entry.chars = (entry.chars || 0) + row.files.join(' ').length
+      added = true
+    }
+  }
+  if (added) {
+    entry.questions.sort((a, b) => a.turn - b.turn)
+  }
+  return entry
+}
+
+/**
+ * Fold one Session log into the tree the page renders (all stages combined).
+ */
+function parseSession(id, header, events) {
+  const { entry, extras } = parseSessionCoreAndExtras(id, header, events)
+  const withExtras = mergeExtrasIntoEntry(entry, extras)
+  const toolRows = parseSessionTools(events)
+  return mergeToolsIntoEntry(withExtras, toolRows)
 }
 
 /** One human question, or null for injected context and non-text inputs. */
@@ -929,33 +1109,43 @@ function fileRecordsOfToolCall(toolName, rawArgs) {
   const filePaths = []
   const args = parseArguments(rawArgs)
   if (args === undefined) return { files, filePaths, edited: false }
-  const rawPaths = [...rawPathsIn(args), ...rawPatchPaths(args)]
+  const patchPaths = rawPatchPaths(args)
+  const rawPaths = [...rawPathsIn(args), ...patchPaths]
   for (const rawPath of rawPaths) {
     const clean = normalizeDisplayPath(rawPath)
     const base = basename(clean)
     if (base !== '') pushUnique(files, base, MAX_FILES)
     if (clean !== '' && clean !== base) pushUnique(filePaths, clean, MAX_FILES)
   }
+  const isAcpEdit = toolName === 'acp_bridge_display' && (
+    ['edit', 'write', 'delete', 'move'].includes(String(args.kind || '').toLowerCase())
+    || (typeof args.description === 'string' && EDIT_TOOL_RE.test(args.description))
+  )
   const edited = files.length > 0 && (
     (typeof toolName === 'string' && EDIT_TOOL_RE.test(toolName))
-    || rawPatchPaths(args).length > 0
+    || isAcpEdit
+    || patchPaths.length > 0
   )
   return { files, filePaths, edited }
 }
 
 /** File names and paths a reply's Tools named: writes, patches, reads and presentations alike. */
-function outputFileRecordsOf(content) {
+function outputFileRecordsOf(content, seenCallIds) {
   const files = []
   const filePaths = []
+  const callIds = []
   let edited = false
   for (const block of content) {
     if (block === null || typeof block !== 'object' || block.type !== 'tool-call') continue
+    const cid = typeof block.id === 'string' ? block.id : (typeof block.callId === 'string' ? block.callId : '')
+    if (cid !== '' && seenCallIds && seenCallIds.has(cid)) continue
     const rec = fileRecordsOfToolCall(block.name || block.toolName, block.arguments)
     for (const f of rec.files) pushUnique(files, f, MAX_FILES)
     for (const p of rec.filePaths) pushUnique(filePaths, p, MAX_FILES)
     if (rec.edited) edited = true
+    if (cid !== '' && rec.files.length > 0) callIds.push(cid)
   }
-  return { files, filePaths, edited }
+  return { files, filePaths, edited, callIds }
 }
 
 function normalizeDisplayPath(value) {
@@ -1063,7 +1253,7 @@ function rawPatchPaths(args) {
   const out = []
   for (const key of ['patch', 'input', 'diff', 'text']) {
     const value = args[key]
-    if (typeof value !== 'string') continue
+    if (typeof value !== 'string' || !value.includes('*** ')) continue
     for (const line of value.split('\n')) {
       const match = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/.exec(line.trim())
       if (match !== null) out.push(match[1].trim())

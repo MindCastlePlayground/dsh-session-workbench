@@ -1,6 +1,7 @@
 // Adapted from Stijnus/dsh-workspace-status v0.3.2 (c3ca1a0). See LICENSE.
 import React from 'react'
 import { createPortal } from 'react-dom'
+import { measureClientPerf } from '../perf/client.js'
 import { projectActivity } from './activity.js'
 import {
   BASE_WORKBENCH_CSS,
@@ -12,7 +13,6 @@ import {
   rowFallbackCss,
 } from './styles.js'
 import {
-  HeaderGlobalSearchButton,
   MessagesView,
   ViewSwitcher,
   WorkspaceRowTail,
@@ -21,8 +21,6 @@ import {
 import { createStickyProjectController, STICKY_ATTRS } from './sticky.js'
 
 export const inject = ['slots']
-
-const GLOBAL_SEARCH_PANEL_ID = 'global-search'
 
 const EMPTY_ITEMS = []
 const EMPTY_SESSIONS = {}
@@ -229,33 +227,9 @@ function openNativeSession(ctx, sessionId) {
   } catch { /* host selection unavailable */ }
 }
 
-function toggleGlobalSearchPanel(ctx, currentlyActive) {
-  if (!ctx || typeof ctx.get !== 'function') return
-  try {
-    const layout = ctx.get('layout')
-    if (layout && typeof layout.selectPanel === 'function') {
-      layout.selectPanel(currentlyActive ? null : GLOBAL_SEARCH_PANEL_ID)
-    }
-  } catch {
-    if (currentlyActive) {
-      try {
-        ctx.get('layout')?.selectPanel?.(null)
-      } catch { /* ignore */ }
-    }
-  }
-}
-
 function findDirectChild(parent, attrName) {
   for (const child of parent.children) {
     if (child.hasAttribute && child.hasAttribute(attrName)) return child
-  }
-  return null
-}
-
-function findNativeSearchSlot(header) {
-  if (!header) return null
-  for (const child of header.children) {
-    if (child.tagName === 'DIV' && child.querySelector('input')) return child
   }
   return null
 }
@@ -312,7 +286,7 @@ function syncLiveTimestamps(liveMap, sessions, statuses, archivedIds) {
 function isManagedNode(node) {
   if (!node || typeof node.closest !== 'function') return false
   return node.closest(
-    `[${DOM_ATTRS.SWITCHER_HOST}],[${DOM_ATTRS.MESSAGES_HOST}],[${DOM_ATTRS.WS_HOST}],[${DOM_ATTRS.GLOBAL_SEARCH_HOST}]`,
+    `[${DOM_ATTRS.SWITCHER_HOST}],[${DOM_ATTRS.MESSAGES_HOST}],[${DOM_ATTRS.WS_HOST}]`,
   ) !== null
 }
 
@@ -356,7 +330,7 @@ function clearInjectedNodes(scope = document) {
     }
   }
   for (const el of scope.querySelectorAll(
-    `[${DOM_ATTRS.SWITCHER_HOST}],[${DOM_ATTRS.MESSAGES_HOST}],[${DOM_ATTRS.WS_HOST}],[${DOM_ATTRS.GLOBAL_SEARCH_HOST}]`,
+    `[${DOM_ATTRS.SWITCHER_HOST}],[${DOM_ATTRS.MESSAGES_HOST}],[${DOM_ATTRS.WS_HOST}]`,
   )) {
     el.remove()
   }
@@ -369,7 +343,6 @@ export function WorkspaceStatus({
   useSessionStatus,
   usePanelInfo,
   openSession,
-  onToggleGlobalSearch,
 }) {
   const isWide = wide !== false
   const items = useStandard(useWorkspaces, state => state?.items, EMPTY_ITEMS)
@@ -378,7 +351,6 @@ export function WorkspaceStatus({
   const statuses = useStandard(useSessionStatus, state => state, EMPTY_STATUSES)
   const activePanelId = useStandard(usePanelInfo, info => info?.activePanelId ?? null, null)
   const panelActive = activePanelId !== null
-  const globalSearchActive = activePanelId === GLOBAL_SEARCH_PANEL_ID
 
   const currentId = React.useMemo(() => {
     if (panelActive) return undefined
@@ -438,7 +410,6 @@ export function WorkspaceStatus({
   const [anchors, setAnchors] = React.useState(() => ({
     switcherHost: null,
     messagesHost: null,
-    globalSearchHost: null,
     listArea: null,
     header: null,
     workspaceRows: EMPTY_ITEMS,
@@ -479,26 +450,6 @@ export function WorkspaceStatus({
     }
   }, [isWide, handleModeChange])
 
-  // Redirect collapsed-rail native search clicks to Global Search so there is one unified search entry.
-  React.useEffect(() => {
-    if (isWide || typeof document === 'undefined') return undefined
-    const onRailSearchClick = (event) => {
-      const target = event.target instanceof Element ? event.target.closest('button') : null
-      if (!target) return
-      const header = document.querySelector(DOM_ATTRS.NATIVE_HEADER)
-      const listArea = document.querySelector(DOM_ATTRS.NATIVE_LIST_AREA)
-      const railSearch = listArea?.previousElementSibling
-      if (!railSearch || railSearch === header || !railSearch.contains(target)) return
-      event.preventDefault()
-      event.stopPropagation()
-      onToggleGlobalSearch?.(globalSearchActive)
-    }
-    document.addEventListener('click', onRailSearchClick, true)
-    return () => {
-      document.removeEventListener('click', onRailSearchClick, true)
-    }
-  }, [isWide, globalSearchActive, onToggleGlobalSearch])
-
   const focusMessagesList = React.useCallback(() => {
     const firstRow = listContainerRef.current?.querySelector(`.${CLS.MSG_ROW}`)
     if (firstRow && typeof firstRow.focus === 'function') firstRow.focus()
@@ -524,10 +475,6 @@ export function WorkspaceStatus({
       return next
     })
   }, [])
-
-  const handleTriggerGlobalSearch = React.useCallback(() => {
-    onToggleGlobalSearch?.(globalSearchActive)
-  }, [onToggleGlobalSearch, globalSearchActive])
 
   // Keep relative timestamps accurate only while the Messages list is visible.
   React.useEffect(() => {
@@ -616,7 +563,6 @@ export function WorkspaceStatus({
       setAnchors({
         switcherHost: null,
         messagesHost: null,
-        globalSearchHost: null,
         listArea: null,
         header: null,
         workspaceRows: EMPTY_ITEMS,
@@ -643,19 +589,6 @@ export function WorkspaceStatus({
           header.parentElement.insertBefore(switcherHost, header)
         } else if (switcherHost.nextElementSibling !== header) {
           header.parentElement.insertBefore(switcherHost, header)
-        }
-      }
-
-      let globalSearchHost = null
-      if (header) {
-        const nativeSearchSlot = findNativeSearchSlot(header)
-        if (nativeSearchSlot) {
-          globalSearchHost = findDirectChild(nativeSearchSlot, DOM_ATTRS.GLOBAL_SEARCH_HOST)
-          if (!globalSearchHost) {
-            globalSearchHost = document.createElement('div')
-            globalSearchHost.setAttribute(DOM_ATTRS.GLOBAL_SEARCH_HOST, '')
-            nativeSearchSlot.appendChild(globalSearchHost)
-          }
         }
       }
 
@@ -692,14 +625,13 @@ export function WorkspaceStatus({
         if (
           prev.switcherHost === switcherHost
           && prev.messagesHost === messagesHost
-          && prev.globalSearchHost === globalSearchHost
           && prev.listArea === listArea
           && prev.header === header
           && sameWorkspaceRows(prev.workspaceRows, workspaceRows)
         ) {
           return prev
         }
-        return { switcherHost, messagesHost, globalSearchHost, listArea, header, workspaceRows }
+        return { switcherHost, messagesHost, listArea, header, workspaceRows }
       })
       stickyRef.current?.sync(listArea, isWide && modeRef.current === VIEW_MODE.WORKSPACES)
     }
@@ -708,7 +640,7 @@ export function WorkspaceStatus({
       if (rafId !== 0) return
       rafId = window.requestAnimationFrame(() => {
         rafId = 0
-        syncHosts()
+        measureClientPerf('workspaceStatus.syncHosts', syncHosts)
       })
     }
 
@@ -772,13 +704,6 @@ export function WorkspaceStatus({
       }),
       anchors.switcherHost,
     ),
-    canPortal && isWide && anchors.globalSearchHost && createPortal(
-      React.createElement(HeaderGlobalSearchButton, {
-        active: globalSearchActive,
-        onTrigger: handleTriggerGlobalSearch,
-      }),
-      anchors.globalSearchHost,
-    ),
     canPortal && isWide && mode === VIEW_MODE.MESSAGES && anchors.messagesHost && createPortal(
       React.createElement(MessagesView, {
         rows: projected.rows,
@@ -827,7 +752,6 @@ export function apply(ctx) {
         order: SLOT_CONFIG.ORDER,
         inject: () => ({
           openSession: sessionId => openNativeSession(ctx, sessionId),
-          onToggleGlobalSearch: currentlyActive => toggleGlobalSearchPanel(ctx, currentlyActive),
         }),
       },
       WorkspaceStatus,

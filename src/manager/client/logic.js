@@ -1335,7 +1335,7 @@ export function resolveWorkspaceChainForSession(workspaces, sessionId) {
     if (wid === groupKey) continue
     const wsPath = normalizeWorkspacePath(ws.path)
     if (!wsPath) continue
-    const prefix = wsPath === '/' ? '/' : `${wsPath}/`
+    const prefix = wsPath.endsWith('/') ? wsPath : `${wsPath}/`
     if (ownerPath.startsWith(prefix) && ownerPath !== wsPath) {
       ancestors.push({ wid, len: wsPath.length })
     }

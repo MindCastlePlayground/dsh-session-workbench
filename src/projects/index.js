@@ -115,7 +115,7 @@ export function applyProjects(ctx, moves) {
         const current = hot.inProgress(sessionId, target.id)
         if (current) return current
         const sourceProject = ctx.workspaceRegistry.list().find(project => project.path === directory)
-        const mode = ctx.get?.('sandboxPolicy')?.resolve({ session: agent.session }).mode
+        const mode = ctx.get?.('sandboxPolicy')?.resolve({ session: agent.session })?.mode
         if (mode !== 'danger-full-access') {
           const allowed = await requestApproval(ctx, agent, {
             toolName: 'workbench_session_move', callId, signal,

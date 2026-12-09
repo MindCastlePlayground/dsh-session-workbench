@@ -33,7 +33,13 @@ const HEADER_ATTRS = Object.freeze({
   PIN_HOST: 'data-dsm-hdr-pin-host',
   RENAME_HOST: 'data-dsm-hdr-rename-host',
   RENAME_EDITING: 'data-dsm-editing',
+  TITLE_CLUSTER: 'data-dsm-hdr-cluster',
+  TITLE_CLUSTER_ANCESTOR: 'data-dsm-hdr-cluster-ancestor',
+  TITLE_NAV: 'data-dsm-hdr-nav',
+  TITLE_SLOT_HOST: 'data-dsm-hdr-slot-host',
   TITLE_SCOPE: 'data-dsm-title-scope',
+  TITLE_TEXT: 'data-dsm-hdr-title',
+  TITLE_TIP_OWNED: 'data-dsm-hdr-title-tip',
   TITLE_EDITABLE: 'data-dsm-title-editable',
   TITLE_HIDDEN: 'data-dsm-title-hidden',
   SIDEBAR_COLLAPSED: 'data-sidebar-collapsed',
@@ -201,29 +207,36 @@ function activeLanguage() {
 
 const HEADER_ACTIONS_CSS = `
 [${HEADER_ATTRS.TITLE_HIDDEN}="true"]{display:none!important}
+[${HEADER_ATTRS.TITLE_CLUSTER_ANCESTOR}="true"]{min-width:0!important;max-width:none!important}
+[${HEADER_ATTRS.TITLE_CLUSTER}="true"]{min-width:0!important;max-width:none!important}
+[${HEADER_ATTRS.TITLE_NAV}="true"]{flex:0 1 auto!important;min-width:0!important;max-width:none!important}
+[${HEADER_ATTRS.TITLE_SLOT_HOST}="true"]{flex:none!important}
+[${HEADER_ATTRS.TITLE_SCOPE}="true"]:not([${HEADER_ATTRS.TITLE_NAV}="true"]){display:inline-flex!important;align-items:center;flex:0 1 auto!important;min-width:0!important;max-width:none!important}
+[${HEADER_ATTRS.TITLE_SCOPE}="true"] :has(>[${HEADER_ATTRS.TITLE_TEXT}="true"]){display:inline-flex!important;align-items:center;flex:0 1 auto!important;min-width:0!important;max-width:none!important}
+[${HEADER_ATTRS.TITLE_TEXT}="true"]{flex:0 1 auto!important;min-width:0!important;max-width:none!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 [${HEADER_ATTRS.PIN_HOST}]{display:inline-flex;align-items:center;flex:none;margin-right:-4px;-webkit-app-region:no-drag}
 [${HEADER_ATTRS.RENAME_HOST}]{display:inline-flex;align-items:center;flex:0 0 auto;min-width:0;max-width:100%;margin-left:4px;vertical-align:middle;-webkit-app-region:no-drag}
 [${HEADER_ATTRS.RENAME_HOST}][${HEADER_ATTRS.RENAME_EDITING}="true"]{flex:0 1 auto;margin-left:0}
 [${HEADER_ATTRS.TITLE_EDITABLE}="true"]{-webkit-app-region:no-drag;cursor:text}
-.dsm-hdr-pin{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:1px solid transparent;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));cursor:pointer;flex:none;-webkit-app-region:no-drag;transition:background-color 140ms ease,color 140ms ease,border-color 140ms ease,transform 80ms ease}
+.dsm-hdr-pin{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));cursor:pointer;flex:none;-webkit-app-region:no-drag;transition:background-color 140ms ease,color 140ms ease,border-color 140ms ease,transform 80ms ease}
 @media (hover:hover){.dsm-hdr-pin:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .dsm-hdr-pin:active:not(:disabled){transform:scale(.94)}
 .dsm-hdr-pin:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:1px}
 .dsm-hdr-pin:disabled{opacity:.42;cursor:not-allowed}
 .dsm-hdr-pin--active{color:var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7));background:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 15%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 38%,transparent)}
 @media (hover:hover){.dsm-hdr-pin--active:hover:not(:disabled){color:var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7));background:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 23%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 52%,transparent)}}
-.dsm-hdr-rename-trigger{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));opacity:.72;cursor:pointer;flex:none;-webkit-app-region:no-drag;transition:background-color 140ms ease,color 140ms ease,opacity 140ms ease,transform 80ms ease}
+.dsm-hdr-rename-trigger{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));opacity:.72;cursor:pointer;flex:none;-webkit-app-region:no-drag;transition:background-color 140ms ease,color 140ms ease,opacity 140ms ease,transform 80ms ease}
 .dsm-hdr-rename-trigger--hover{opacity:1;color:var(--dsw-alias-label-secondary)}
 @media (hover:hover){.dsm-hdr-rename-trigger:hover:not(:disabled){opacity:1;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .dsm-hdr-rename-trigger:active:not(:disabled){transform:scale(.94)}
 .dsm-hdr-rename-trigger:focus-visible{opacity:1;outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:1px}
 .dsm-hdr-rename-trigger:disabled{opacity:.38;cursor:not-allowed}
 .dsm-hdr-rename-trigger svg{flex:none;display:block}
-.dsm-hdr-rename-bar{display:inline-flex;align-items:center;gap:2px;height:28px;max-width:min(340px,42vw);padding:0 2px 0 8px;box-sizing:border-box;border-radius:var(--dsw-radius-md,8px);border:1px solid color-mix(in srgb,var(--dsw-alias-border-l3) 90%,transparent);background:var(--dsw-alias-bg-layer-1);box-shadow:0 1px 4px rgb(0 0 0/.08);-webkit-app-region:no-drag;transition:border-color 140ms ease,box-shadow 140ms ease,background-color 140ms ease}
+.dsm-hdr-rename-bar{display:inline-flex;align-items:center;gap:2px;height:32px;max-width:min(760px,62vw,100%);padding:0 3px 0 9px;box-sizing:border-box;border-radius:var(--dsw-radius-md,8px);border:1px solid color-mix(in srgb,var(--dsw-alias-border-l3) 90%,transparent);background:var(--dsw-alias-bg-layer-1);box-shadow:0 1px 4px rgb(0 0 0/.08);-webkit-app-region:no-drag;transition:border-color 140ms ease,box-shadow 140ms ease,background-color 140ms ease}
 .dsm-hdr-rename-bar--focus{border-color:var(--dsw-alias-state-business-primary,#4f6ef7);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 18%,transparent)}
-.dsm-hdr-rename-input{appearance:none;min-width:56px;max-width:220px;height:22px;padding:0 4px 0 0;margin:0;border:0;outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-weight:500;line-height:20px;flex:1 1 auto}
+.dsm-hdr-rename-input{appearance:none;min-width:56px;max-width:min(680px,56vw);height:24px;padding:0 4px 0 0;margin:0;border:0;outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;font-weight:500;line-height:22px;flex:1 1 auto}
 .dsm-hdr-rename-input::placeholder{color:var(--dsw-alias-label-tertiary);font-weight:400}
-.dsm-hdr-rename-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);line-height:1;cursor:pointer;flex:none;transition:background-color 120ms ease,color 120ms ease,transform 80ms ease}
+.dsm-hdr-rename-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);line-height:1;cursor:pointer;flex:none;transition:background-color 120ms ease,color 120ms ease,transform 80ms ease}
 @media (hover:hover){.dsm-hdr-rename-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .dsm-hdr-rename-btn:active:not(:disabled){transform:scale(.94)}
 .dsm-hdr-rename-btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
@@ -231,22 +244,24 @@ const HEADER_ACTIONS_CSS = `
 .dsm-hdr-rename-btn svg{flex:none;display:block}
 .dsm-hdr-rename-btn--save{background:var(--dsw-alias-state-business-primary,#4f6ef7);color:var(--dsw-alias-label-primary-foreground,#fff)}
 @media (hover:hover){.dsm-hdr-rename-btn--save:hover:not(:disabled){filter:brightness(1.08);background:var(--dsw-alias-state-business-primary,#4f6ef7);color:var(--dsw-alias-label-primary-foreground,#fff)}}
-.dsm-hdr-rename-cancel{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);line-height:1;cursor:pointer;flex:none;transition:background-color 120ms ease,color 120ms ease,transform 80ms ease}
+.dsm-hdr-rename-cancel{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);line-height:1;cursor:pointer;flex:none;transition:background-color 120ms ease,color 120ms ease,transform 80ms ease}
 @media (hover:hover){.dsm-hdr-rename-cancel:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .dsm-hdr-rename-cancel:active:not(:disabled){transform:scale(.94)}
 .dsm-hdr-rename-cancel:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
 .dsm-hdr-rename-cancel:disabled{opacity:.4;cursor:not-allowed}
 .dsm-hdr-rename-cancel svg{flex:none;display:block}
-.dsm-hdr-acts{display:inline-flex;align-items:center;height:28px;padding:2px;gap:2px;box-sizing:border-box;flex:none;border-radius:var(--dsw-radius-sm,8px);border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l2) 85%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 68%,transparent);-webkit-app-region:no-drag}
-.dsm-hdr-idchip{appearance:none;position:relative;display:inline-flex;align-items:center;gap:3px;height:22px;max-width:96px;padding:0 6px;border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l2) 90%,transparent);border-radius:6px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)) 80%,transparent);color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;overflow:hidden;cursor:pointer;flex:none;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease}
+.dsm-hdr-shell{display:inline-flex;align-items:center;gap:6px;flex:none;-webkit-app-region:no-drag}
+.dsm-hdr-meta{display:inline-flex;align-items:center;gap:5px;flex:none;-webkit-app-region:no-drag}
+.dsm-hdr-acts{display:inline-flex;align-items:center;height:32px;padding:2px;gap:2px;box-sizing:border-box;flex:none;border-radius:var(--dsw-radius-sm,8px);border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l2) 85%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 68%,transparent);-webkit-app-region:no-drag}
+.dsm-hdr-idchip{appearance:none;position:relative;display:inline-flex;align-items:center;gap:3.5px;height:26px;max-width:104px;padding:0 8px;border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l2) 90%,transparent);border-radius:7px;background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)) 80%,transparent);color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap;overflow:hidden;cursor:pointer;flex:none;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease}
 .dsm-hdr-idchip:hover,.dsm-hdr-idchip:focus-visible{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l3);color:var(--dsw-alias-label-primary)}
 .dsm-hdr-idchip:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:-1px}
 .dsm-hdr-idchip:active{transform:scale(.97)}
 .dsm-hdr-idchip--copied{color:var(--dsw-alias-state-success-primary,#16a34a);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent)}
 .dsm-hdr-idchip-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsm-hdr-size{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border-radius:6px;border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l1,var(--dsw-alias-border-l2)) 85%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)) 55%,transparent);color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1;white-space:nowrap;flex:none;cursor:default}
-.dsm-hdr-act{appearance:none;position:relative;display:inline-flex;align-items:center;justify-content:center;gap:2px;width:24px;height:22px;padding:0;border:0;border-radius:calc(var(--dsw-radius-sm,8px) - 2px);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;flex:none;transition:background-color 140ms ease,color 140ms ease,box-shadow 140ms ease,transform 80ms ease}
-.dsm-hdr-act--menu{width:auto;padding:0 5px 0 6px}
+.dsm-hdr-size{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;border-radius:7px;border:.5px solid color-mix(in srgb,var(--dsw-alias-border-l1,var(--dsw-alias-border-l2)) 85%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1)) 55%,transparent);color:var(--dsw-alias-label-tertiary);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1;white-space:nowrap;flex:none;cursor:default}
+.dsm-hdr-act{appearance:none;position:relative;display:inline-flex;align-items:center;justify-content:center;gap:3px;width:28px;height:26px;padding:0;border:0;border-radius:calc(var(--dsw-radius-sm,8px) - 2px);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;flex:none;transition:background-color 140ms ease,color 140ms ease,box-shadow 140ms ease,transform 80ms ease}
+.dsm-hdr-act--menu{width:auto;padding:0 6px 0 7px}
 @media (hover:hover){.dsm-hdr-act:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .dsm-hdr-act:active:not(:disabled){transform:scale(.95)}
 .dsm-hdr-act:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:-1px;z-index:1}
@@ -255,7 +270,7 @@ const HEADER_ACTIONS_CSS = `
 .dsm-hdr-chev{opacity:.68;transition:transform 140ms ease,opacity 140ms ease}
 .dsm-hdr-act--open{background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover));color:var(--dsw-alias-label-primary)}
 .dsm-hdr-act--open .dsm-hdr-chev{transform:rotate(180deg);opacity:1}
-.dsm-hdr-sep{width:.5px;height:13px;margin:0 2px;background:color-mix(in srgb,var(--dsw-alias-border-l2) 95%,transparent);flex:none;pointer-events:none}
+.dsm-hdr-sep{width:.5px;height:15px;margin:0 2px;background:color-mix(in srgb,var(--dsw-alias-border-l2) 95%,transparent);flex:none;pointer-events:none}
 .dsm-hdr-act--unread{color:var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7));background:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 12%,transparent)}
 @media (hover:hover){.dsm-hdr-act--unread:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 19%,transparent);color:var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7))}}
 .dsm-hdr-act--archived{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#eab308) 68%,var(--dsw-alias-label-primary));background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#eab308) 14%,transparent)}
@@ -282,11 +297,13 @@ const HEADER_ACTIONS_CSS = `
 .dsm-hdr-pop-note{padding:9px 10px;font-size:12px;color:var(--dsw-alias-label-tertiary);line-height:1.45;display:flex;align-items:center;gap:7px}
 .dsm-hdr-pop-err{color:var(--dsw-alias-state-error-primary,#ef4444)}
 @container (max-width:540px){
-  .dsm-hdr-act{width:22px}
-  .dsm-hdr-act--menu{padding:0 4px}
+  .dsm-hdr-shell{gap:4px}
+  .dsm-hdr-meta{gap:4px}
+  .dsm-hdr-act{width:26px}
+  .dsm-hdr-act--menu{padding:0 5px}
   .dsm-hdr-sep{margin:0 1px}
-  .dsm-hdr-idchip{max-width:92px;padding:0 5px}
-  .dsm-hdr-size{padding:0 5px}
+  .dsm-hdr-idchip{max-width:96px;padding:0 6px}
+  .dsm-hdr-size{padding:0 6px}
 }
 @keyframes dsm-reveal-flash{
   0%{background-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 20%,transparent);box-shadow:inset 0 0 0 1.5px var(--dsw-alias-state-business-primary,#4f6ef7)}
@@ -304,7 +321,7 @@ const HEADER_ACTIONS_CSS = `
 
 function PinIcon({ pinned }) {
   return (
-    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="15.5" height="15.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path
         d="M9.7 2.4l3.9 3.9-.9.9c-.55.55-1.3.7-1.95.44l-2.3 2.3.3 1.9-.75.75L5.8 10.4 2.7 13.5l-.4-.4 3.1-3.1L3.2 7.8l.75-.75 1.9.3 2.3-2.3c-.26-.65-.11-1.4.44-1.95l.91-.7z"
         fill={pinned ? 'currentColor' : 'none'}
@@ -319,14 +336,14 @@ function PinIcon({ pinned }) {
 
 function RenameIcon() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path d="M8.6 2.8H3.8c-.83 0-1.5.67-1.5 1.5v7.9c0 .83.67 1.5 1.5 1.5h7.9c.83 0 1.5-.67 1.5-1.5V7.4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M11.6 2.4l2 2-5.4 5.4-2.4.4.4-2.4 5.4-5.4z" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
 
-function CheckIcon({ size = 12 }) {
+function CheckIcon({ size = 14 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path d="M3.2 8.4l3.1 3.1 6.5-6.6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
@@ -334,7 +351,7 @@ function CheckIcon({ size = 12 }) {
   )
 }
 
-function CloseIcon({ size = 12 }) {
+function CloseIcon({ size = 14 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
@@ -344,7 +361,7 @@ function CloseIcon({ size = 12 }) {
 
 function HashIdIcon() {
   return (
-    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path d="M6.2 2.6L4.6 13.4M11.4 2.6L9.8 13.4M2.8 5.8h10.8M2.4 10.2h10.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   )
@@ -352,7 +369,7 @@ function HashIdIcon() {
 
 function StorageDiskIcon() {
   return (
-    <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <ellipse cx="8" cy="4" rx="5.2" ry="1.8" stroke="currentColor" strokeWidth="1.3" />
       <path d="M2.8 4v8c0 1 2.33 1.8 5.2 1.8s5.2-.8 5.2-1.8V4" stroke="currentColor" strokeWidth="1.3" />
       <path d="M2.8 8c0 1 2.33 1.8 5.2 1.8s5.2-.8 5.2-1.8" stroke="currentColor" strokeWidth="1.2" />
@@ -362,7 +379,7 @@ function StorageDiskIcon() {
 
 function UnreadIcon({ unread }) {
   return (
-    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="15.5" height="15.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path d="M9.6 3.2H3.6c-.83 0-1.5.67-1.5 1.5v6.6c0 .83.67 1.5 1.5 1.5h8.8c.83 0 1.5-.67 1.5-1.5V7.1" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M2.5 4.8l5.1 3.7c.24.17.56.17.8 0l2.1-1.52" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
       <circle cx="12.7" cy="3.8" r="2.1" fill={unread ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={unread ? '0' : '1.3'} />
@@ -372,7 +389,7 @@ function UnreadIcon({ unread }) {
 
 function GpsLocateIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <circle cx="8" cy="8" r="4.5" stroke="currentColor" strokeWidth="1.35" />
       <circle cx="8" cy="8" r="1.5" fill="currentColor" />
       <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
@@ -383,7 +400,7 @@ function GpsLocateIcon() {
 function ArchiveIcon({ archived }) {
   if (archived) {
     return (
-      <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <svg width="15.5" height="15.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
         <rect x="2" y="2.5" width="12" height="2.8" rx="0.9" stroke="currentColor" strokeWidth="1.35" />
         <path d="M3.2 5.3v7.2c0 .66.54 1.2 1.2 1.2h7.2c.66 0 1.2-.54 1.2-1.2V5.3" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
         <path d="M8 11.4V7.6M6.3 9.2L8 7.5l1.7 1.7" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
@@ -391,7 +408,7 @@ function ArchiveIcon({ archived }) {
     )
   }
   return (
-    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="15.5" height="15.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <rect x="2" y="2.5" width="12" height="2.8" rx="0.9" stroke="currentColor" strokeWidth="1.35" />
       <path d="M3.2 5.3v7.2c0 .66.54 1.2 1.2 1.2h7.2c.66 0 1.2-.54 1.2-1.2V5.3" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M6.4 8.7h3.2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
@@ -401,7 +418,7 @@ function ArchiveIcon({ archived }) {
 
 function MoveSessionIcon() {
   return (
-    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="15.5" height="15.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path d="M2.2 4.6c0-.83.67-1.5 1.5-1.5h2.7l1.3 1.3h4.6c.83 0 1.5.67 1.5 1.5v5.6c0 .83-.67 1.5-1.5 1.5H3.7c-.83 0-1.5-.67-1.5-1.5V4.6z" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M6.1 8.8h3.8M8.4 7.3L10 8.8l-1.6 1.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
@@ -410,7 +427,7 @@ function MoveSessionIcon() {
 
 function TrashIcon() {
   return (
-    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="15.5" height="15.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path d="M2.8 4.4h10.4M6 4.4V3.1c0-.44.36-.8.8-.8h2.4c.44 0 .8.36.8.8v1.3" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M4.2 4.4l.65 8.1c.05.68.62 1.2 1.3 1.2h3.7c.68 0 1.25-.52 1.3-1.2l.65-8.1" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M6.7 7.1v3.8M9.3 7.1v3.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
@@ -420,7 +437,7 @@ function TrashIcon() {
 
 function QuestionIcon() {
   return (
-    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="15.5" height="15.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path d="M5.7 5.7a2.35 2.35 0 1 1 3.7 1.93c-.76.53-1.3.98-1.3 1.97v.4" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" />
       <circle cx="8.1" cy="12.6" r="1.05" fill="currentColor" />
     </svg>
@@ -429,13 +446,13 @@ function QuestionIcon() {
 
 function ChevronDownIcon() {
   return (
-    <svg className="dsm-hdr-chev" width="9" height="9" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false">
+    <svg className="dsm-hdr-chev" width="10.5" height="10.5" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false">
       <path d="M2.8 4.4L6 7.6l3.2-3.2" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
 
-function SpinnerIcon({ size = 13 }) {
+function SpinnerIcon({ size = 15 }) {
   return (
     <svg className="dsm-hdr-spin" width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeOpacity="0.24" strokeWidth="1.5" />
@@ -450,7 +467,7 @@ function estimateInputCh(text) {
   for (const ch of s) {
     units += ch.charCodeAt(0) > 255 ? 1.85 : 1
   }
-  return Math.max(7, Math.min(26, Math.ceil(units + 1)))
+  return Math.max(7, Math.min(72, Math.ceil(units + 1)))
 }
 
 function escapeAttrVal(value) {
@@ -1171,6 +1188,32 @@ export function installHeaderActionsIntegration(ctx, {
         return undefined
       }
 
+      let slotHost = toolbar
+      while (slotHost.parentElement && slotHost.parentElement !== titleCluster) {
+        slotHost = slotHost.parentElement
+      }
+      if (slotHost.parentElement !== titleCluster) slotHost = null
+
+      const clusterAncestors = []
+      const pendingAncestors = []
+      let anc = titleCluster.parentElement
+      let ancDepth = 0
+      while (anc && anc !== document.body && anc !== document.documentElement && ancDepth < 4) {
+        const isHeaderRoot = anc.tagName === 'HEADER' || (typeof anc.getAttribute === 'function' && anc.getAttribute('role') === 'banner')
+        if (isHeaderRoot) {
+          clusterAncestors.push(...pendingAncestors)
+          break
+        }
+        pendingAncestors.push(anc)
+        anc = anc.parentElement
+        ancDepth += 1
+      }
+
+      titleCluster.setAttribute(HEADER_ATTRS.TITLE_CLUSTER, 'true')
+      navEl.setAttribute(HEADER_ATTRS.TITLE_NAV, 'true')
+      if (slotHost) slotHost.setAttribute(HEADER_ATTRS.TITLE_SLOT_HOST, 'true')
+      for (const el of clusterAncestors) el.setAttribute(HEADER_ATTRS.TITLE_CLUSTER_ANCESTOR, 'true')
+
       const pinHost = document.createElement('span')
       pinHost.setAttribute(HEADER_ATTRS.PIN_HOST, 'true')
       titleCluster.insertBefore(pinHost, navEl)
@@ -1199,8 +1242,13 @@ export function installHeaderActionsIntegration(ctx, {
         }
         if (currentTitleSpan) {
           currentTitleSpan.removeEventListener('click', onTitleClick)
+          currentTitleSpan.removeAttribute(HEADER_ATTRS.TITLE_TEXT)
           currentTitleSpan.removeAttribute(HEADER_ATTRS.TITLE_HIDDEN)
           currentTitleSpan.removeAttribute(HEADER_ATTRS.TITLE_EDITABLE)
+          if (currentTitleSpan.getAttribute(HEADER_ATTRS.TITLE_TIP_OWNED) === 'true') {
+            currentTitleSpan.removeAttribute('title')
+            currentTitleSpan.removeAttribute(HEADER_ATTRS.TITLE_TIP_OWNED)
+          }
         }
         if (renameHost.parentNode) renameHost.remove()
         currentScope = null
@@ -1224,6 +1272,7 @@ export function installHeaderActionsIntegration(ctx, {
           currentTitleSpan = titleSpan
           titleSpanRef.current = titleSpan
           currentScope.setAttribute(HEADER_ATTRS.TITLE_SCOPE, 'true')
+          currentTitleSpan.setAttribute(HEADER_ATTRS.TITLE_TEXT, 'true')
           const hostParent = titleSpan.parentElement || currentScope
           hostParent.insertBefore(renameHost, titleSpan.nextSibling)
           currentScope.addEventListener('mouseenter', onEnter)
@@ -1246,6 +1295,10 @@ export function installHeaderActionsIntegration(ctx, {
         if (obs) obs.disconnect()
         detachScope()
         if (pinHost.parentNode) pinHost.remove()
+        titleCluster.removeAttribute(HEADER_ATTRS.TITLE_CLUSTER)
+        navEl.removeAttribute(HEADER_ATTRS.TITLE_NAV)
+        if (slotHost) slotHost.removeAttribute(HEADER_ATTRS.TITLE_SLOT_HOST)
+        for (const el of clusterAncestors) el.removeAttribute(HEADER_ATTRS.TITLE_CLUSTER_ANCESTOR)
         setPinHostEl(null)
         setRenameHostEl(null)
       }
@@ -1281,6 +1334,27 @@ export function installHeaderActionsIntegration(ctx, {
         span.removeAttribute(HEADER_ATTRS.TITLE_EDITABLE)
       }
     }, [renameHostEl, canInlineRename, hasRenameAccess])
+
+    useLayoutEffect(() => {
+      const span = titleSpanRef.current
+      if (!span) return undefined
+      const owned = span.getAttribute(HEADER_ATTRS.TITLE_TIP_OWNED) === 'true'
+      const existing = span.getAttribute('title')
+      const tipText = displayTitle || String(span.textContent || '').trim()
+      if (tipText && (!existing || owned)) {
+        span.setAttribute('title', tipText)
+        span.setAttribute(HEADER_ATTRS.TITLE_TIP_OWNED, 'true')
+      } else if (!tipText && owned) {
+        span.removeAttribute('title')
+        span.removeAttribute(HEADER_ATTRS.TITLE_TIP_OWNED)
+      }
+      return () => {
+        if (span.getAttribute(HEADER_ATTRS.TITLE_TIP_OWNED) === 'true') {
+          span.removeAttribute('title')
+          span.removeAttribute(HEADER_ATTRS.TITLE_TIP_OWNED)
+        }
+      }
+    }, [renameHostEl, displayTitle])
 
     const notifyUser = useCallback((msg, kind = 'ok', action) => {
       if (typeof notify === 'function') notify(msg, kind, action)
@@ -1859,7 +1933,7 @@ export function installHeaderActionsIntegration(ctx, {
         : copy.renameButtonTooltip
     const renameSaveTooltip = renameDirty ? copy.renameSaveTooltip : copy.renameSaveDisabledTooltip
     const renameInputWidth = editBaseWidthPx && !renameDirty
-      ? `${Math.max(56, Math.min(220, editBaseWidthPx + 4))}px`
+      ? `${Math.max(56, Math.min(680, editBaseWidthPx + 4))}px`
       : `${estimateInputCh(titleDraft || displayTitle)}ch`
 
     const pinButtonNode = (
@@ -1931,7 +2005,7 @@ export function installHeaderActionsIntegration(ctx, {
           onMouseDown={(e) => e.preventDefault()}
           onClick={handleRenameActionBtn}
         >
-          {titleSaving ? <SpinnerIcon size={11} /> : <CheckIcon size={12} />}
+          {titleSaving ? <SpinnerIcon size={13} /> : <CheckIcon size={14} />}
         </button>
         <button
           type="button"
@@ -1946,7 +2020,7 @@ export function installHeaderActionsIntegration(ctx, {
             cancelInlineRename()
           }}
         >
-          <CloseIcon size={12} />
+          <CloseIcon size={14} />
         </button>
       </span>
     ) : (
@@ -1971,40 +2045,41 @@ export function installHeaderActionsIntegration(ctx, {
           ? createPortal(inlineRenameBarNode, renameHostEl)
           : null}
 
-        <div ref={toolbarRef} className="dsm-hdr-acts" role="group" aria-label={copy.groupLabel}>
-          {!pinHostEl && pinButtonNode}
-
-          {/* Group 1: Identity & Disk Footprint */}
-          <button
-            ref={idChipRef}
-            type="button"
-            data-dsm-hdr-act="session-id"
-            className={'dsm-hdr-idchip' + (copied ? ' dsm-hdr-idchip--copied' : '')}
-            aria-label={`${sid} - ${copy.sessionIdHoverHint}`}
-            onMouseEnter={() => setIdHovered(true)}
-            onMouseLeave={() => setIdHovered(false)}
-            onFocus={() => setIdHovered(true)}
-            onBlur={() => setIdHovered(false)}
-            onClick={handleSessionIdClick}
-          >
-            {copied ? <CheckIcon size={11} /> : <HashIdIcon />}
-            <span className="dsm-hdr-idchip-txt">{idParts.prefix}</span>
-          </button>
-
-          {sizeLabel && (
-            <span
-              data-dsm-hdr-meta="size"
-              className="dsm-hdr-size"
-              title={`${copy.storageTitlePrefix}${sizeLabel} (${Number(sizeBytes).toLocaleString()} B)`}
+        <div className="dsm-hdr-shell">
+          {/* Standalone Identity & Disk Footprint outside action toolbar frame */}
+          <div className="dsm-hdr-meta">
+            <button
+              ref={idChipRef}
+              type="button"
+              data-dsm-hdr-act="session-id"
+              className={'dsm-hdr-idchip' + (copied ? ' dsm-hdr-idchip--copied' : '')}
+              aria-label={`${sid} - ${copy.sessionIdHoverHint}`}
+              onMouseEnter={() => setIdHovered(true)}
+              onMouseLeave={() => setIdHovered(false)}
+              onFocus={() => setIdHovered(true)}
+              onBlur={() => setIdHovered(false)}
+              onClick={handleSessionIdClick}
             >
-              <StorageDiskIcon />
-              <span>{sizeLabel}</span>
-            </span>
-          )}
+              {copied ? <CheckIcon size={12} /> : <HashIdIcon />}
+              <span className="dsm-hdr-idchip-txt">{idParts.prefix}</span>
+            </button>
 
-          <span className="dsm-hdr-sep" aria-hidden="true" />
+            {sizeLabel && (
+              <span
+                data-dsm-hdr-meta="size"
+                className="dsm-hdr-size"
+                title={`${copy.storageTitlePrefix}${sizeLabel} (${Number(sizeBytes).toLocaleString()} B)`}
+              >
+                <StorageDiskIcon />
+                <span>{sizeLabel}</span>
+              </span>
+            )}
+          </div>
 
-          {/* Group 2: State & Navigation */}
+          <div ref={toolbarRef} className="dsm-hdr-acts" role="group" aria-label={copy.groupLabel}>
+            {!pinHostEl && pinButtonNode}
+
+            {/* Group 1: State & Navigation */}
           <button
             type="button"
             data-dsm-hdr-act="unread"
@@ -2079,6 +2154,7 @@ export function installHeaderActionsIntegration(ctx, {
           >
             {deleteBusy ? <SpinnerIcon /> : (deleteArmed ? <QuestionIcon /> : <TrashIcon />)}
           </button>
+          </div>
         </div>
 
         <AnchorFloatPill

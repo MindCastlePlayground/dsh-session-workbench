@@ -24,10 +24,10 @@ function sourceRequest(session) {
   const events = session.snapshotEvents()
   const currentTurn = events.findLastIndex(event => event.type === 'turn/start')
   const event = events.slice(currentTurn + 1).find(event => event.type === 'user/message'
-    && (event.data.source.kind === 'user' || event.data.source.kind === 'agent-message'
-      || event.data.source.kind === CONTINUATION))
-  const source = event?.data.source
-  return source?.requestId ?? source?.rpcId ?? event?.data.id ?? null
+    && (event.data?.source?.kind === 'user' || event.data?.source?.kind === 'agent-message'
+      || event.data?.source?.kind === CONTINUATION))
+  const source = event?.data?.source
+  return source?.requestId ?? source?.rpcId ?? event?.data?.id ?? null
 }
 
 async function exists(path) {
@@ -81,7 +81,7 @@ export function createHotRelocation(ctx, moves) {
     const temporary = `${target}.${randomUUID()}.tmp`
     try {
       await writeFile(temporary, JSON.stringify(next), { flag: 'wx', mode: 0o600, flush: true })
-      await rename(temporary, target)
+      await retry(() => rename(temporary, target), err => err?.code === 'EPERM' || err?.code === 'EBUSY')
     } finally {
       await rm(temporary, { force: true }).catch(() => {})
     }

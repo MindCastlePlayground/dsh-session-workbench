@@ -10,7 +10,7 @@ import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 // v1 is the first saved-filters schema. Unlike tags.json (which starts at v4
 // to dodge star's v3) this document lives in its own file and can begin
@@ -123,8 +123,9 @@ export function createSavedFilters(options = {}) {
   }
 
   async function write(store) {
-    await mkdir(dir, { recursive: true })
-    const tmp = join(dir, `.saved-filters-${process.pid}-${Date.now()}.tmp`)
+    const targetDir = dirname(indexPath)
+    await mkdir(targetDir, { recursive: true })
+    const tmp = join(targetDir, `.saved-filters-${process.pid}-${Date.now()}.tmp`)
     await writeFile(tmp, JSON.stringify(normalizeFilterStore(store), null, 2), { encoding: 'utf8', mode: 0o600 })
     await rename(tmp, indexPath)
   }

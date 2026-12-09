@@ -11,7 +11,7 @@ export function failure(code, message) {
 }
 
 export function register(ctx, name, description, properties, required, run, options = {}) {
-  ctx.tools.register({
+  const dispose = ctx.tools.register({
     name: `workbench_${name}`,
     description,
     parameters: { type: 'object', properties, required, additionalProperties: false },
@@ -31,6 +31,10 @@ export function register(ctx, name, description, properties, required, run, opti
       return run(args, caller, signal, runtime)
     },
   })
+  if (typeof dispose === 'function' && typeof ctx.effect === 'function') {
+    ctx.effect(() => dispose, `session-workbench: tool workbench_${name}`)
+  }
+  return dispose
 }
 
 function validate(args, properties, required) {

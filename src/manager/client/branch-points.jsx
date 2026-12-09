@@ -128,7 +128,7 @@ function findMainChatRow(nodeKey) {
       if (row.closest('[data-sidebar-right-tab]')) continue
       return row
     }
-    return rows[0] || null
+    return null
   } catch (e) {
     return null
   }
@@ -178,6 +178,7 @@ export function installBranchPointsIntegration(ctx, {
     controller: null,
     pendingRefresh: false,
     slotKeys: new Set(),
+    slotKeyCounts: new Map(),
     pendingJump: null,
     listeners: new Set(),
   }
@@ -214,6 +215,7 @@ export function installBranchPointsIntegration(ctx, {
     store.error = null
     store.pendingRefresh = false
     store.slotKeys.clear()
+    store.slotKeyCounts.clear()
     if (sid == null) store.pendingJump = null
     removeAllDomAnchors()
     emit()
@@ -242,6 +244,7 @@ export function installBranchPointsIntegration(ctx, {
       store.points = []
       store.unanchored = []
       store.slotKeys.clear()
+    store.slotKeyCounts.clear()
       removeAllDomAnchors()
     }
     emit()
@@ -279,10 +282,25 @@ export function installBranchPointsIntegration(ctx, {
 
   const registerSlotKey = (sid, key) => {
     if (!key || store.sessionId !== String(sid)) return () => {}
-    store.slotKeys.add(key)
-    emit()
+    const sidStr = String(sid)
+    const nextCount = (store.slotKeyCounts.get(key) || 0) + 1
+    store.slotKeyCounts.set(key, nextCount)
+    if (nextCount === 1) {
+      store.slotKeys.add(key)
+      emit()
+    }
+    let released = false
     return () => {
-      if (store.slotKeys.delete(key)) emit()
+      if (released) return
+      released = true
+      if (store.sessionId !== sidStr) return
+      const cur = store.slotKeyCounts.get(key) || 0
+      if (cur <= 1) {
+        store.slotKeyCounts.delete(key)
+        if (store.slotKeys.delete(key)) emit()
+      } else {
+        store.slotKeyCounts.set(key, cur - 1)
+      }
     }
   }
 
@@ -412,8 +430,14 @@ export function installBranchPointsIntegration(ctx, {
       return registerSlotKey(sid, pointKey)
     }, [sid, pointKey])
 
+    const hasVisiblePoint = Boolean(matchedPoint && Array.isArray(matchedPoint.children) && matchedPoint.children.length > 0)
+
     useEffect(() => {
-      if (!open) return undefined
+      if (!hasVisiblePoint && open) setOpen(false)
+    }, [hasVisiblePoint, open])
+
+    useEffect(() => {
+      if (!open || !hasVisiblePoint) return undefined
       const place = () => {
         const btn = btnRef.current
         if (!btn) return
@@ -447,9 +471,9 @@ export function installBranchPointsIntegration(ctx, {
         window.removeEventListener('resize', place)
         window.removeEventListener('scroll', place, true)
       }
-    }, [open])
+    }, [open, hasVisiblePoint])
 
-    if (!matchedPoint || !Array.isArray(matchedPoint.children) || !matchedPoint.children.length) return null
+    if (!hasVisiblePoint) return null
     const sourceCwd = typeof getSessionCwd === 'function' ? getSessionCwd(sid) : null
     const count = matchedPoint.children.length
     const trayId = `dsm-bp-slot-${pointKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`
@@ -808,12 +832,24 @@ export function installBranchPointsIntegration(ctx, {
         })
       }
 
-      syncDom()
-      const scopeEl = findConversationScope(order)
-      if (scopeEl && typeof MutationObserver === 'function' && partitioned.domAnchored.length > 0) {
-        obs = new MutationObserver(scheduleSync)
-        obs.observe(scopeEl, { childList: true, subtree: true })
+      let obsTarget = null
+      const ensureObserver = () => {
+        if (typeof MutationObserver !== 'function' || partitioned.domAnchored.length === 0) return
+        const nextScope = findConversationScope(order) || (typeof document !== 'undefined' ? document.body : null)
+        if (!nextScope || nextScope === obsTarget) return
+        if (obs) {
+          try { obs.disconnect() } catch (e) {}
+        }
+        obsTarget = nextScope
+        obs = new MutationObserver(() => {
+          ensureObserver()
+          scheduleSync()
+        })
+        obs.observe(nextScope, { childList: true, subtree: true })
       }
+
+      syncDom()
+      ensureObserver()
 
       return () => {
         if (raf) cancelAnimationFrame(raf)
@@ -825,9 +861,18 @@ export function installBranchPointsIntegration(ctx, {
       }
     }, [sid, partitioned.domAnchored, order])
 
+    const totalBranchChildren =
+      activeData.points.reduce((sum, p) => sum + ((p && Array.isArray(p.children) ? p.children.length : 0)), 0) +
+      activeData.unanchored.length
+    const hasVisibleHeader = Boolean(sid && store.sessionId === sid && (totalBranchChildren > 0 || store.status === 'error'))
+
+    useEffect(() => {
+      if (!hasVisibleHeader && open) setOpen(false)
+    }, [hasVisibleHeader, open])
+
     // Popover placement & dismissal.
     useEffect(() => {
-      if (!open) return undefined
+      if (!open || !hasVisibleHeader) return undefined
       const place = () => {
         const btn = btnRef.current
         if (!btn) return
@@ -858,14 +903,9 @@ export function installBranchPointsIntegration(ctx, {
         document.removeEventListener('keydown', onKey)
         window.removeEventListener('resize', place)
       }
-    }, [open])
+    }, [open, hasVisibleHeader])
 
-    if (!sid || store.sessionId !== sid) return null
-
-    const totalBranchChildren =
-      activeData.points.reduce((sum, p) => sum + ((p && Array.isArray(p.children) ? p.children.length : 0)), 0) +
-      activeData.unanchored.length
-    if (totalBranchChildren === 0 && store.status !== 'error') return null
+    if (!hasVisibleHeader) return null
 
     const unresolvedCount =
       activeData.unanchored.length +

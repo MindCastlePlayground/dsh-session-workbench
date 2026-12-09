@@ -53,7 +53,6 @@ const {
 } = await import('../src/workspace-status/timestamps-projection.js')
 const { MESSAGE_GROUP, projectActivity } = await import('../src/workspace-status/activity.js')
 const {
-  HeaderGlobalSearchButton,
   MessagesView,
   partitionMessageRows,
 } = await import('../src/workspace-status/messages-view.js')
@@ -274,21 +273,11 @@ test('MessagesView renders Running, Waiting, Completed (unread first) and collap
   assert.ok(collectText(toggleBtn).includes('展开已读已完成'))
 })
 
-test('BASE_WORKBENCH_CSS freezes upper sidebar down to listArea and replaces native workspace search button', () => {
+test('BASE_WORKBENCH_CSS freezes upper sidebar down to listArea and leaves native workspace search untouched', () => {
   assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-scrollport\]\{[^}]*overflow:hidden!important;container-type:normal!important;grid-template-rows:8px max-content 2px minmax\(0,1fr\)!important/)
   assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-scrollport\] \[data-sidebar-list-area\]\{[^}]*overflow-y:auto!important/)
-  assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-workspace-header\]>div:has\(>div>input\)>:not\(\[data-dswb-global-search-host\]\)\{display:none!important\}/)
+  assert.doesNotMatch(BASE_WORKBENCH_CSS, /data-dswb-global-search-host/)
   assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-list-area\]:not\(\[data-dswb-view="messages"\]\) \[data-dswb-messages-host\]\{display:none!important\}/)
   assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-list-area\]\[data-dswb-view="messages"\] \[data-dswb-messages-host\]\{[^}]*display:flex;flex-direction:column;min-height:100%/)
   assert.ok(BASE_WORKBENCH_CSS.includes(`.${CLS.MSG_READ_TOGGLE}`))
-  assert.ok(BASE_WORKBENCH_CSS.includes(`.${CLS.HEADER_SEARCH_BTN}`))
-
-  setBridgeIndexActive(false)
-  setBridgeSearchMounts(0)
-  setBridgePoller(null)
-  assert.deepEqual(getBridgeSearchState(), { active: false, searchMounts: 0 })
-
-  const btn = renderWithLanguage('zh-CN', () => HeaderGlobalSearchButton({ active: true, onTrigger: () => {} }))
-  assert.equal(btn.props['data-active'], 'true')
-  assert.equal(btn.props['aria-pressed'], 'true')
 })

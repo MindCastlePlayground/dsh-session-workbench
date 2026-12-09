@@ -38,8 +38,6 @@ export const DOM_ATTRS = Object.freeze({
   STICKY_STUCK: 'data-dswb-sticky-stuck',
   STICKY_COVERED: 'data-dswb-sticky-covered',
   STICKY_SECTION: 'data-dswb-sticky-section',
-  GLOBAL_SEARCH_HOST: 'data-dswb-global-search-host',
-  GLOBAL_SEARCH_BTN: 'data-dswb-global-search-btn',
   READ_COLLAPSED_KEY: 'dswb.messages.readCollapsed',
   ENSURE_WORKSPACES_EVENT: 'dswb:ensure-workspaces-view',
   NATIVE_SCROLLPORT: '[data-sidebar-scrollport]',
@@ -109,8 +107,6 @@ export const CLS = Object.freeze({
   MSG_READ_TOGGLE: 'dswb-msg-read-toggle',
   MSG_READ_CHEVRON: 'dswb-msg-read-chevron',
   MSG_READ_COUNT: 'dswb-msg-read-count',
-  HEADER_SEARCH_BTN: 'dswb-header-search-btn',
-  HEADER_SEARCH_DOT: 'dswb-header-search-dot',
   LOAD_MORE: 'dswb-load-more',
   EMPTY: 'dswb-empty',
   EMPTY_TITLE: 'dswb-empty-title',
@@ -130,16 +126,6 @@ ${DOM_ATTRS.NATIVE_SCROLLPORT}{overflow:hidden!important;container-type:normal!i
 ${DOM_ATTRS.NATIVE_SCROLLPORT}>div:has(${DOM_ATTRS.NATIVE_HEADER}){min-height:0!important;height:100%!important;display:flex!important;flex-direction:column!important;overflow:hidden!important}
 ${DOM_ATTRS.NATIVE_SCROLLPORT}>div:has(${DOM_ATTRS.NATIVE_HEADER})>div{flex:1 1 0%!important;min-height:0!important;max-height:none!important;height:100%!important;display:flex!important;flex-direction:column!important;overflow:hidden!important}
 ${DOM_ATTRS.NATIVE_SCROLLPORT} ${DOM_ATTRS.NATIVE_LIST_AREA}{flex:1 1 0%!important;min-height:0!important;overflow-x:hidden!important;overflow-y:auto!important;overflow-anchor:none;overscroll-behavior:contain}
-
-${DOM_ATTRS.NATIVE_HEADER}>div:has(>div>input)>:not([${DOM_ATTRS.GLOBAL_SEARCH_HOST}]){display:none!important}
-${DOM_ATTRS.NATIVE_HEADER} [${DOM_ATTRS.GLOBAL_SEARCH_HOST}]{flex:none;display:inline-flex;align-items:center;justify-content:center}
-${DOM_ATTRS.NATIVE_HEADER}:has([${DOM_ATTRS.GLOBAL_SEARCH_HOST}])>span{opacity:1!important;visibility:visible!important;max-width:45%!important;margin-right:0!important;transform:none!important}
-${DOM_ATTRS.NATIVE_HEADER}:has([${DOM_ATTRS.GLOBAL_SEARCH_HOST}])>div:not(:has(>div>input)){opacity:1!important;visibility:visible!important;pointer-events:auto!important;max-width:60px!important;transform:none!important}
-.${CLS.HEADER_SEARCH_BTN}{position:relative;appearance:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;flex:none;transition:background-color 120ms ease,color 120ms ease}
-@media (hover:hover){.${CLS.HEADER_SEARCH_BTN}:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
-.${CLS.HEADER_SEARCH_BTN}[data-active="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
-.${CLS.HEADER_SEARCH_BTN}:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:-2px}
-.${CLS.HEADER_SEARCH_DOT}{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:999px;background:var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7));box-shadow:0 0 0 1.5px var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1));animation:dswb-dot-pulse 1.5s ease-in-out infinite}
 
 [${DOM_ATTRS.NATIVE_LIST_AREA_ATTR}][${DOM_ATTRS.VIEW}="${DOM_ATTRS.VIEW_MESSAGES}"]>:not([${DOM_ATTRS.MESSAGES_HOST}]){display:none!important}
 [${DOM_ATTRS.NATIVE_LIST_AREA_ATTR}]:not([${DOM_ATTRS.VIEW}="${DOM_ATTRS.VIEW_MESSAGES}"]) [${DOM_ATTRS.MESSAGES_HOST}]{display:none!important}

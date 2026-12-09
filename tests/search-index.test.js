@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { createDiskIndex } from '../src/search/disk-index.js'
 
 function fixture(recordState, reads, beforeCatalog, beforeRead) {
-  const directory = fs.mkdtempSync(path.join(process.cwd(), '.search-index-test-'))
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-test-'))
   const filename = path.join(directory, 'index.sqlite')
   const catalog = async () => {
     await beforeCatalog?.()
@@ -168,6 +169,245 @@ test('deleted snapshots stay searchable by opt-in and return when restored', asy
   const restored = await collect(snapshot.scan(['searchable'], false))
   assert.equal(restored.length, 1)
   assert.equal(restored[0].deleted, false)
+})
+
+test('persistent signature prefers cross-process sizeBytes/eventCount over volatile revision', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-sig-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filename = path.join(directory, 'index.sqlite')
+  const state = [
+    { header: { id: 's1', createdAt: 100, cwd: '/ws', volatileNonce: 'a' }, sizeBytes: 4096, eventCount: 42, revision: 'proc-1-rev-1' },
+  ]
+  const reads = new Map()
+  const makeIndex = () => createDiskIndex({
+    filename,
+    catalog: async () => state,
+    readLive: () => undefined,
+    async read(record) {
+      reads.set(record.header.id, (reads.get(record.header.id) || 0) + 1)
+      return { id: record.header.id, createdAt: record.header.createdAt, title: 'hello', questions: [] }
+    },
+  })
+
+  await makeIndex().warm()
+  assert.equal(reads.get('s1'), 1)
+
+  // Simulate process restart: revision and unrelated header fields change, but sizeBytes/eventCount stay identical.
+  state[0].revision = 'proc-2-rev-999'
+  state[0].header = { ...state[0].header, volatileNonce: 'b' }
+  await makeIndex().warm()
+  assert.equal(reads.get('s1'), 1)
+
+  // Real content change updates sizeBytes -> re-reads once.
+  state[0].sizeBytes = 5120
+  await makeIndex().warm()
+  assert.equal(reads.get('s1'), 2)
+})
+
+test('staged index opens search after stage 1, runs stage 2 asynchronously, and keeps stage 3 opt-in', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-stages-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filename = path.join(directory, 'index.sqlite')
+  const stageCalls = []
+  const extrasGate = Promise.withResolvers()
+  const extrasEntered = Promise.withResolvers()
+
+  const index = createDiskIndex({
+    filename,
+    catalog: async () => [{ header: { id: 's1', createdAt: 10, cwd: '/ws' }, sizeBytes: 1024, eventCount: 5 }],
+    readLive: () => undefined,
+    async readStage(record, _events, stage, baseEntry) {
+      stageCalls.push(stage)
+      if (stage === 'core') {
+        return {
+          entry: {
+            id: record.header.id,
+            createdAt: record.header.createdAt,
+            title: 'core-title',
+            questions: [{ turn: 1, seq: 1, time: 10, parts: [{ seq: 1, time: 10, text: 'user-input', files: [] }], paragraphs: [{ seq: 2, kind: 'text', text: 'assistant-output', files: [] }] }],
+          },
+          extras: { errorText: 'boom-err' },
+        }
+      }
+      if (stage === 'extras') {
+        extrasEntered.resolve()
+        await extrasGate.promise
+        const next = structuredClone(baseEntry)
+        next.questions[0].paragraphs.push({ seq: 3, kind: 'error', text: 'boom-err', files: [] })
+        return { entry: next }
+      }
+      if (stage === 'tools') {
+        const next = structuredClone(baseEntry)
+        next.questions[0].paragraphs.push({ seq: 4, kind: 'file', text: '', files: ['edited.js'], filePaths: ['src/edited.js'], edited: true })
+        return { entry: next }
+      }
+      return { entry: baseEntry }
+    },
+  })
+
+  const warmPromise = index.warm()
+  await extrasEntered.promise
+
+  // Stage 1 is already done and searchable even while Stage 2 is blocked!
+  const midStatus = await index.status()
+  assert.equal(midStatus.coreReady, true)
+  assert.equal(midStatus.stages.core.status, 'done')
+  assert.equal(midStatus.stages.extras.active, true)
+  assert.equal(midStatus.toolsEnabled, false)
+
+  const snap1 = await index.snapshot()
+  const coreHits = await collect(snap1.scan(['assistant-output'], false))
+  assert.equal(coreHits.length, 1)
+
+  extrasGate.resolve()
+  await warmPromise
+
+  // Stage 2 finished, Stage 3 did NOT run because toolsEnabled defaults to false.
+  assert.deepEqual(stageCalls, ['core', 'extras'])
+  const snap2 = await index.snapshot()
+  assert.equal((await collect(snap2.scan(['boom-err'], false))).length, 1)
+  assert.equal((await collect(snap2.scan(['edited.js'], false))).length, 0)
+
+  // Opt-in Stage 3 runs independently and indexes tool files.
+  await index.setIncludeTools(true)
+  await index.warm()
+  assert.deepEqual(stageCalls, ['core', 'extras', 'tools'])
+  const snap3 = await index.snapshot()
+  assert.equal((await collect(snap3.scan(['edited.js'], false))).length, 1)
+})
+
+test('upgrade pipeline runs migrate -> backfill -> normal update in strict order', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-upgrade-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filename = path.join(directory, 'index.sqlite')
+
+  // Seed a legacy SQLite DB (no stage column) with one v1 row and one v2 row.
+  const seed = new DatabaseSync(filename)
+  seed.exec([
+    'CREATE TABLE sessions (id TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, signature TEXT, payload TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)',
+    'CREATE VIRTUAL TABLE body USING fts5(text, tokenize="trigram case_sensitive 1")',
+    'CREATE TABLE metadata (key TEXT PRIMARY KEY, value INTEGER NOT NULL)',
+  ].join(';'))
+  const v1Header = { id: 's-v1', createdAt: 100, cwd: '/old-ws' }
+  const v2Header = { id: 's-v2', createdAt: 200, cwd: '/ws-two' }
+  const v1Payload = {
+    id: 's-v1', cwd: '/old-ws', createdAt: 100, title: 'legacy v1 title',
+    questions: [{ turn: 1, seq: 1, time: 100, parts: [{ seq: 1, time: 100, text: 'v1 input', files: [] }], paragraphs: [{ seq: 2, kind: 'text', text: 'v1 output', files: [] }] }],
+  }
+  const v2Payload = {
+    id: 's-v2', cwd: '/ws-two', createdAt: 200, title: 'legacy v2 title',
+    questions: [{ turn: 1, seq: 1, time: 200, parts: [{ seq: 1, time: 200, text: 'v2 input', files: [] }], paragraphs: [{ seq: 2, kind: 'text', text: 'v2 output', files: [] }] }],
+  }
+  const ins = seed.prepare('INSERT INTO sessions (id,created,signature,payload) VALUES (?,?,?,?) RETURNING rowid')
+  const insBody = seed.prepare('INSERT INTO body (rowid,text) VALUES (?,?)')
+  const r1 = ins.get('s-v1', 100, JSON.stringify([1, v1Header, 'old-rev-1']), JSON.stringify(v1Payload))
+  insBody.run(r1.rowid, 'legacy v1 title\nv1 input\nv1 output')
+  const r2 = ins.get('s-v2', 200, JSON.stringify([2, v2Header, 'old-rev-2']), JSON.stringify(v2Payload))
+  insBody.run(r2.rowid, 'legacy v2 title\nv2 input\nv2 output')
+  seed.exec("INSERT INTO metadata VALUES ('revision', 500), ('unreadable', 0), ('limited_capacity', 0)")
+  seed.close()
+
+  const callOrder = []
+  const index = createDiskIndex({
+    filename,
+    catalog: async () => [
+      // v1 session moved cwd -> migrate should update cwd + backfill extras (no core re-read!)
+      { header: { id: 's-v1', createdAt: 100, cwd: '/new-ws' }, sizeBytes: 1000, eventCount: 10, revision: 'new-proc-rev-1' },
+      // v2 session -> migrate directly to stage 3 (zero reads, zero backfill!)
+      { header: { id: 's-v2', createdAt: 200, cwd: '/ws-two' }, sizeBytes: 2000, eventCount: 20, revision: 'new-proc-rev-2' },
+      // brand new session -> normal update (core then extras) AFTER migrate + backfill
+      { header: { id: 's-new', createdAt: 300, cwd: '/ws-new' }, sizeBytes: 3000, eventCount: 30, revision: 'new-proc-rev-3' },
+    ],
+    readLive: () => undefined,
+    async readStage(record, _events, stage, baseEntry) {
+      callOrder.push(`${stage}:${record.header.id}`)
+      if (stage === 'core') {
+        return {
+          entry: {
+            id: record.header.id, cwd: record.header.cwd, createdAt: record.header.createdAt, title: 'brand new title',
+            questions: [{ turn: 1, seq: 1, time: 300, parts: [{ seq: 1, time: 300, text: 'new input', files: [] }], paragraphs: [{ seq: 2, kind: 'text', text: 'new output', files: [] }] }],
+          },
+          extras: { hasNewErr: true },
+        }
+      }
+      if (stage === 'extras') {
+        const next = structuredClone(baseEntry)
+        next.questions[0].paragraphs.push({ seq: 9, kind: 'error', text: `backfilled-err-${record.header.id}`, files: [] })
+        return { entry: next }
+      }
+      return { entry: baseEntry }
+    },
+  })
+
+  await index.warm()
+
+  // Strict order:
+  // 1) migrate ran in-place on s-v1 and s-v2 (0 reads for s-v2, 0 core read for s-v1)
+  // 2) backfill ran extras on s-v1 BEFORE normal update
+  // 3) normal update ran core -> extras ONLY on s-new
+  assert.deepEqual(callOrder, ['extras:s-v1', 'core:s-new', 'extras:s-new'])
+
+  const st = await index.status()
+  assert.equal(st.stages.migrate.status, 'done')
+  assert.equal(st.stages.migrate.total, 2)
+  assert.equal(st.stages.backfill.status, 'done')
+  assert.equal(st.stages.backfill.total, 1)
+
+  const snap = await index.snapshot()
+  const v1Hits = await collect(snap.scan(['backfilled-err-s-v1'], false))
+  assert.equal(v1Hits.length, 1)
+  assert.equal(v1Hits[0].cwd, '/new-ws')
+  assert.equal((await collect(snap.scan(['v2 output'], false))).length, 1)
+  assert.equal((await collect(snap.scan(['new output'], false))).length, 1)
+
+  // Subsequent warm has zero legacy rows and zero changed rows -> 0 calls!
+  callOrder.length = 0
+  await index.warm()
+  assert.deepEqual(callOrder, [])
+})
+
+test('incremental warm after restart hydrates coreReady, pre-filters coreTargets, and does not re-read unchanged live sessions', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-restart-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filename = path.join(directory, 'index.sqlite')
+  const reads = new Map()
+  let liveEvents = [{ seq: 1, time: 100, type: 'user/message', data: { content: [{ type: 'text', text: 'live text' }] } }]
+  const state = [
+    { header: { id: 's1', createdAt: 100, cwd: '/ws' }, sizeBytes: 2048, eventCount: 10 },
+    { header: { id: 's2', createdAt: 200, cwd: '/ws' }, sizeBytes: 4096, eventCount: 20 },
+  ]
+  const makeIndex = () => createDiskIndex({
+    filename,
+    catalog: async () => state,
+    readLive: (id) => (id === 's1' ? liveEvents : undefined),
+    async readStage(record, _events, stage, baseEntry) {
+      if (stage === 'core') {
+        reads.set(record.header.id, (reads.get(record.header.id) || 0) + 1)
+        return {
+          entry: { id: record.header.id, createdAt: record.header.createdAt, title: 't-' + record.header.id, questions: [] },
+          extras: {},
+        }
+      }
+      return { entry: baseEntry }
+    },
+  })
+
+  await makeIndex().warm()
+  assert.deepEqual(Object.fromEntries(reads), { s1: 1, s2: 1 })
+
+  // Simulate process restart with live session s1 unchanged on disk.
+  const reopened = makeIndex()
+  await reopened.warm()
+  assert.deepEqual(Object.fromEntries(reads), { s1: 1, s2: 1 })
+  const st = await reopened.status()
+  assert.equal(st.coreReady, true)
+  assert.ok(st.builtAt > 0)
+
+  // Live session s1 receives a new in-process event before disk flush -> only s1 is re-read!
+  liveEvents = [...liveEvents, { seq: 2, time: 200, type: 'user/message', data: { content: [{ type: 'text', text: 'new live' }] } }]
+  await reopened.warm()
+  assert.deepEqual(Object.fromEntries(reads), { s1: 2, s2: 1 })
 })
 
 async function collect(iterable) {

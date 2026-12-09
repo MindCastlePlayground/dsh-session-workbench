@@ -321,6 +321,13 @@ check('empty action body still answers', method.status === 200)
 
 // #region file names ----------------------------------------------------------
 
+const toolOffBefore = await post({ action: 'search', query: 'sb.css', scope: 'paragraph' })
+check('tool-call files are off by default before enabling tool-call indexing', toolOffBefore.body.value.sessions.length === 0)
+
+const enableToolsRes = await post({ action: 'options', includeTools: true })
+check('options action enables tool-call indexing', enableToolsRes.status === 200 && enableToolsRes.body.value.toolsEnabled === true)
+await post({ action: 'warm' })
+
 const fileParagraphHit = await post({ action: 'search', query: 'sb.css', scope: 'paragraph' })
 const fileRow = fileParagraphHit.body.value.sessions[0].questions[0].paragraphs.find((p) => p.kind === 'file')
 check('paragraph scope matches a file name', fileRow !== undefined, JSON.stringify(fileParagraphHit.body.value.stats))

@@ -258,23 +258,41 @@ export const timestampsProjectionDefinition = {
 /** Register the summary timestamp projection on the host context when sessionProjections exists. */
 export function registerTimestampsProjection(ctx) {
   if (!ctx || typeof ctx.inject !== 'function') return
-  ctx.inject(['sessionProjections'], async (scope) => {
+  ctx.inject(['sessionProjections'], (scope) => {
     const registry = scope?.sessionProjections ?? scope?.get?.('sessionProjections')
     if (!registry || typeof registry.register !== 'function') return undefined
-    const handle = registry.register(timestampsProjectionDefinition)
-    if (handle && typeof handle.then === 'function') {
-      try {
-        await handle
-      } catch {
-        // Projection registration failure should not crash the workbench host plugin.
+    let disposed = false
+    let resolvedHandle = null
+    const disposeHandle = (target) => {
+      if (typeof target === 'function') {
+        void target()
+      } else if (target && typeof target.dispose === 'function') {
+        void target.dispose()
       }
     }
-    return () => {
-      if (typeof handle === 'function') {
-        void handle()
-      } else if (handle && typeof handle.dispose === 'function') {
-        void handle.dispose()
+    try {
+      const handle = registry.register(timestampsProjectionDefinition)
+      if (handle && typeof handle.then === 'function') {
+        handle.then(
+          (res) => {
+            if (disposed) disposeHandle(res)
+            else resolvedHandle = res
+          },
+          () => {
+            // Projection registration failure should not crash the workbench host plugin.
+          },
+        )
+      } else {
+        resolvedHandle = handle
       }
+    } catch {
+      // Projection registration failure should not crash the workbench host plugin.
+    }
+    return () => {
+      disposed = true
+      const target = resolvedHandle
+      resolvedHandle = null
+      disposeHandle(target)
     }
   })
 }

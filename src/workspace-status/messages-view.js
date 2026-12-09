@@ -1,6 +1,5 @@
 import React from 'react'
 import { MESSAGE_GROUP } from './activity.js'
-import { pollBridgeIndexActivity, subscribeBridgeSearchState } from './search-bridge.js'
 import { CLS, DOM_ATTRS, LIMITS, VIEW_MODE } from './styles.js'
 
 const h = React.createElement
@@ -19,8 +18,6 @@ const DICTIONARIES = {
     'view.workspaces': 'Workspaces',
     'view.messages': 'Messages',
     'view.messagesAria': 'Messages ({counts})',
-    'headerSearch.label': 'Global search',
-    'headerSearch.indexing': 'Updating search index',
     'msg.panelLabel': 'Messages list',
     'msg.section.running': 'Running',
     'msg.section.waiting': 'Waiting for reply',
@@ -60,8 +57,6 @@ const DICTIONARIES = {
     'view.workspaces': '工作区',
     'view.messages': '消息',
     'view.messagesAria': '消息列表（{counts}）',
-    'headerSearch.label': '全局搜索',
-    'headerSearch.indexing': '索引更新中',
     'msg.panelLabel': '消息列表',
     'msg.section.running': '运行中',
     'msg.section.waiting': '待回复',
@@ -465,16 +460,6 @@ function renderRailIndicator(row) {
   return h('span', { className: `${CLS.MSG_DOT} ${CLS.MSG_DOT_IDLE}` })
 }
 
-function HeaderSearchSvg(size = 15) {
-  return h(
-    'svg',
-    { viewBox: '0 0 20 20', width: size, height: size, fill: 'none', 'aria-hidden': 'true', focusable: 'false' },
-    h('circle', { cx: '8.5', cy: '8.5', r: '5.2', stroke: 'currentColor', strokeWidth: 1.5 }),
-    h('path', { d: 'M12.4 12.4 17 17', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
-    h('path', { d: 'M6.2 8.7h4.6M6.2 6.3h2.6', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round', opacity: '0.72' }),
-  )
-}
-
 function ChevronRightIcon(size = 12) {
   return h(
     'svg',
@@ -485,66 +470,6 @@ function ChevronRightIcon(size = 12) {
       strokeWidth: 1.4,
       strokeLinecap: 'round',
       strokeLinejoin: 'round',
-    }),
-  )
-}
-
-/** Global Search trigger mounted in place of the native search button next to "工作区". */
-export function HeaderGlobalSearchButton({ active, onTrigger }) {
-  const [indexing, setIndexing] = React.useState(false)
-  const [inSearch, setInSearch] = React.useState(false)
-
-  React.useEffect(() => subscribeBridgeSearchState((snap) => {
-    setIndexing(snap.active)
-    setInSearch(snap.searchMounts > 0)
-  }), [])
-
-  React.useEffect(() => {
-    if (inSearch) return undefined
-    let cancelled = false
-    let timer = null
-    let controller = null
-    const poll = () => {
-      controller = new AbortController()
-      const promise = pollBridgeIndexActivity(controller.signal)
-      if (!promise || typeof promise.then !== 'function') return
-      promise.then(
-        (val) => {
-          if (cancelled) return
-          setIndexing(Boolean(val && (val.progress ? val.progress.active : val.active)))
-          timer = setTimeout(poll, 2500)
-        },
-        () => {
-          if (!cancelled) timer = setTimeout(poll, 4000)
-        },
-      )
-    }
-    poll()
-    return () => {
-      cancelled = true
-      controller?.abort()
-      if (timer !== null) clearTimeout(timer)
-    }
-  }, [inSearch])
-
-  const label = getMessage('headerSearch.label')
-  return h(
-    'button',
-    {
-      type: 'button',
-      className: CLS.HEADER_SEARCH_BTN,
-      [DOM_ATTRS.GLOBAL_SEARCH_BTN]: 'true',
-      'data-active': active ? 'true' : undefined,
-      'aria-label': label,
-      'aria-pressed': active ? 'true' : 'false',
-      title: indexing ? `${label} · ${getMessage('headerSearch.indexing')}` : label,
-      onClick: onTrigger,
-    },
-    HeaderSearchSvg(15),
-    indexing && h('span', {
-      className: CLS.HEADER_SEARCH_DOT,
-      role: 'status',
-      'aria-label': getMessage('headerSearch.indexing'),
     }),
   )
 }

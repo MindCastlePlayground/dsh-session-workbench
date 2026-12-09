@@ -121,6 +121,14 @@ test('host indexes edited file records, turn/end errors, tool/result errors, and
     const api = applySearch(ctx)
     await api.warm()
 
+    // 0. Tool-call indexing is disabled by default
+    const editResBefore = await api.search({ query: 'file:src/search/query-syntax.js', scope: 'all', fields: ['session', 'question', 'paragraph', 'file', 'error'] })
+    assert.equal(editResBefore.sessions.length, 0)
+
+    // Enable opt-in tool-call indexing and wait for stage 3 pass
+    await api.setIncludeTools(true)
+    await api.warm()
+
     // 1. Search edited file by full relative path with file: qualifier
     const editRes = await api.search({ query: 'file:src/search/query-syntax.js', scope: 'all', fields: ['session', 'question', 'paragraph', 'file', 'error'] })
     assert.equal(editRes.sessions.length, 1)

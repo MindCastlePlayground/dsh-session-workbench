@@ -11,7 +11,7 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 // v4 keeps clear of the recycle bin's v1/v2 and the star index's v3, so a
 // copied or mixed-up file can never be silently accepted as another store.
@@ -117,8 +117,9 @@ export function createAutoArchiveStore(options = {}) {
   }
 
   async function write(store) {
-    await mkdir(dir, { recursive: true })
-    const tmp = join(dir, `.auto-archive-${process.pid}-${Date.now()}.tmp`)
+    const targetDir = dirname(indexPath)
+    await mkdir(targetDir, { recursive: true })
+    const tmp = join(targetDir, `.auto-archive-${process.pid}-${Date.now()}.tmp`)
     await writeFile(tmp, JSON.stringify(normalizeAutoArchiveStore(store), null, 2), { encoding: 'utf8', mode: 0o600 })
     await rename(tmp, indexPath)
   }

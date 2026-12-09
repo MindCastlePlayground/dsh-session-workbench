@@ -1,11 +1,15 @@
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
-const SIGNATURE_VERSION = 2
-const BATCH_SIZE = 8
+const SIGNATURE_VERSION = 3
+const BATCH_SIZE = 32
 const SCAN_BATCH_SIZE = 32
+const STAGE_CORE = 1
+const STAGE_EXTRAS = 2
+const STAGE_TOOLS = 3
 export const MIN_INDEX_BYTES = 1024 * 1024
 const CAPACITY_FILE = 'index-capacity.json'
+const OPTIONS_FILE = 'index-options.json'
 const ErrorCode = {
   full: 'index-full',
   failed: 'index-failed',
@@ -45,27 +49,145 @@ function searchableText(entry) {
   return parts.join('\n').toLowerCase().replaceAll('\0', '\n')
 }
 
-function sessionSignature(header, record, source) {
-  const persisted = record.revision ?? record.sizeBytes ?? record.updatedAt
-  if (source !== null) return JSON.stringify([SIGNATURE_VERSION, header, persisted, source])
-  return persisted == null ? null : JSON.stringify([SIGNATURE_VERSION, header, persisted])
+function stableHeader(header) {
+  if (!header || typeof header !== 'object') return ['', '', 0]
+  return [
+    String(header.id ?? ''),
+    typeof header.cwd === 'string' ? header.cwd : '',
+    typeof header.createdAt === 'number' && Number.isFinite(header.createdAt) ? header.createdAt : 0,
+  ]
 }
 
-export function createDiskIndex({ filename, catalog, read, readLive, reportError }) {
+function persistedStamp(record) {
+  const hasSize = typeof record.sizeBytes === 'number' && Number.isFinite(record.sizeBytes) && record.sizeBytes >= 0
+  const hasEvents = Number.isSafeInteger(record.eventCount) && record.eventCount >= 0
+  if (hasSize || hasEvents) {
+    return ['sz', hasSize ? record.sizeBytes : null, hasEvents ? record.eventCount : null]
+  }
+  if (typeof record.mtimeMs === 'number' && Number.isFinite(record.mtimeMs) && record.mtimeMs > 0) {
+    return ['mt', Math.floor(record.mtimeMs)]
+  }
+  if (record.updatedAt != null) {
+    return ['ut', record.updatedAt]
+  }
+  // Last-resort fallback for runtimes/mocks that only provide revision (never preferred
+  // over sizeBytes/eventCount because handle-era revision is an in-process opaque token).
+  if (record.revision != null) {
+    return ['rev', record.revision]
+  }
+  return null
+}
+
+function sessionSignature(header, record, liveStamp) {
+  const persisted = persistedStamp(record)
+  if (persisted !== null) {
+    return JSON.stringify([SIGNATURE_VERSION, stableHeader(header), persisted])
+  }
+  if (liveStamp !== null) {
+    return JSON.stringify([SIGNATURE_VERSION, stableHeader(header), ['live', liveStamp]])
+  }
+  return null
+}
+
+function parseSignatureMeta(raw) {
+  if (typeof raw !== 'string' || raw === '') return null
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed) || parsed.length < 3 || typeof parsed[0] !== 'number') return null
+    const version = parsed[0]
+    if (version < SIGNATURE_VERSION) {
+      const oldHeader = parsed[1] && typeof parsed[1] === 'object' ? parsed[1] : null
+      return {
+        version,
+        cwd: oldHeader && typeof oldHeader.cwd === 'string' ? oldHeader.cwd : '',
+        persisted: parsed[2],
+      }
+    }
+    const hdr = Array.isArray(parsed[1]) ? parsed[1] : null
+    return {
+      version,
+      cwd: hdr && typeof hdr[1] === 'string' ? hdr[1] : '',
+      persisted: parsed[2],
+    }
+  } catch {
+    return null
+  }
+}
+
+function canMigrateLegacyRecord(oldMeta, record) {
+  if (!oldMeta || oldMeta.version >= SIGNATURE_VERSION || oldMeta.version < 1) return false
+  // If old signature clearly stored sizeBytes (no revision) and sizeBytes changed,
+  // skip migration so the normal update pass re-reads the modified log.
+  if (
+    record.revision == null
+    && typeof record.sizeBytes === 'number'
+    && Number.isFinite(record.sizeBytes)
+    && typeof oldMeta.persisted === 'number'
+    && oldMeta.persisted !== record.sizeBytes
+  ) {
+    return false
+  }
+  if (
+    record.sizeBytes == null
+    && record.eventCount == null
+    && record.revision != null
+    && oldMeta.persisted !== record.revision
+  ) {
+    return false
+  }
+  return true
+}
+
+function makeStage(extra = {}) {
+  return { status: 'idle', active: false, done: 0, total: 0, completedAt: 0, ...extra }
+}
+
+export function createDiskIndex({ filename, catalog, read, readStage, readLive, reportError }) {
   let building = null
+  let coreBuilding = null
   let revision = 0
   let buildMs = 0
   let size = 0
   let dbBytes = 0
   let error = null
   let blockedAt = 0
-  let progress = { active: false, done: 0, total: 0 }
+  let progress = { active: false, done: 0, total: 0, stage: 'idle' }
+  let stages = {
+    migrate: makeStage(),
+    backfill: makeStage(),
+    core: makeStage(),
+    extras: makeStage(),
+    tools: makeStage({ enabled: false }),
+  }
   let settings
+  let optionsPromise
+  let includeTools = false
   let saving
   let inspected = false
   let readable = false
+  let coreReady = false
   let ready
+  const liveStamps = new Map()
   const capacityFile = join(dirname(filename), CAPACITY_FILE)
+  const optionsFile = join(dirname(filename), OPTIONS_FILE)
+
+  function loadOptions() {
+    optionsPromise ??= readFile(optionsFile, 'utf8').then(text => {
+      const parsed = JSON.parse(text)
+      includeTools = parsed?.includeTools === true
+      stages.tools.enabled = includeTools
+      return { includeTools }
+    }).catch(err => {
+      if (err.code === 'ENOENT') {
+        includeTools = false
+        stages.tools.enabled = false
+        return { includeTools: false }
+      }
+      optionsPromise = undefined
+      return { includeTools: false }
+    })
+    return optionsPromise
+  }
 
   function capacity() {
     settings ??= readFile(capacityFile, 'utf8').then(text => {
@@ -91,6 +213,7 @@ export function createDiskIndex({ filename, catalog, read, readLive, reportError
   }
 
   async function inspect() {
+    await loadOptions()
     if (inspected || building) return
     if (await existingSize(filename) > 0 && !building) {
       const db = await open({ readOnly: true })
@@ -101,6 +224,12 @@ export function createDiskIndex({ filename, catalog, read, readLive, reportError
         revision = db.prepare("SELECT value FROM metadata WHERE key='revision'").get()?.value || 0
         blockedAt = db.prepare("SELECT value FROM metadata WHERE key='limited_capacity'").get()?.value || 0
         readable = true
+        if (revision > 0) {
+          coreReady = true
+          if (stages.core.status === 'idle') {
+            stages.core = { status: 'done', active: false, done: size, total: size, completedAt: revision }
+          }
+        }
       } finally {
         db.close()
       }
@@ -108,8 +237,24 @@ export function createDiskIndex({ filename, catalog, read, readLive, reportError
     if (!building) inspected = true
   }
 
+  function snapshotStages() {
+    return {
+      migrate: { ...stages.migrate },
+      backfill: { ...stages.backfill },
+      core: { ...stages.core },
+      extras: { ...stages.extras },
+      tools: { ...stages.tools, enabled: includeTools },
+    }
+  }
+
   function activity() {
-    return { progress: { ...progress }, error }
+    return {
+      progress: { ...progress },
+      stages: snapshotStages(),
+      coreReady,
+      toolsEnabled: includeTools,
+      error,
+    }
   }
 
   async function status() {
@@ -130,12 +275,16 @@ export function createDiskIndex({ filename, catalog, read, readLive, reportError
         db.exec('PRAGMA busy_timeout=5000')
         return db
       }
-      db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL')
+      db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY')
       db.exec([
-        'CREATE TABLE IF NOT EXISTS sessions (id TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, signature TEXT, payload TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)',
+        'CREATE TABLE IF NOT EXISTS sessions (id TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, signature TEXT, payload TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, stage INTEGER NOT NULL DEFAULT 0)',
         'CREATE VIRTUAL TABLE IF NOT EXISTS body USING fts5(text, tokenize="trigram case_sensitive 1")',
         'CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value INTEGER NOT NULL)',
       ].join(';'))
+      const columns = db.prepare('PRAGMA table_info(sessions)').all()
+      if (!columns.some(col => col.name === 'stage')) {
+        db.exec('ALTER TABLE sessions ADD COLUMN stage INTEGER NOT NULL DEFAULT 0')
+      }
       return db
     } catch (error) {
       db.close()
@@ -154,31 +303,66 @@ export function createDiskIndex({ filename, catalog, read, readLive, reportError
     }
   }
 
-  async function rebuild(force, markReadable) {
+  async function rebuild(force, markReadable, markCoreReady, { toolsOnly = false } = {}) {
     const started = Date.now()
     let db
     try {
       if (saving) await saving
+      await loadOptions()
       const maxBytes = await capacity()
       const records = await catalog()
       db = await open()
       dbBytes = usage(db)
-      progress.total = records.length
-      const previous = new Map(db.prepare('SELECT id, signature FROM sessions').all().map(row => [row.id, row.signature]))
+      const previous = new Map(
+        db.prepare('SELECT id, signature, stage FROM sessions').all().map(row => [row.id, { signature: row.signature, stage: Number(row.stage) || 0 }]),
+      )
+      const existingRev = Number(db.prepare("SELECT value FROM metadata WHERE key='revision'").get()?.value || 0)
+      if (existingRev > 0) {
+        if (revision === 0) revision = existingRev
+        size = previous.size
+        blockedAt = Number(db.prepare("SELECT value FROM metadata WHERE key='limited_capacity'").get()?.value || 0)
+        coreReady = true
+        markCoreReady()
+      }
+      const getPayload = db.prepare('SELECT payload FROM sessions WHERE id=?')
       const put = db.prepare([
-        'INSERT INTO sessions (id,created,signature,payload) VALUES (?,?,?,?)',
-        'ON CONFLICT(id) DO UPDATE SET created=excluded.created, signature=excluded.signature, payload=excluded.payload',
+        'INSERT INTO sessions (id,created,signature,payload,stage) VALUES (?,?,?,?,?)',
+        'ON CONFLICT(id) DO UPDATE SET created=excluded.created, signature=excluded.signature, payload=excluded.payload, stage=excluded.stage',
         'RETURNING rowid',
       ].join(' '))
+      const getBody = db.prepare('SELECT text FROM body WHERE rowid=?')
       const removeText = db.prepare('DELETE FROM body WHERE rowid=?')
       const putText = db.prepare('INSERT INTO body (rowid,text) VALUES (?,?)')
-      const writeEntry = ({ entry, signature }) => {
-        const { rowid } = put.get(entry.id, entry.createdAt, signature, JSON.stringify(entry))
-        removeText.run(rowid)
-        putText.run(rowid, searchableText(entry))
+      const writeEntry = ({ entry, signature, stage, isNew }) => {
+        const { rowid } = put.get(entry.id, entry.createdAt, signature, JSON.stringify(entry), stage)
+        const nextText = searchableText(entry)
+        if (isNew) {
+          putText.run(rowid, nextText)
+        } else {
+          const prevRow = getBody.get(rowid)
+          if (!prevRow || prevRow.text !== nextText) {
+            if (prevRow) removeText.run(rowid)
+            putText.run(rowid, nextText)
+          }
+        }
       }
+      const bumpMetadata = (unreadableCount, fullErr) => {
+        transaction(db, () => {
+          const putMeta = db.prepare('INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+          const lastRevision = Number(db.prepare("SELECT value FROM metadata WHERE key='revision'").get()?.value || 0)
+          revision = Math.max(Date.now(), revision + 1, lastRevision + 1)
+          buildMs = Date.now() - started
+          putMeta.run('revision', revision)
+          putMeta.run('unreadable', unreadableCount)
+          putMeta.run('limited_capacity', fullErr ? maxBytes : 0)
+          size = Number(db.prepare('SELECT count(*) AS count FROM sessions').get().count)
+        })
+        dbBytes = usage(db)
+      }
+
       let unreadable = 0
       let full = null
+
       // Update deletion flags even when the capacity prevents adding new content.
       transaction(db, () => {
         db.exec('CREATE TEMP TABLE known_sessions (id TEXT PRIMARY KEY, deleted INTEGER NOT NULL)')
@@ -192,67 +376,422 @@ export function createDiskIndex({ filename, catalog, read, readLive, reportError
       })
       readable = true
       markReadable()
+
       const use = db.prepare('PRAGMA page_count')
       const pageSize = db.prepare('PRAGMA page_size').get().page_size
       const fits = () => maxBytes === null || use.get().page_count * pageSize <= maxBytes
       if (!fits()) full = capacityError()
-      for (let offset = 0; offset < records.length; offset += BATCH_SIZE) {
-        if (full) break
-        const batch = records.slice(offset, offset + BATCH_SIZE)
-        const entries = await Promise.all(batch.map(async record => {
-          const { header } = record
-          try {
-            if (record.deleted) return null
-            const events = readLive(header.id)
-            const last = events?.at(-1)
-            const liveStamp = events ? [events.length, last?.seq, last?.time] : null
-            const signature = sessionSignature(header, record, liveStamp)
-            if (!force && signature !== null && previous.get(header.id) === signature) return null
-            const entry = await read(record, events)
-            return { entry, signature }
-          } catch (error) {
-            unreadable++
-            reportError?.(header.id, error)
-            return null
-          }
-        }))
+
+      const commitBatch = (items) => {
+        if (items.length === 0) return []
         if (maxBytes === null) {
           transaction(db, () => {
-            for (const item of entries) if (item) writeEntry(item)
+            for (const item of items) writeEntry(item)
           })
           dbBytes = use.get().page_count * pageSize
-          progress.done += batch.length
-          await new Promise(resolve => setImmediate(resolve))
-          continue
+          return items
         }
-        for (const item of entries) {
-          if (item) {
+        try {
+          transaction(db, () => {
+            for (const item of items) writeEntry(item)
+            if (!fits()) throw capacityError()
+          })
+          dbBytes = use.get().page_count * pageSize
+          return items
+        } catch (err) {
+          if (err.code !== ErrorCode.full) throw err
+        }
+        const committed = []
+        for (const item of items) {
+          try {
+            transaction(db, () => {
+              writeEntry(item)
+              if (!fits()) throw capacityError()
+            })
+            dbBytes = use.get().page_count * pageSize
+            committed.push(item)
+          } catch (err) {
+            if (err.code !== ErrorCode.full) throw err
+            full = err
+            break
+          }
+        }
+        return committed
+      }
+
+      const activeRecords = records.filter(r => !r.deleted)
+      const isStaged = typeof readStage === 'function'
+      // Cache lightweight pre-extracted extras from stage 1 so stage 2 avoids re-reading disk logs.
+      const preloadedExtras = new Map()
+      const MAX_PRELOADED_EXTRAS = 5000
+
+      // --- UPGRADE PHASE 0A: MIGRATE LEGACY SIGNATURES IN PLACE ---
+      // When upgrading from SIGNATURE_VERSION 1 or 2, migrate unchanged sessions' signatures
+      // and stage markers directly in SQLite (zero log decompression, zero FTS5 rebuild) so
+      // existing history becomes searchable immediately.
+      const backfillTargets = []
+      if (!force && !toolsOnly && !full) {
+        const legacyTargets = []
+        for (const record of activeRecords) {
+          const prev = previous.get(record.header.id)
+          if (!prev) continue
+          const oldMeta = parseSignatureMeta(prev.signature)
+          if (canMigrateLegacyRecord(oldMeta, record)) {
+            legacyTargets.push({ record, oldMeta })
+          }
+        }
+        if (legacyTargets.length > 0) {
+          progress = { active: true, done: 0, total: legacyTargets.length, stage: 'migrate' }
+          stages.migrate = { status: 'running', active: true, done: 0, total: legacyTargets.length, completedAt: stages.migrate.completedAt }
+          const updateSig = db.prepare('UPDATE sessions SET signature=?, stage=? WHERE id=?')
+          const updateSigAndPayload = db.prepare('UPDATE sessions SET signature=?, stage=?, payload=? WHERE id=?')
+          const MIGRATE_BATCH = BATCH_SIZE * 4
+          let migratedCount = 0
+
+          for (let offset = 0; offset < legacyTargets.length; offset += MIGRATE_BATCH) {
+            const batch = legacyTargets.slice(offset, offset + MIGRATE_BATCH)
+            transaction(db, () => {
+              for (const { record, oldMeta } of batch) {
+                const { header } = record
+                const events = readLive(header.id)
+                const last = events?.at(-1)
+                const liveStamp = events ? [events.length, last?.seq, last?.time] : null
+                const nextSig = sessionSignature(header, record, liveStamp)
+                if (nextSig === null) continue
+                // v2 rows already contain core + extras + tools; v1 rows contain core and need backfill.
+                const migratedStage = (!isStaged || oldMeta.version >= 2) ? STAGE_TOOLS : STAGE_CORE
+                const nextCwd = typeof header.cwd === 'string' ? header.cwd : ''
+                if (oldMeta.cwd !== nextCwd) {
+                  const row = getPayload.get(header.id)
+                  if (row) {
+                    const parsed = JSON.parse(row.payload)
+                    parsed.cwd = nextCwd
+                    updateSigAndPayload.run(nextSig, migratedStage, JSON.stringify(parsed), header.id)
+                  } else {
+                    updateSig.run(nextSig, migratedStage, header.id)
+                  }
+                } else {
+                  updateSig.run(nextSig, migratedStage, header.id)
+                }
+                previous.set(header.id, { signature: nextSig, stage: migratedStage })
+                if (liveStamp !== null) liveStamps.set(header.id, JSON.stringify(liveStamp))
+                migratedCount++
+                if (isStaged && (migratedStage < STAGE_EXTRAS || (includeTools && migratedStage < STAGE_TOOLS))) {
+                  backfillTargets.push(record)
+                }
+              }
+            })
+            progress.done = Math.min(legacyTargets.length, offset + batch.length)
+            stages.migrate.done = progress.done
+            await new Promise(resolve => setImmediate(resolve))
+          }
+
+          if (migratedCount > 0) {
+            bumpMetadata(unreadable, full)
+            coreReady = true
+            markCoreReady()
+          }
+          stages.migrate = {
+            status: 'done',
+            active: false,
+            done: legacyTargets.length,
+            total: legacyTargets.length,
+            completedAt: Date.now(),
+          }
+        }
+      }
+
+      // --- UPGRADE PHASE 0B: MIGRATION BACKFILL ---
+      // Backfill newly introduced fields (extras, and tools if enabled) for records migrated
+      // from older index versions before proceeding to normal incremental updates.
+      if (isStaged && backfillTargets.length > 0 && !full) {
+        progress = { active: true, done: 0, total: backfillTargets.length, stage: 'backfill' }
+        stages.backfill = { status: 'running', active: true, done: 0, total: backfillTargets.length, completedAt: stages.backfill.completedAt }
+        let backfillChanged = false
+
+        for (let offset = 0; offset < backfillTargets.length; offset += BATCH_SIZE) {
+          if (full) break
+          const batch = backfillTargets.slice(offset, offset + BATCH_SIZE)
+          const items = await Promise.all(batch.map(async record => {
+            const { header } = record
             try {
-              transaction(db, () => {
-                writeEntry(item)
-                if (!fits()) throw capacityError()
-              })
-              dbBytes = use.get().page_count * pageSize
-            } catch (error) {
-              if (error.code !== ErrorCode.full) throw error
-              full = error
-              break
+              const prev = previous.get(header.id)
+              if (!prev) return null
+              const row = getPayload.get(header.id)
+              let nextEntry = row ? JSON.parse(row.payload) : null
+              let nextStage = prev.stage
+              const events = readLive(header.id)
+              if (nextStage < STAGE_EXTRAS) {
+                const res = await readStage(record, events, 'extras', nextEntry)
+                nextEntry = res.entry
+                nextStage = STAGE_EXTRAS
+              }
+              if (includeTools && nextStage < STAGE_TOOLS) {
+                const res = await readStage(record, events, 'tools', nextEntry)
+                nextEntry = res.entry
+                nextStage = STAGE_TOOLS
+              }
+              if (!nextEntry || nextStage === prev.stage) return null
+              return { entry: nextEntry, signature: prev.signature, stage: nextStage, isNew: false }
+            } catch (err) {
+              reportError?.(header.id, err)
+              return null
+            }
+          }))
+
+          const toWrite = items.filter(Boolean)
+          if (toWrite.length > 0) {
+            const committed = commitBatch(toWrite)
+            if (committed.length > 0) backfillChanged = true
+            for (const item of committed) {
+              previous.set(item.entry.id, { signature: item.signature, stage: item.stage })
             }
           }
-          progress.done++
+          progress.done = Math.min(backfillTargets.length, offset + batch.length)
+          stages.backfill.done = progress.done
+          await new Promise(resolve => setImmediate(resolve))
         }
-        await new Promise(resolve => setImmediate(resolve))
+
+        if (backfillChanged || full) {
+          bumpMetadata(unreadable, full)
+        }
+        stages.backfill = {
+          status: full ? 'error' : 'done',
+          active: false,
+          done: stages.backfill.done,
+          total: backfillTargets.length,
+          completedAt: Date.now(),
+        }
       }
-      transaction(db, () => {
-        const putMeta = db.prepare('INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-        const lastRevision = Number(db.prepare("SELECT value FROM metadata WHERE key='revision'").get()?.value || 0)
-        revision = Math.max(Date.now(), revision + 1, lastRevision + 1)
-        buildMs = Date.now() - started
-        putMeta.run('revision', revision)
-        putMeta.run('unreadable', unreadable)
-        putMeta.run('limited_capacity', full ? maxBytes : 0)
-        size = Number(db.prepare('SELECT count(*) AS count FROM sessions').get().count)
-      })
+
+      // --- NORMAL UPDATE STAGE 1: CORE (titles + inputs + outputs) ---
+      if (!toolsOnly) {
+        const minStage = isStaged ? STAGE_CORE : STAGE_TOOLS
+        const coreTargets = []
+        for (const record of activeRecords) {
+          const { header } = record
+          const events = readLive(header.id)
+          const last = events?.at(-1)
+          const liveStamp = events ? [events.length, last?.seq, last?.time] : null
+          const liveKey = liveStamp ? JSON.stringify(liveStamp) : null
+          const signature = sessionSignature(header, record, liveStamp)
+          const prev = previous.get(header.id)
+          const sigMatches = signature !== null && prev?.signature === signature
+          let liveMatches = true
+          if (liveKey !== null) {
+            if (!liveStamps.has(header.id)) {
+              if (sigMatches && persistedStamp(record) !== null) {
+                // Cold-start with matching persisted signature: seed live stamp instead of forcing re-read.
+                liveStamps.set(header.id, liveKey)
+              } else {
+                liveMatches = false
+              }
+            } else {
+              liveMatches = liveStamps.get(header.id) === liveKey
+            }
+          }
+          if (!force && sigMatches && liveMatches && prev.stage >= minStage) continue
+          coreTargets.push({ record, events, signature, prev, liveKey })
+        }
+
+        let coreChanged = false
+        if (coreTargets.length > 0) {
+          progress = { active: true, done: 0, total: coreTargets.length, stage: 'core' }
+          stages.core = { status: 'running', active: true, done: 0, total: coreTargets.length, completedAt: stages.core.completedAt }
+
+          for (let offset = 0; offset < coreTargets.length; offset += BATCH_SIZE) {
+            if (full) break
+            const batch = coreTargets.slice(offset, offset + BATCH_SIZE)
+            const items = await Promise.all(batch.map(async ({ record, events, signature, prev, liveKey }) => {
+              const { header } = record
+              try {
+                if (isStaged) {
+                  const res = await readStage(record, events, 'core', null)
+                  if (res.extras && preloadedExtras.size < MAX_PRELOADED_EXTRAS) {
+                    preloadedExtras.set(header.id, res.extras)
+                  }
+                  return { entry: res.entry, signature, stage: STAGE_CORE, isNew: !prev, liveKey }
+                }
+                const entry = await read(record, events)
+                return { entry, signature, stage: STAGE_TOOLS, isNew: !prev, liveKey }
+              } catch (err) {
+                unreadable++
+                reportError?.(header.id, err)
+                return null
+              }
+            }))
+
+            const toWrite = items.filter(Boolean)
+            if (toWrite.length > 0) {
+              const committed = commitBatch(toWrite)
+              if (committed.length > 0) coreChanged = true
+              for (const item of committed) {
+                previous.set(item.entry.id, { signature: item.signature, stage: item.stage })
+                if (item.liveKey !== null) liveStamps.set(item.entry.id, item.liveKey)
+              }
+            }
+            progress.done = Math.min(coreTargets.length, offset + batch.length)
+            stages.core.done = progress.done
+            await new Promise(resolve => setImmediate(resolve))
+          }
+        }
+
+        if (coreChanged || revision === 0 || full) {
+          bumpMetadata(unreadable, full)
+        }
+        coreReady = true
+        stages.core = {
+          status: full ? 'error' : 'done',
+          active: false,
+          done: coreTargets.length > 0 ? stages.core.done : activeRecords.length,
+          total: coreTargets.length > 0 ? coreTargets.length : activeRecords.length,
+          completedAt: coreTargets.length > 0 ? Date.now() : (stages.core.completedAt || revision || Date.now()),
+        }
+        markCoreReady()
+      }
+
+      // --- STAGE 2: EXTRAS (errors + attachments) ---
+      if (isStaged && !toolsOnly && !full) {
+        const extrasTargets = activeRecords.filter(record => {
+          const prev = previous.get(record.header.id)
+          return !prev || prev.stage < STAGE_EXTRAS
+        })
+        if (extrasTargets.length > 0) {
+          progress = { active: true, done: 0, total: extrasTargets.length, stage: 'extras' }
+          stages.extras = { status: 'running', active: true, done: 0, total: extrasTargets.length, completedAt: stages.extras.completedAt }
+          let extrasChanged = false
+
+          for (let offset = 0; offset < extrasTargets.length; offset += BATCH_SIZE) {
+            if (full) break
+            const batch = extrasTargets.slice(offset, offset + BATCH_SIZE)
+            const items = await Promise.all(batch.map(async record => {
+              const { header } = record
+              try {
+                const prev = previous.get(header.id)
+                const row = getPayload.get(header.id)
+                const baseEntry = row ? JSON.parse(row.payload) : null
+                const events = readLive(header.id)
+                const last = events?.at(-1)
+                const liveStamp = events ? [events.length, last?.seq, last?.time] : null
+                const signature = prev?.signature ?? sessionSignature(header, record, liveStamp)
+                const cachedExtras = preloadedExtras.get(header.id)
+                preloadedExtras.delete(header.id)
+                const res = await readStage(record, events, 'extras', baseEntry, cachedExtras)
+                return { entry: res.entry, signature, stage: STAGE_EXTRAS, isNew: !prev }
+              } catch (err) {
+                reportError?.(header.id, err)
+                return null
+              }
+            }))
+
+            const toWrite = items.filter(Boolean)
+            if (toWrite.length > 0) {
+              const committed = commitBatch(toWrite)
+              if (committed.length > 0) extrasChanged = true
+              for (const item of committed) {
+                previous.set(item.entry.id, { signature: item.signature, stage: item.stage })
+              }
+            }
+            progress.done = Math.min(extrasTargets.length, offset + batch.length)
+            stages.extras.done = progress.done
+            await new Promise(resolve => setImmediate(resolve))
+          }
+
+          if (extrasChanged || full) {
+            bumpMetadata(unreadable, full)
+          }
+          stages.extras = {
+            status: full ? 'error' : 'done',
+            active: false,
+            done: stages.extras.done,
+            total: extrasTargets.length,
+            completedAt: Date.now(),
+          }
+        } else {
+          stages.extras = {
+            status: 'done',
+            active: false,
+            done: activeRecords.length,
+            total: activeRecords.length,
+            completedAt: stages.extras.completedAt || revision || Date.now(),
+          }
+        }
+      }
+
+      // --- STAGE 3: TOOLS (opt-in, default off) ---
+      if (isStaged && includeTools && !full) {
+        const toolsTargets = activeRecords.filter(record => {
+          const prev = previous.get(record.header.id)
+          return !prev || prev.stage < STAGE_TOOLS
+        })
+        if (toolsTargets.length > 0) {
+          progress = { active: true, done: 0, total: toolsTargets.length, stage: 'tools' }
+          stages.tools = { enabled: true, status: 'running', active: true, done: 0, total: toolsTargets.length, completedAt: stages.tools.completedAt }
+          let toolsChanged = false
+
+          for (let offset = 0; offset < toolsTargets.length; offset += BATCH_SIZE) {
+            if (full || !includeTools) break
+            const batch = toolsTargets.slice(offset, offset + BATCH_SIZE)
+            const items = await Promise.all(batch.map(async record => {
+              const { header } = record
+              try {
+                const prev = previous.get(header.id)
+                const row = getPayload.get(header.id)
+                const baseEntry = row ? JSON.parse(row.payload) : null
+                const events = readLive(header.id)
+                const last = events?.at(-1)
+                const liveStamp = events ? [events.length, last?.seq, last?.time] : null
+                const signature = prev?.signature ?? sessionSignature(header, record, liveStamp)
+                const res = await readStage(record, events, 'tools', baseEntry)
+                return { entry: res.entry, signature, stage: STAGE_TOOLS, isNew: !prev }
+              } catch (err) {
+                reportError?.(header.id, err)
+                return null
+              }
+            }))
+
+            const toWrite = items.filter(Boolean)
+            if (toWrite.length > 0) {
+              const committed = commitBatch(toWrite)
+              if (committed.length > 0) toolsChanged = true
+              for (const item of committed) {
+                previous.set(item.entry.id, { signature: item.signature, stage: item.stage })
+              }
+            }
+            progress.done = Math.min(toolsTargets.length, offset + batch.length)
+            stages.tools.done = progress.done
+            await new Promise(resolve => setImmediate(resolve))
+          }
+
+          if (toolsChanged || full) {
+            bumpMetadata(unreadable, full)
+          }
+          stages.tools = {
+            enabled: includeTools,
+            status: full ? 'error' : (includeTools ? 'done' : 'idle'),
+            active: false,
+            done: stages.tools.done,
+            total: toolsTargets.length,
+            completedAt: includeTools ? Date.now() : stages.tools.completedAt,
+          }
+        } else {
+          stages.tools = {
+            enabled: true,
+            status: 'done',
+            active: false,
+            done: activeRecords.length,
+            total: activeRecords.length,
+            completedAt: stages.tools.completedAt || revision || Date.now(),
+          }
+        }
+      } else if (isStaged && !includeTools) {
+        stages.tools = { ...stages.tools, enabled: false, active: false }
+      }
+
+      if (toolsOnly) {
+        markCoreReady()
+      }
+
       dbBytes = usage(db)
       blockedAt = full ? maxBytes : 0
       inspected = true
@@ -260,6 +799,11 @@ export function createDiskIndex({ filename, catalog, read, readLive, reportError
       return { size }
     } finally {
       progress = { ...progress, active: false }
+      stages.migrate.active = false
+      stages.backfill.active = false
+      stages.core.active = false
+      stages.extras.active = false
+      stages.tools.active = false
       db?.close()
     }
   }
@@ -335,26 +879,64 @@ export function createDiskIndex({ filename, catalog, read, readLive, reportError
     }
   }
 
+  function startBuild(force = false, opts = {}) {
+    if (building) return building
+    progress = { active: true, done: 0, total: 0, stage: opts.toolsOnly ? 'tools' : 'core' }
+    error = null
+    const readiness = Promise.withResolvers()
+    const coreDone = Promise.withResolvers()
+    ready = readiness.promise
+    coreBuilding = coreDone.promise
+    building = rebuild(force, readiness.resolve, coreDone.resolve, opts).catch(failure => {
+      error = {
+        code: failure.code === ErrorCode.full ? ErrorCode.full : ErrorCode.failed,
+        message: failure.message || String(failure),
+      }
+      inspected = false
+      coreDone.reject(failure)
+      throw failure
+    }).finally(() => {
+      building = null
+      coreBuilding = null
+    })
+    // Prevent unhandled rejection on coreDone when caller only awaits building.
+    coreBuilding.catch(() => {})
+    return building
+  }
+
   return {
     warm(force = false) {
-      if (building) return building
-      progress = { active: true, done: 0, total: 0 }
-      error = null
-      const readiness = Promise.withResolvers()
-      ready = readiness.promise
-      building = rebuild(force, readiness.resolve).catch(failure => {
-        error = {
-          code: failure.code === ErrorCode.full ? ErrorCode.full : ErrorCode.failed,
-          message: failure.message || String(failure),
-        }
-        inspected = false
-        throw failure
-      }).finally(() => { building = null })
-      return building
+      return startBuild(force, { toolsOnly: false })
     },
     start() {
-      this.warm().catch(() => {})
+      startBuild(false, { toolsOnly: false }).catch(() => {})
       return activity()
+    },
+    async setIncludeTools(enabled) {
+      const next = Boolean(enabled)
+      await loadOptions()
+      const changed = includeTools !== next
+      includeTools = next
+      stages.tools.enabled = next
+      if (changed) {
+        await mkdir(dirname(filename), { recursive: true, mode: 0o700 })
+        const pending = optionsFile + '.tmp'
+        await writeFile(pending, JSON.stringify({ includeTools: next }), { mode: 0o600 })
+        await rename(pending, optionsFile)
+        optionsPromise = Promise.resolve({ includeTools: next })
+      }
+      if (next && !building && coreReady) {
+        startBuild(false, { toolsOnly: true }).catch(() => {})
+      } else if (next && !building && !coreReady) {
+        startBuild(false, { toolsOnly: false }).catch(() => {})
+      } else if (next && building) {
+        building.finally(() => {
+          if (includeTools && !building && stages.tools.status !== 'done') {
+            startBuild(false, { toolsOnly: coreReady }).catch(() => {})
+          }
+        }).catch(() => {})
+      }
+      return status()
     },
     async setCapacity(maxBytes) {
       validateCapacity(maxBytes)
@@ -381,10 +963,11 @@ export function createDiskIndex({ filename, catalog, read, readLive, reportError
     async snapshot({ partial = false } = {}) {
       if (saving) await saving
       await inspect()
-      if (building || revision === 0) {
+      if ((building && !coreReady) || revision === 0) {
         try {
           const pending = building ?? this.warm()
-          if (!partial) await pending
+          const waitTarget = coreBuilding ?? pending
+          if (!partial) await waitTarget
           else if (!readable) await Promise.race([ready, pending])
         } catch (error) {
           if (!readable || (!partial && revision === 0)) throw error

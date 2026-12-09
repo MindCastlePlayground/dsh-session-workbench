@@ -15,6 +15,7 @@ import { aliveSessionCount, analyzeMoveSource, applyTagFilter, canDropOnWorkspac
 import { installBranchPointsIntegration } from './branch-points.jsx'
 import { installHeaderActionsIntegration } from './header-actions.jsx'
 import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.js'
+import { flushClientPerfReport, measureClientPerf } from '../../perf/client.js'
 
 export const inject = ['slots']
 
@@ -1108,6 +1109,10 @@ function SessionPanel({ workspacesSvc }) {
   const [aa, setAa] = useState({ settings: { inactiveDays: 0, skipStarred: true }, lastRunAt: null, lastArchivedCount: 0 })
   const [aaOpen, setAaOpen] = useState(false)
   const [aaBusy, setAaBusy] = useState(false)
+  const [perfOpen, setPerfOpen] = useState(false)
+  const [perfData, setPerfData] = useState(null)
+  const [perfBusy, setPerfBusy] = useState(false)
+  const [perfError, setPerfError] = useState(null)
   const zipChecked = useRef(false)
   const [openMenu, setOpenMenu] = useState(null)
   const timer = useRef(null)
@@ -2049,6 +2054,55 @@ function SessionPanel({ workspacesSvc }) {
       .catch((e) => { setStorageBusy(false); setStorageError(String((e && e.message) || e)) })
   }
 
+  const loadPerf = () => {
+    setPerfBusy(true)
+    setPerfError(null)
+    fetch('/archived-sessions/perf/summary?limit=40', { cache: 'no-store' })
+      .then(async (res) => {
+        const data = await res.json().catch(() => null)
+        if (!res.ok || !data || data.ok === false) {
+          throw new Error((data && data.error) || `HTTP ${res.status}`)
+        }
+        setPerfBusy(false)
+        setPerfData(data)
+      })
+      .catch((e) => {
+        setPerfBusy(false)
+        setPerfError(String((e && e.message) || e))
+      })
+  }
+
+  const samplePerfNow = () => {
+    if (perfBusy) return
+    setPerfBusy(true)
+    setPerfError(null)
+    Promise.resolve(flushClientPerfReport())
+      .catch(() => {})
+      .then(() => postJSON('/archived-sessions/perf/sample', {}))
+      .then(() => loadPerf())
+      .catch((e) => {
+        setPerfBusy(false)
+        setPerfError(String((e && e.message) || e))
+      })
+  }
+
+  const clearPerfLogs = () => {
+    if (perfBusy) return
+    setPerfBusy(true)
+    setPerfError(null)
+    postJSON('/archived-sessions/perf/clear', {})
+      .then(() => loadPerf())
+      .catch((e) => {
+        setPerfBusy(false)
+        setPerfError(String((e && e.message) || e))
+      })
+  }
+
+  const openPerfLog = (download = false) => {
+    const url = download ? '/archived-sessions/perf/log?download=1' : '/archived-sessions/perf/log'
+    try { window.open(url, '_blank', 'noopener,noreferrer') } catch {}
+  }
+
   // 自动归档设置。一次纯读取会顺带让 host 跑一遍每日检查（host 侧按天节流）。
   const applyAa = (r) => setAa({ settings: r.settings || { inactiveDays: 0, skipStarred: true }, lastRunAt: r.lastRunAt ?? null, lastArchivedCount: r.lastArchivedCount || 0 })
 
@@ -2506,6 +2560,18 @@ function SessionPanel({ workspacesSvc }) {
               <button type="button" className={'archv-btn' + (aa.settings.inactiveDays ? ' archv-go' : '')} aria-expanded={aaOpen} onClick={() => setAaOpen(!aaOpen)}>
                 自动归档{aa.settings.inactiveDays ? `：${aa.settings.inactiveDays} 天未活跃` : '：未启用'}
               </button>
+              <button
+                type="button"
+                className="archv-btn"
+                aria-expanded={perfOpen}
+                onClick={() => {
+                  const next = !perfOpen
+                  setPerfOpen(next)
+                  if (next && !perfBusy) loadPerf()
+                }}
+              >
+                性能日志
+              </button>
               {aa.lastRunAt ? <span className="maint-note">上次检查 {fmtDate(aa.lastRunAt)}，归档 {aa.lastArchivedCount} 个</span> : <span className="maint-note">尚未检查</span>}
           </div>
 
@@ -2712,6 +2778,83 @@ function SessionPanel({ workspacesSvc }) {
                     </div>
                   )}
                   <div className="dtl-note">统计的是会话日志文件的磁盘占用（压缩后的实际大小），只读，不修改任何数据。</div>
+                </>
+              )}
+            </div>
+          )}
+          {perfOpen && (
+            <div className="mv-sheet" aria-label="性能日志">
+              <div className="mv-sheet-head">
+                <h3 className="mv-sheet-title">性能日志</h3>
+                <div className="mv-sheet-actions">
+                  <button type="button" className="archv-btn" disabled={perfBusy} onClick={samplePerfNow}>{perfBusy ? '采集中…' : '立即采样'}</button>
+                  <button type="button" className="archv-btn" disabled={perfBusy} onClick={loadPerf}>刷新</button>
+                  <button type="button" className="archv-btn" onClick={() => openPerfLog(false)}>打开完整日志</button>
+                  <button type="button" className="archv-btn" onClick={() => openPerfLog(true)}>下载</button>
+                  <button type="button" className="archv-btn" disabled={perfBusy} onClick={clearPerfLogs}>清空</button>
+                  <button type="button" className="mv-sheet-close" aria-label="关闭" onClick={() => setPerfOpen(false)}>×</button>
+                </div>
+              </div>
+              {perfError ? (
+                <div className="archv-err" role="alert">
+                  <span>{perfError}</span>
+                  <button type="button" className="archv-errretry" onClick={loadPerf}>重试</button>
+                </div>
+              ) : !perfData ? (
+                <div className="archv-empty">读取中…</div>
+              ) : (
+                <>
+                  <div className="dsm-perf-meta">
+                    <span title={perfData.logPath}>文件：{perfData.logPath}</span>
+                    <span>大小：{fmtBytes(perfData.logBytes) || '0 B'}{perfData.backupBytes ? `（含轮转 +${fmtBytes(perfData.backupBytes)}）` : ''}</span>
+                    <span>周期：{Math.round((perfData.intervalMs || 60000) / 1000)}s</span>
+                    <span>记录：{perfData.totalLines || 0} 条</span>
+                  </div>
+                  <div className="dsm-perf-cards">
+                    <div className="dsm-perf-card">
+                      <div className="dsm-perf-card-t">最新 Host 快照</div>
+                      {perfData.latestHost ? (
+                        <div className="dsm-perf-card-b">
+                          <span>进程 CPU {perfData.latestHost.process?.cpuPercent ?? 0}%</span>
+                          <span>RSS {fmtBytes(perfData.latestHost.process?.rssBytes) || '0 B'}</span>
+                          <span>Heap {fmtBytes(perfData.latestHost.process?.heapUsedBytes) || '0 B'}</span>
+                          <span>插件路由 {perfData.latestHost.plugin?.routeCalls ?? 0} 次 / {perfData.latestHost.plugin?.routeTotalMs ?? 0}ms（峰值 {perfData.latestHost.plugin?.routeMaxMs ?? 0}ms）</span>
+                        </div>
+                      ) : <div className="dsm-perf-card-b">尚无 Host 采样记录，可点「立即采样」或等待周期采集。</div>}
+                    </div>
+                    <div className="dsm-perf-card">
+                      <div className="dsm-perf-card-t">最新 Client 快照</div>
+                      {perfData.latestClient ? (
+                        <div className="dsm-perf-card-b">
+                          <span>主线程 {perfData.latestClient.plugin?.totalMainThreadMs ?? 0}ms（{perfData.latestClient.plugin?.mainThreadPercent ?? 0}%）</span>
+                          <span>回调 {perfData.latestClient.plugin?.totalCalls ?? 0} 次（慢回调 {perfData.latestClient.plugin?.slowCalls ?? 0}）</span>
+                          {perfData.latestClient.loaf ? <span>长帧归因 {perfData.latestClient.loaf.pluginFrames}/{perfData.latestClient.loaf.totalFrames}（{perfData.latestClient.loaf.pluginTotalMs}ms）</span> : null}
+                          {perfData.latestClient.dom ? <span>DOM {perfData.latestClient.dom.pluginNodes}/{perfData.latestClient.dom.totalNodes}</span> : null}
+                          {perfData.latestClient.memory ? <span>JS Heap {fmtBytes(perfData.latestClient.memory.jsHeapUsedBytes) || '0 B'}</span> : null}
+                        </div>
+                      ) : <div className="dsm-perf-card-b">尚无 Client 上报记录，可点「立即采样」或等待周期上报。</div>}
+                    </div>
+                  </div>
+                  {Array.isArray(perfData.entries) && perfData.entries.length > 0 ? (
+                    <div className="dsm-perf-list" role="log" aria-label="最近性能采集记录">
+                      {perfData.entries.map((entry, idx) => (
+                        <div className="dsm-perf-row" key={`${entry.ts || idx}-${entry.kind || idx}-${idx}`}>
+                          <span className="dsm-perf-ts">{String(entry.ts || '').replace('T', ' ').slice(0, 19)}</span>
+                          <span className={`dsm-perf-tag dsm-perf-tag-${entry.kind === 'client' ? 'client' : 'host'}`}>{entry.kind === 'client' ? 'CLIENT' : 'HOST'}</span>
+                          <span className="dsm-perf-detail">
+                            {entry.kind === 'host'
+                              ? `CPU ${entry.process?.cpuPercent ?? 0}% · RSS ${fmtBytes(entry.process?.rssBytes) || '0 B'} · Heap ${fmtBytes(entry.process?.heapUsedBytes) || '0 B'} · 路由 ${entry.plugin?.routeCalls ?? 0}次/${entry.plugin?.routeTotalMs ?? 0}ms`
+                              : `主线程 ${entry.plugin?.totalMainThreadMs ?? 0}ms (${entry.plugin?.mainThreadPercent ?? 0}%) · 回调 ${entry.plugin?.totalCalls ?? 0}次 · 慢 ${entry.plugin?.slowCalls ?? 0}${entry.loaf ? ` · LoAF ${entry.loaf.pluginFrames}/${entry.loaf.totalFrames}` : ''}${entry.dom ? ` · DOM ${entry.dom.pluginNodes}/${entry.dom.totalNodes}` : ''}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="archv-empty">暂无采集日志，点击「立即采样」即可生成首条记录。</div>
+                  )}
+                  <div className="dtl-note">
+                    每 {Math.round((perfData.intervalMs || 60000) / 1000)} 秒自动采集一次并追加到 JSONL 日志（超过 2 MB 自动轮转）。点击「打开完整日志」可在新标签页查看原始 JSONL。
+                  </div>
                 </>
               )}
             </div>
@@ -3324,6 +3467,19 @@ const SIDEBAR_AUG_CSS = `
 .dsm-trash-actions{display:flex;gap:6px;flex:none}.dsm-trash-actions .archv-btn{min-width:72px}
 .dsm-trash-empty{font-size:12px;color:var(--dsw-alias-label-tertiary);padding:6px 2px}
 .dsm-storage-sum{font-size:12px;color:var(--dsw-alias-label-secondary);margin-bottom:10px}
+.dsm-perf-meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--dsw-alias-label-secondary);margin-bottom:10px;word-break:break-all}
+.dsm-perf-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px;margin-bottom:10px}
+.dsm-perf-card{padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-tertiary);background:var(--dsw-alias-bg-layer-2)}
+.dsm-perf-card-t{font-size:11.5px;font-weight:600;color:var(--dsw-alias-label-primary);margin-bottom:4px}
+.dsm-perf-card-b{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11.5px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.dsm-perf-list{max-height:240px;overflow-y:auto;border:1px solid var(--dsw-alias-border-tertiary);border-radius:8px;padding:4px 8px;background:var(--dsw-alias-bg-layer-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.55;margin-bottom:8px}
+.dsm-perf-row{display:flex;align-items:baseline;gap:8px;padding:2px 0;border-bottom:1px dashed var(--dsw-alias-border-tertiary)}
+.dsm-perf-row:last-child{border-bottom:none}
+.dsm-perf-ts{flex:0 0 auto;color:var(--dsw-alias-label-tertiary)}
+.dsm-perf-tag{flex:0 0 auto;padding:0 5px;border-radius:4px;font-size:10px;font-weight:600}
+.dsm-perf-tag-host{background:color-mix(in srgb,var(--dsw-alias-accent-primary,#3b82f6) 16%,transparent);color:var(--dsw-alias-accent-primary,#3b82f6)}
+.dsm-perf-tag-client{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 16%,transparent);color:var(--dsw-alias-state-success-primary,#16a34a)}
+.dsm-perf-detail{min-width:0;color:var(--dsw-alias-label-primary);word-break:break-word}
 .dsm-storage-list{display:flex;flex-direction:column;gap:6px}
 .dsm-storage-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-alias-bg-layer-2)}
 .dsm-storage-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;color:var(--dsw-alias-label-primary)}
@@ -5459,7 +5615,7 @@ function installSidebarStatusDots() {
   // 全表定时扫描；保留一个低频兜底 tick 处理无 DOM 变化的状态迁移，且后台
   // 标签页完全不跑。回收站/墓碑集合的刷新也挂在这个兜底上（每 8 拍 ≈ 32s）。
   let raf = 0
-  const schedulePaint = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; paint() }) }
+  const schedulePaint = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; measureClientPerf('sidebar.paint', paint) }) }
   const FALLBACK_TICK_MS = 4000
   const tick = () => {
     if (typeof document !== 'undefined' && document.hidden) return
@@ -5670,7 +5826,7 @@ function installSidebarWorkspaceDrag() {
   let decorateTimer = null
   const scheduleDecorate = () => {
     if (decorateTimer) return
-    decorateTimer = requestAnimationFrame(() => { decorateTimer = null; decorateRows() })
+    decorateTimer = requestAnimationFrame(() => { decorateTimer = null; measureClientPerf('sidebar.decorateRows', decorateRows) })
   }
   refresh()
   const observer = new MutationObserver(scheduleDecorate)

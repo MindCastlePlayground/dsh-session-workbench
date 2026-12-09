@@ -289,7 +289,18 @@ export function applyCoordination(ctx) {
             if (details?.turn_end_seq !== undefined) outcome = OUTCOME.SETTLED
             else if (now === OUTCOME.INACTIVE || now === OUTCOME.ARCHIVED) outcome = now
             else if (now === OUTCOME.IDLE && !pending(ctx.agents.get(id)).some(item => item.id === message)) {
-              outcome = OUTCOME.UNCONFIRMED
+              // Guard against TOCTOU: target may have consumed `message` and finished its turn
+              // during `await observe()` above. Re-observe once before declaring UNCONFIRMED.
+              const retryObs = await observe(ctx, directory, id, signal)
+              const retryTailSeq = retryObs.events.length > 0 ? retryObs.events[retryObs.events.length - 1]?.seq : undefined
+              if (retryObs.events.length !== events.length || retryObs.inherited !== inherited || retryTailSeq !== tailSeq) {
+                details = messageTurn(retryObs.events, retryObs.inherited, message, caller.id)
+                lastScan = { length: retryObs.events.length, inherited: retryObs.inherited, tailSeq: retryTailSeq, details }
+              }
+              if (details?.turn_end_seq !== undefined) outcome = OUTCOME.SETTLED
+              else if (state(ctx, id) === OUTCOME.IDLE && !pending(ctx.agents.get(id)).some(item => item.id === message)) {
+                outcome = OUTCOME.UNCONFIRMED
+              }
             }
           }
           const remaining = deadline - performance.now()

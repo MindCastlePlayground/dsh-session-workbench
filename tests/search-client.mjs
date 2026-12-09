@@ -348,18 +348,20 @@ const services = {
   },
   layout: { selectPanel() {} },
   shortcuts: {
-    /* Simulates another command already owning Ctrl+Alt+Q. The plugin must not silently move away:
+    /* Simulates another command already owning Ctrl+Shift+F. The plugin must not silently move away:
        it registers the command unbound and reports the key as taken. */
     platform: 'windows',
     register(definition) {
       const binding = definition.defaults === undefined ? null : definition.defaults['desktop:windows']
-      if (binding !== null && binding !== undefined && binding.code === 'KeyQ') throw new Error('overlapping default binding')
+      if (binding !== null && binding !== undefined && binding.code === 'KeyF' && Array.isArray(binding.modifiers) && binding.modifiers.includes('shift')) {
+        throw new Error('overlapping default binding')
+      }
       shortcutDefinitions.push(definition)
       return () => {}
     },
     describeBinding(binding) {
-      if (binding !== null && binding !== undefined && binding.code === 'KeyQ') {
-        return { keys: 'Ctrl+Alt+Q', conflicts: ['another-plugin.split-session'], issue: undefined }
+      if (binding !== null && binding !== undefined && binding.code === 'KeyF' && Array.isArray(binding.modifiers) && binding.modifiers.includes('shift')) {
+        return { keys: 'Ctrl+Shift+F', conflicts: ['another-plugin.split-session'], issue: undefined }
       }
       return { keys: 'Ctrl+F', conflicts: [], issue: undefined }
     },
@@ -602,7 +604,7 @@ check(
   'jump runner registered',
   byName('conversation.session.header.utilities').some((entry) => entry.options.id === 'dsh-chat-search/tab:jump'),
 )
-check('left rail icon omitted', !byName('sidebar.panellist').some((entry) => entry.options.id === 'global-search'))
+check('left rail icon registered', byName('sidebar.panellist').some((entry) => entry.options.id === 'global-search'))
 check('global page registered', byName('main').some((entry) => entry.options.key === 'global-search'))
 check('tab type registered', tabDefinition !== null)
 /* The start-page guide lists registered types that contribute a capsule; picking it opens the tab. */
@@ -651,10 +653,10 @@ check('reports paragraph position', panelText.includes('第 1 段'))
 check('assistant role label', panelText.includes('回复'))
 check('user role label', panelText.includes('提问'))
 check('unrelated paragraph excluded', !panelText.includes('这一段落与搜索词无关'))
-/* The registry reported another owner for Ctrl+Alt+Q: the panel must say so instead of looking broken. */
+/* The registry reported another owner for Ctrl+Shift+F: the panel must say so instead of looking broken. */
 check(
   'shortcut conflict names the command and the native keys',
-  panelText.includes('「全局搜索」') && panelText.includes('Ctrl+Alt+Q') && panelText.includes('another-plugin.split-session'),
+  panelText.includes('「全局搜索」') && panelText.includes('Ctrl+Shift+F') && panelText.includes('another-plugin.split-session'),
   panelText.slice(0, 300),
 )
 
@@ -705,11 +707,14 @@ const pageProps = {
 let pageTree = await settle('page', page.Component, pageProps)
 const pageInput = findNode(pageTree, 'dsh-cg-input')
 check('global input rendered', pageInput !== null)
+check('global input enables autoFocus', pageInput !== null && pageInput.props.autoFocus === true)
+const submitBtn = findNode(pageTree, 'dsh-cg-submit')
+check('clickable search button rendered', submitBtn !== null && typeof submitBtn.props.onClick === 'function')
 const globalScopeChecks = findAll(pageTree, 'dsh-cg-scope-check')
 check('all five scope checkboxes rendered with tooltips', globalScopeChecks.length === 5 && globalScopeChecks.every((n) => typeof n.props.title === 'string' && n.props.title.length > 0), String(globalScopeChecks.length))
 const globalScopeActs = findAll(pageTree, 'dsh-cg-scope-act')
 check('select-all and invert scope buttons rendered with tooltips', globalScopeActs.length === 2 && globalScopeActs.every((n) => typeof n.props.title === 'string' && n.props.title.length > 0), String(globalScopeActs.length))
-check('storage space panel renders index and actual session storage', findNode(pageTree, 'dsh-cg-storage-panel') !== null && flatten(pageTree).join('|').includes('2.0 MiB'))
+check('storage space summary bar renders index and actual session storage (collapsed by default)', findNode(pageTree, 'dsh-cg-storage-bar') !== null && findNode(pageTree, 'dsh-cg-storage-panel') === null && flatten(pageTree).join('|').includes('2.0 MiB'))
 check('syntax helper button rendered', findNode(pageTree, 'dsh-cg-syntax-btn') !== null)
 /* The idle page polls a non-blocking status; a built index hides the first-index hint. */
 const indexedIdleText = flatten(pageTree).join('|')

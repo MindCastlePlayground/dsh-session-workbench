@@ -388,11 +388,14 @@ test('header rename controls use icon-only buttons with tooltips and never push 
     const styleEl = head.children.find((el) => el.dataset.dsm === 'header-actions')
     assert.ok(styleEl, 'header-actions style element should be mounted')
 
-    // CSS guarantees: reserved fixed-size trigger at rest, uniform 22x22 icon buttons.
+    // CSS guarantees: reserved fixed-size trigger at rest, uniform 26x26 rename buttons, enlarged pin/action controls.
     assert.match(styleEl.textContent, /\[data-dsm-hdr-rename-host\]\{[^}]*flex:0 0 auto/)
-    assert.match(styleEl.textContent, /\.dsm-hdr-rename-trigger\{[^}]*width:22px;height:22px/)
-    assert.match(styleEl.textContent, /\.dsm-hdr-rename-btn\{[^}]*width:22px;height:22px/)
-    assert.match(styleEl.textContent, /\.dsm-hdr-rename-cancel\{[^}]*width:22px;height:22px/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-pin\{[^}]*width:30px;height:30px/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-rename-trigger\{[^}]*width:26px;height:26px/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-rename-btn\{[^}]*width:26px;height:26px/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-rename-cancel\{[^}]*width:26px;height:26px/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-acts\{[^}]*height:32px/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-act\{[^}]*width:28px;height:26px/)
 
     const seatProps = {
       sessionId: 'sess-1234567890',
@@ -510,6 +513,184 @@ test('header rename controls use icon-only buttons with tooltips and never push 
     for (const cleanup of effects) {
       if (typeof cleanup === 'function') cleanup()
     }
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = prevRaf
+    if (prevCaf === undefined) delete globalThis.cancelAnimationFrame
+    else globalThis.cancelAnimationFrame = prevCaf
+    if (prevMut === undefined) delete globalThis.MutationObserver
+    else globalThis.MutationObserver = prevMut
+  }
+})
+
+test('header title removes width caps for widescreen display, syncs tooltip, expands rename input, and cleans up', async () => {
+  const prevDoc = globalThis.document
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCaf = globalThis.cancelAnimationFrame
+  const prevMut = globalThis.MutationObserver
+
+  const longTitle = '这是一个非常长的会话标题用于在宽屏模式下验证标题可以完整显示而不再只显示一部分'
+  const head = makeEl('head')
+  const body = makeEl('body')
+  const header = makeEl('header')
+  const leftWrapper = makeEl('div')
+  const titleCluster = makeEl('div')
+  const nav = makeEl('nav')
+  const crumbCurrent = makeEl('span')
+  crumbCurrent.className = 'crumbCurrent'
+  const titleSpan = makeEl('span', longTitle)
+  titleSpan.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 24, right: 480, width: 480, height: 24 })
+  crumbCurrent.appendChild(titleSpan)
+  nav.appendChild(crumbCurrent)
+  const slotWrapper = makeEl('div')
+  slotWrapper.setAttribute('data-slot', 'conversation.session.header.actions')
+  const toolbar = makeEl('div')
+  slotWrapper.appendChild(toolbar)
+  titleCluster.appendChild(nav)
+  titleCluster.appendChild(slotWrapper)
+  leftWrapper.appendChild(titleCluster)
+  header.appendChild(leftWrapper)
+  body.appendChild(header)
+
+  globalThis.document = {
+    documentElement: { lang: 'zh-CN' },
+    head,
+    body,
+    createElement: (tag) => makeEl(tag),
+    querySelector: () => null,
+  }
+  globalThis.requestAnimationFrame = (cb) => {
+    cb()
+    return 1
+  }
+  globalThis.cancelAnimationFrame = () => {}
+  globalThis.MutationObserver = class {
+    observe() {}
+    disconnect() {}
+  }
+
+  try {
+    reactRuntime.resetAll()
+    const effects = []
+    let registeredSeat = null
+
+    const ctx = {
+      effect(fn) {
+        effects.push(fn())
+      },
+      slots: {
+        register(_opts, Comp) {
+          registeredSeat = Comp
+          return Comp
+        },
+        inject(_name, factory) {
+          factory()
+          return () => {}
+        },
+      },
+      get(key) {
+        if (key === 'sessions') {
+          return {
+            using: async (_sid, _opts, fn) => fn({
+              binding: {
+                session: {
+                  rename: async (nextTitle) => ({ ok: true, value: { title: nextTitle } }),
+                },
+              },
+            }),
+          }
+        }
+        return null
+      },
+    }
+
+    installHeaderActionsIntegration(ctx, {
+      getSessionSizeBytes: () => 1024,
+      getAuthoritativeTitle: () => longTitle,
+      setAuthoritativeTitle: () => {},
+    })
+
+    const styleEl = head.children.find((el) => el.dataset.dsm === 'header-actions')
+    assert.ok(styleEl, 'header-actions style element should be injected')
+    assert.match(styleEl.textContent, /\[data-dsm-hdr-cluster="true"\]\{min-width:0!important;max-width:none!important\}/)
+    assert.match(styleEl.textContent, /\[data-dsm-hdr-nav="true"\]\{flex:0 1 auto!important;min-width:0!important;max-width:none!important\}/)
+    assert.match(styleEl.textContent, /\[data-dsm-hdr-title="true"\]\{flex:0 1 auto!important;min-width:0!important;max-width:none!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-rename-input\{[^}]*max-width:min\(680px,56vw\)/)
+
+    const seatProps = {
+      sessionId: 'sess-widescreen-1',
+      useWorkspaces: () => ({ archivedSessionIds: [], pinnedSessionIds: [] }),
+      useSession: () => ({ title: longTitle, blank: false }),
+      useSessions: () => ({ title: longTitle, blank: false }),
+      useAccess: () => true,
+    }
+
+    let tree = null
+    const render = () => {
+      reactRuntime.beginRender()
+      tree = registeredSeat(seatProps)
+      const toolbarNode = collectNodes(tree, (n) => n?.props?.className === 'dsm-hdr-acts')[0]
+      if (toolbarNode?.props?.ref && !toolbarNode.props.ref.current) {
+        toolbarNode.props.ref.current = toolbar
+      }
+      reactRuntime.flushEffects()
+    }
+    reactRuntime.onStateChange = render
+    render()
+
+    assert.equal(leftWrapper.getAttribute('data-dsm-hdr-cluster-ancestor'), 'true')
+    assert.equal(header.getAttribute('data-dsm-hdr-cluster-ancestor'), null)
+    assert.equal(titleCluster.getAttribute('data-dsm-hdr-cluster'), 'true')
+    assert.equal(nav.getAttribute('data-dsm-hdr-nav'), 'true')
+    assert.equal(slotWrapper.getAttribute('data-dsm-hdr-slot-host'), 'true')
+    assert.equal(crumbCurrent.getAttribute('data-dsm-title-scope'), 'true')
+    assert.equal(titleSpan.getAttribute('data-dsm-hdr-title'), 'true')
+    assert.equal(titleSpan.getAttribute('title'), longTitle)
+
+    // Session ID chip and storage size sit in standalone .dsm-hdr-meta outside .dsm-hdr-acts.
+    const metaNode = collectNodes(tree, (n) => n?.props?.className === 'dsm-hdr-meta')[0]
+    const actsNode = collectNodes(tree, (n) => n?.props?.className === 'dsm-hdr-acts')[0]
+    assert.ok(metaNode && actsNode, 'both .dsm-hdr-meta and .dsm-hdr-acts should render')
+    assert.equal(collectNodes(metaNode, (n) => n?.props?.['data-dsm-hdr-act'] === 'session-id').length, 1)
+    assert.equal(collectNodes(metaNode, (n) => n?.props?.['data-dsm-hdr-meta'] === 'size').length, 1)
+    assert.equal(collectNodes(actsNode, (n) => n?.props?.['data-dsm-hdr-act'] === 'session-id').length, 0)
+    assert.equal(collectNodes(actsNode, (n) => n?.props?.['data-dsm-hdr-meta'] === 'size').length, 0)
+
+    // Clicking titleSpan enters inline rename with expanded widescreen input width (> 220px).
+    titleSpan.dispatchEvent({ type: 'click' })
+    const renameHost = crumbCurrent.children.find((el) => el.getAttribute('data-dsm-hdr-rename-host') === 'true')
+    const portals = []
+    const walk = (n) => {
+      if (!n || typeof n !== 'object') return
+      if (Array.isArray(n)) return n.forEach(walk)
+      if (n.portal) {
+        portals.push(n)
+        return
+      }
+      if (n.props?.children) walk(n.props.children)
+    }
+    walk(tree)
+    const renameNode = portals.find((p) => p.target === renameHost)?.el || null
+    const inputNode = collectNodes(renameNode, (n) => n.type === 'input')[0]
+    assert.ok(inputNode, 'rename input should render on click')
+    assert.equal(inputNode.props.style.width, '484px')
+
+    // Cleanup removes all layout attributes and managed tooltip.
+    for (const item of reactRuntime.layoutEffects) {
+      if (typeof item?.cleanup === 'function') item.cleanup()
+    }
+    for (const cleanup of effects) {
+      if (typeof cleanup === 'function') cleanup()
+    }
+    assert.equal(leftWrapper.getAttribute('data-dsm-hdr-cluster-ancestor'), null)
+    assert.equal(titleCluster.getAttribute('data-dsm-hdr-cluster'), null)
+    assert.equal(nav.getAttribute('data-dsm-hdr-nav'), null)
+    assert.equal(slotWrapper.getAttribute('data-dsm-hdr-slot-host'), null)
+    assert.equal(crumbCurrent.getAttribute('data-dsm-title-scope'), null)
+    assert.equal(titleSpan.getAttribute('data-dsm-hdr-title'), null)
+    assert.equal(titleSpan.getAttribute('title'), null)
   } finally {
     if (prevDoc === undefined) delete globalThis.document
     else globalThis.document = prevDoc

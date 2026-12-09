@@ -29,7 +29,7 @@ function visibleMessage(event) {
   if (!assistant && event.type !== EVENT.USER) return null
   const message = assistant ? event.data.message : event.data
   const source = message.source
-  if (!assistant && source?.kind !== 'user' && source?.kind !== 'agent-message') return null
+  if (!assistant && source?.kind !== 'user' && source?.kind !== 'agent-message' && source?.kind !== 'dsh-acp-bridge') return null
   const text = message.content.filter(block => block.type === 'text').map(block => block.text).join('')
   if (!text) return null
   return {
@@ -38,7 +38,7 @@ function visibleMessage(event) {
     text: text.slice(0, MAX_TEXT),
     ...(text.length > MAX_TEXT && { truncated: true }),
     ...(event.data.interrupted === true && { interrupted: true }),
-    ...(source?.kind === 'agent-message' && { sender_session_id: source.senderSessionId }),
+    ...((source?.kind === 'agent-message' || source?.kind === 'dsh-acp-bridge') && source.senderSessionId && { sender_session_id: source.senderSessionId }),
   }
 }
 

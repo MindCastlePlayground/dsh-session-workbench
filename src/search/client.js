@@ -1,4 +1,3 @@
-import { setBridgeIndexActive, setBridgePoller, setBridgeSearchMounts } from '../workspace-status/search-bridge.js'
 import { extractHighlightWords } from './query-syntax.js'
 
 export function createSearchClient(React) {
@@ -167,9 +166,9 @@ export function createSearchClient(React) {
     'empty.title': '没有匹配的内容',
     'empty.body': '换个关键词，或加载更早的历史后再试一次。',
     'group.turn': '第 {turn} 轮',
-    'group.noQuestion': '（无提问文本）',
-    'role.user': '提问',
-    'role.assistant': '回复',
+    'group.noQuestion': '（无输入文本）',
+    'role.user': '输入',
+    'role.assistant': '输出',
     'para.index': '第 {index} 段',
     'summary': '{turns} 组 · {matches} 条结果',
     'truncated': '结果较多，仅显示前 {count} 条',
@@ -184,10 +183,10 @@ export function createSearchClient(React) {
     'clear': '清空',
     'panel.scope.label': '检索范围',
     'panel.scope.all': '全部',
-    'panel.scope.question': '问题',
-    'panel.scope.paragraph': '回复段落',
-    'panel.scopeTip.question': '匹配当前会话中的用户提问文本与附件',
-    'panel.scopeTip.paragraph': '匹配当前会话中的助手回复段落与文件记录',
+    'panel.scope.question': '输入',
+    'panel.scope.paragraph': '输出',
+    'panel.scopeTip.question': '匹配当前会话中的用户输入文本与附件',
+    'panel.scopeTip.paragraph': '匹配当前会话中的助手输出段落与文件记录',
     'scope.selectAll': '全选',
     'scope.selectAllTip': '勾选全部检索范围',
     'scope.invert': '反选',
@@ -198,37 +197,37 @@ export function createSearchClient(React) {
        next to the panel tab that is named 会话搜索. */
     'global.railLabel': '全局搜索 · 所有会话',
     'global.placeholder': '支持模糊搜索与语法：空格(且)、OR(或)、-排除、"短语"、file:、error:',
-    'global.subtitle': '支持检索全部会话的标题、问题、段落与文件、改动文件记录及本轮结束报错信息；结果按“会话 → 问题 → 段落”展开，点击即可打开并定位。',
+    'global.subtitle': '支持检索全部会话的标题、输入、输出、改动文件记录及报错信息；结果按“会话 → 输入 → 输出”展开，点击即可打开并定位。',
     'global.field.session': '会话标题',
-    'global.field.question': '问题',
-    'global.field.paragraph': '回复段落',
+    'global.field.question': '输入',
+    'global.field.paragraph': '输出',
     'global.field.file': '改动文件',
     'global.field.error': '报错信息',
     'global.fieldTip.session': '匹配会话标题（也可用 title: 语法）',
-    'global.fieldTip.question': '匹配用户提问文本与输入附件（也可用 q: 语法）',
-    'global.fieldTip.paragraph': '匹配助手回复的正文段落（也可用 reply: 语法）',
-    'global.fieldTip.file': '匹配对话中读取、改动或附件涉及的文件记录（也可用 file: 语法）',
+    'global.fieldTip.question': '匹配用户输入文本与附件（也可用 q: 语法）',
+    'global.fieldTip.paragraph': '匹配助手输出的正文段落（也可用 reply: 语法）',
+    'global.fieldTip.file': '匹配对话中读取、改动或附件涉及的文件记录（也可用 file: 语法；工具改动文件需开启工具调用索引）',
     'global.fieldTip.error': '匹配「本轮结束」错误与工具调用报错信息（也可用 error: 语法）',
     'global.syntax.btn': '语法',
     'global.syntax.tip': '查看与快捷插入搜索语法',
     'global.syntax.title': '搜索语法速查（点击示例插入）',
     'file.edited': '改动文件',
     'error.only': '报错',
-    'global.building': '正在同步搜索索引…',
+    'global.building': '正在建立核心索引（标题 / 输入 / 输出）…',
     'global.includeDeleted': '包含已删除会话',
     'global.deleted': '已删除',
-    'global.ready': '索引已就绪 · 共 {count} 个会话',
+    'global.ready': '核心索引已就绪 · 共 {count} 个会话',
     'global.scope.label': '检索范围',
-    'global.scope.all': '会话 + 问题 + 段落',
-    'global.scope.sessionQuestion': '会话 + 问题',
+    'global.scope.all': '会话 + 输入 + 输出',
+    'global.scope.sessionQuestion': '会话 + 输入',
     'global.scope.session': '仅会话',
-    'global.scope.question': '仅问题',
-    'global.scope.paragraph': '仅段落',
-    'global.scopeHint.all': '会话标题、问题、段落任一命中',
-    'global.scopeHint.sessionQuestion': '只匹配会话标题与问题文本',
+    'global.scope.question': '仅输入',
+    'global.scope.paragraph': '仅输出',
+    'global.scopeHint.all': '会话标题、输入、输出任一命中',
+    'global.scopeHint.sessionQuestion': '只匹配会话标题与输入文本',
     'global.scopeHint.session': '只匹配会话标题',
-    'global.scopeHint.question': '只匹配提问文本',
-    'global.scopeHint.paragraph': '只匹配回复段落',
+    'global.scopeHint.question': '只匹配输入文本',
+    'global.scopeHint.paragraph': '只匹配输出段落',
     'global.scopeHint.file': '只匹配改动与涉及文件记录',
     'global.scopeHint.error': '只匹配报错信息',
     'global.search': '搜索',
@@ -238,16 +237,16 @@ export function createSearchClient(React) {
     'global.emptyBody': '换个关键词，或放宽日期/轮次筛选。',
     'global.error': '检索失败',
     'global.retry': '重试',
-    'global.stats': '{sessions} 个会话 · {questions} 个问题 · {paragraphs} 个段落 · {ms}ms',
+    'global.stats': '{sessions} 个会话 · {questions} 条输入 · {paragraphs} 段输出 · {ms}ms',
     'global.indexed': '已索引 {count} 个会话',
     'global.truncated': '结果较多，仅显示前 {count} 个会话',
     'global.untitled': '（无标题会话）',
     'global.session.matched': '标题命中',
-    'global.session.counts': '{questions} 问 · {paragraphs} 段',
+    'global.session.counts': '{questions} 输入 · {paragraphs} 输出',
     'global.session.open': '打开会话',
     'global.question.label': '第 {number} 轮',
-    'global.question.matched': '问题命中',
-    'global.question.empty': '（无提问文本）',
+    'global.question.matched': '输入命中',
+    'global.question.empty': '（无输入文本）',
     'global.paragraph.label': '第 {index} 段',
     'global.paragraph.hits': '{count} 处',
     'global.paragraph.more': '还有 {count} 段未显示',
@@ -255,7 +254,7 @@ export function createSearchClient(React) {
     'global.file.output': '输出',
     'global.jumpFailed': '该段落暂未加载，请打开会话后再定位',
     'global.resultCount': '{count} 处命中',
-    'global.question.jump': '跳到该问题',
+    'global.question.jump': '跳到该输入',
     'open': '打开',
     'expandAll': '全部展开',
     'collapseAll': '全部收起',
@@ -276,7 +275,16 @@ export function createSearchClient(React) {
     'global.widen': '在全部范围中搜索',
     'global.recent': '最近搜索',
     'global.firstIndex': '首次检索需要建立索引，可能稍慢',
-    'global.progress': '正在建立索引 · {done}/{total} 个会话',
+    'global.progress': '正在建立核心索引（标题 / 输入 / 输出）· {done}/{total} 个会话',
+    'global.stage.migrate.progress': '正在迁移旧版索引 · {done}/{total} 个会话',
+    'global.stage.backfill.progress': '正在补全迁移索引数据 · {done}/{total} 个会话',
+    'global.stage.backfill.ready': '迁移索引补全已完成，可刷新以查看完整结果',
+    'global.stage.extras.progress': '正在异步加载其余数据（报错与附件）· {done}/{total} 个会话',
+    'global.stage.tools.progress': '正在加载工具调用索引 · {done}/{total} 个会话',
+    'global.stage.extras.ready': '其余数据（报错与附件）已加载完成，可刷新以查看完整结果',
+    'global.stage.tools.ready': '工具调用索引已加载完成，可刷新以查看完整结果',
+    'global.stage.refreshBtn': '刷新搜索结果',
+    'global.stage.dismissBtn': '忽略',
     'command.find': '在对话中查找',
     'command.global': '全局搜索（所有会话）',
     'filters.label': '筛选',
@@ -317,9 +325,9 @@ export function createSearchClient(React) {
     'empty.title': 'No matches',
     'empty.body': 'Try another keyword, or load older history first.',
     'group.turn': 'Turn {turn}',
-    'group.noQuestion': '(no question text)',
-    'role.user': 'You',
-    'role.assistant': 'Reply',
+    'group.noQuestion': '(no input text)',
+    'role.user': 'Input',
+    'role.assistant': 'Output',
     'para.index': 'Paragraph {index}',
     'summary': '{turns} groups · {matches} matches',
     'truncated': 'Showing the first {count} matches',
@@ -334,10 +342,10 @@ export function createSearchClient(React) {
     'clear': 'Clear',
     'panel.scope.label': 'Search in',
     'panel.scope.all': 'All',
-    'panel.scope.question': 'Questions',
-    'panel.scope.paragraph': 'Replies',
-    'panel.scopeTip.question': 'Match user questions and input attachments in this conversation',
-    'panel.scopeTip.paragraph': 'Match assistant reply paragraphs and file records in this conversation',
+    'panel.scope.question': 'Inputs',
+    'panel.scope.paragraph': 'Outputs',
+    'panel.scopeTip.question': 'Match user inputs and attachments in this conversation',
+    'panel.scopeTip.paragraph': 'Match assistant output paragraphs and file records in this conversation',
     'scope.selectAll': 'Select all',
     'scope.selectAllTip': 'Check every searchable scope',
     'scope.invert': 'Invert',
@@ -346,37 +354,37 @@ export function createSearchClient(React) {
     'global.title': 'Global search',
     'global.railLabel': 'Global search · all sessions',
     'global.placeholder': 'Search with syntax: spaces (AND), OR, -exclude, "phrase", file:, error:',
-    'global.subtitle': 'Search titles, questions, paragraphs, edited file records, and turn-end errors across every session. Results expand as session → question → paragraph.',
+    'global.subtitle': 'Search titles, inputs, outputs, edited file records, and errors across every session. Results expand as session → input → output.',
     'global.field.session': 'Titles',
-    'global.field.question': 'Questions',
-    'global.field.paragraph': 'Replies',
+    'global.field.question': 'Inputs',
+    'global.field.paragraph': 'Outputs',
     'global.field.file': 'Edited files',
     'global.field.error': 'Errors',
     'global.fieldTip.session': 'Match session titles (or use title:)',
-    'global.fieldTip.question': 'Match user questions and attachments (or use q:)',
-    'global.fieldTip.paragraph': 'Match assistant reply paragraphs (or use reply:)',
-    'global.fieldTip.file': 'Match read, edited, or attached file records (or use file:)',
+    'global.fieldTip.question': 'Match user inputs and attachments (or use q:)',
+    'global.fieldTip.paragraph': 'Match assistant output paragraphs (or use reply:)',
+    'global.fieldTip.file': 'Match read, edited, or attached file records (or use file:; enable tool-call indexing for tool edits)',
     'global.fieldTip.error': 'Match turn-end errors and tool error messages (or use error:)',
     'global.syntax.btn': 'Syntax',
     'global.syntax.tip': 'Show and insert search syntax examples',
     'global.syntax.title': 'Search syntax quick reference (click to insert)',
     'file.edited': 'Edited file',
     'error.only': 'Error',
-    'global.building': 'Updating the search index…',
+    'global.building': 'Building core index (titles / inputs / outputs)…',
     'global.includeDeleted': 'Include deleted sessions',
     'global.deleted': 'Deleted',
-    'global.ready': 'Index ready · {count} sessions',
+    'global.ready': 'Core index ready · {count} sessions',
     'global.scope.label': 'Scope',
-    'global.scope.all': 'Session + question + paragraph',
-    'global.scope.sessionQuestion': 'Session + question',
+    'global.scope.all': 'Session + input + output',
+    'global.scope.sessionQuestion': 'Session + input',
     'global.scope.session': 'Session only',
-    'global.scope.question': 'Question only',
-    'global.scope.paragraph': 'Paragraph only',
-    'global.scopeHint.all': 'any of the session title, question, or paragraph matches',
-    'global.scopeHint.sessionQuestion': 'only session titles and question text are matched',
+    'global.scope.question': 'Input only',
+    'global.scope.paragraph': 'Output only',
+    'global.scopeHint.all': 'any of the session title, input, or output matches',
+    'global.scopeHint.sessionQuestion': 'only session titles and input text are matched',
     'global.scopeHint.session': 'only session titles are matched',
-    'global.scopeHint.question': 'only question text is matched',
-    'global.scopeHint.paragraph': 'only reply paragraphs are matched',
+    'global.scopeHint.question': 'only input text is matched',
+    'global.scopeHint.paragraph': 'only output paragraphs are matched',
     'global.scopeHint.file': 'only edited and referenced files are matched',
     'global.scopeHint.error': 'only error messages are matched',
     'global.search': 'Search',
@@ -386,16 +394,16 @@ export function createSearchClient(React) {
     'global.emptyBody': 'Try another keyword, or widen the date/turn filter.',
     'global.error': 'Search failed',
     'global.retry': 'Retry',
-    'global.stats': '{sessions} sessions · {questions} questions · {paragraphs} paragraphs · {ms}ms',
+    'global.stats': '{sessions} sessions · {questions} inputs · {paragraphs} outputs · {ms}ms',
     'global.indexed': '{count} sessions indexed',
     'global.truncated': 'Showing the first {count} sessions',
     'global.untitled': '(untitled session)',
     'global.session.matched': 'title match',
-    'global.session.counts': '{questions} q · {paragraphs} p',
+    'global.session.counts': '{questions} in · {paragraphs} out',
     'global.session.open': 'Open',
     'global.question.label': 'Turn {number}',
-    'global.question.matched': 'question match',
-    'global.question.empty': '(no question text)',
+    'global.question.matched': 'input match',
+    'global.question.empty': '(no input text)',
     'global.paragraph.label': 'Paragraph {index}',
     'global.paragraph.hits': '{count} hits',
     'global.paragraph.more': '{count} more paragraphs not shown',
@@ -403,7 +411,7 @@ export function createSearchClient(React) {
     'global.file.output': 'out',
     'global.jumpFailed': 'That paragraph is not loaded yet; open the session and try again',
     'global.resultCount': '{count} hits',
-    'global.question.jump': 'Jump to this question',
+    'global.question.jump': 'Jump to this input',
     'open': 'Open',
     'expandAll': 'Expand all',
     'collapseAll': 'Collapse all',
@@ -424,7 +432,16 @@ export function createSearchClient(React) {
     'global.widen': 'Search all scopes',
     'global.recent': 'Recent',
     'global.firstIndex': 'The first search builds the index, so it may take a moment',
-    'global.progress': 'Building the index · {done}/{total} sessions',
+    'global.progress': 'Building core index (titles / inputs / outputs) · {done}/{total} sessions',
+    'global.stage.migrate.progress': 'Migrating existing index · {done}/{total} sessions',
+    'global.stage.backfill.progress': 'Backfilling migrated index data · {done}/{total} sessions',
+    'global.stage.backfill.ready': 'Migrated index backfill complete — refresh to update results',
+    'global.stage.extras.progress': 'Loading remaining data (errors & attachments) · {done}/{total} sessions',
+    'global.stage.tools.progress': 'Loading tool-call index · {done}/{total} sessions',
+    'global.stage.extras.ready': 'Remaining data (errors & attachments) indexed — refresh to update results',
+    'global.stage.tools.ready': 'Tool-call index ready — refresh to update results',
+    'global.stage.refreshBtn': 'Refresh results',
+    'global.stage.dismissBtn': 'Dismiss',
     'command.find': 'Find in conversation',
     'command.global': 'Global search (all sessions)',
     'filters.label': 'Filter',
@@ -512,9 +529,12 @@ export function createSearchClient(React) {
     '.dsh-cg-clear svg{width:11px;height:11px}',
     '.dsh-cg-input{flex:1;min-width:0;height:100%;border:0;outline:0;background:transparent;color:inherit;font:inherit;font-size:var(--dsh-content-font-size,14px)}',
     '.dsh-cg-input::placeholder{color:var(--dsw-alias-label-secondary)}',
-    '.dsh-cg-submit{flex:none;height:38px;padding:0 16px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer}',
-    '.dsh-cg-submit:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}',
-    '.dsh-cg-submit:disabled{opacity:.5;cursor:default}',
+    '.dsh-cg-submit{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:38px;padding:0 16px;border:.5px solid var(--dsw-alias-brand-primary);border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-brand-primary);color:#fff;font:inherit;font-weight:500;cursor:pointer;white-space:nowrap;transition:opacity .14s,transform .08s}',
+    '.dsh-cg-submit:hover:not(:disabled){opacity:.9}',
+    '.dsh-cg-submit:active:not(:disabled){transform:translateY(.5px)}',
+    '.dsh-cg-submit:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}',
+    '.dsh-cg-submit:disabled{opacity:.48;cursor:default}',
+    '.dsh-cg-submit svg{width:14px;height:14px;flex:none}',
     '.dsh-cg-scopes{display:flex;align-items:center;flex-wrap:wrap;gap:6px}',
     '.dsh-cg-scope-label{flex:none;color:var(--dsw-alias-label-secondary);font-size:12px;margin-right:2px}',
     '.dsh-cg-scope{height:26px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l1);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:24px;cursor:pointer}',
@@ -2376,6 +2396,17 @@ export function createSearchClient(React) {
     attempt()
   }
 
+  const globalFocusListeners = new Set()
+  function focusGlobalInput() {
+    globalFocusListeners.forEach((fn) => {
+      try {
+        fn()
+      } catch (error) {
+        debugLog('global focus listener failed', { message: String(error && error.message) })
+      }
+    })
+  }
+
   /** Bind Ctrl/Cmd+F to the in-conversation search, preferring the app's shortcut registry. */
   /** Switch the main area to the global page; the left rail entry stays the visible affordance. */
   function openGlobalPanel(ctx) {
@@ -2383,6 +2414,7 @@ export function createSearchClient(React) {
     if (layout !== undefined && layout !== null && typeof layout.selectPanel === 'function') {
       try {
         layout.selectPanel(PANEL_ID)
+        focusGlobalInput()
         return true
       } catch (error) {
         debugLog('global panel selection failed', { message: String(error && error.message) })
@@ -2400,8 +2432,7 @@ export function createSearchClient(React) {
    * only, and the page keeps its own listener for the Web.
    *
    *   Ctrl/Cmd+F        in-conversation panel
-   *   Ctrl/Cmd+Alt+Q    global search page (Alt instead of Shift: Ctrl+Shift+F is the IME's
-   *                     simplified/traditional toggle and never reaches the page)
+   *   Ctrl/Cmd+Shift+F  global search page
    */
   function registerFindShortcut(ctx, t, open) {
     const shortcuts = ctx.get('shortcuts')
@@ -2500,11 +2531,12 @@ export function createSearchClient(React) {
   let shortcutNotice = null
 
   /** The combo the registry accepted for the global page; the page-level fallback follows it. */
-  let globalBinding = { code: 'KeyQ', modifiers: ['primary', 'alt'] }
+  let globalBinding = { code: 'KeyF', modifiers: ['primary', 'shift'] }
 
   /* The preferred default comes first. The rest are only a last resort, used when even an unbound
      registration is refused; the plugin prefers to yield the key (and say so) over moving itself. */
   const GLOBAL_CANDIDATES = [
+    { code: 'KeyF', modifiers: ['primary', 'shift'] },
     { code: 'KeyQ', modifiers: ['primary', 'alt'] },
     { code: 'Digit1', modifiers: ['primary', 'alt'] },
     { code: 'KeyK', modifiers: ['primary', 'alt'] },
@@ -2541,20 +2573,26 @@ export function createSearchClient(React) {
     return parts.join('+')
   }
 
-  /** Page-level bindings: Ctrl/Cmd+F opens the panel, Ctrl/Cmd+Alt+Q the global page. */
-  function registerDomFindShortcut(open, openGlobal) {      if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {}
+  /** Page-level bindings: Ctrl/Cmd+F opens the panel, Ctrl/Cmd+Shift+F the global page. */
+  function registerDomFindShortcut(open, openGlobal) {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {}
+    const keyForCode = { KeyF: 'f', KeyQ: 'q', KeyK: 'k', KeyJ: 'j', Digit1: '1' }
     const handler = (event) => {
       if (event.defaultPrevented) return
       if (!(event.ctrlKey || event.metaKey)) return
-      if (event.altKey) {
-        /* Alt is reserved for the global page; Shift stays untouched because many IMEs take
-           Ctrl+Shift+F (and Ctrl+Shift+letter generally) before the page sees it. The code follows
-           whichever combo the registry accepted (the default may have been taken). */
-        const code = typeof event.code === 'string' && event.code !== '' ? event.code : ''
-        const key = typeof event.key === 'string' ? event.key.toLowerCase() : ''
-        const keyForCode = { KeyQ: 'q', KeyK: 'k', KeyJ: 'j', Digit1: '1' }
-        const matches = code === globalBinding.code || (code === '' && key === (keyForCode[globalBinding.code] || ''))
-        if (!matches) return
+      const code = typeof event.code === 'string' && event.code !== '' ? event.code : ''
+      const key = typeof event.key === 'string' ? event.key.toLowerCase() : ''
+      const wantsShift = Array.isArray(globalBinding.modifiers) && globalBinding.modifiers.includes('shift')
+      const wantsAlt = Array.isArray(globalBinding.modifiers) && globalBinding.modifiers.includes('alt')
+      const matchesGlobalBinding =
+        Boolean(event.shiftKey) === wantsShift &&
+        Boolean(event.altKey) === wantsAlt &&
+        (code === globalBinding.code || (code === '' && key === (keyForCode[globalBinding.code] || '')))
+      const matchesDefaultGlobal =
+        Boolean(event.shiftKey) &&
+        !event.altKey &&
+        (code === 'KeyF' || key === 'f')
+      if (matchesGlobalBinding || matchesDefaultGlobal) {
         const target = event.target
         const inEditor =
           target !== null &&
@@ -2566,8 +2604,8 @@ export function createSearchClient(React) {
         openGlobal()
         return
       }
-      if (event.shiftKey) return
-      if (typeof event.key !== 'string' || event.key.toLowerCase() !== 'f') return
+      if (event.altKey || event.shiftKey) return
+      if (code !== 'KeyF' && key !== 'f') return
       const target = event.target
       const inEditor =
         target !== null &&
@@ -2679,6 +2717,7 @@ export function createSearchClient(React) {
   function fetchIndexActivity(signal) { return postGlobal({ action: 'activity' }, signal) }
   function startIndexUpdate(signal) { return postGlobal({ action: 'start' }, signal) }
   function saveIndexCapacity(maxBytes, signal) { return postGlobal({ action: 'capacity', maxBytes }, signal) }
+  function saveIndexOptions(includeTools, signal) { return postGlobal({ action: 'options', includeTools: Boolean(includeTools) }, signal) }
 
   const MIN_INDEX_BYTES = 1048576
   let capacityInputSequence = 0
@@ -2693,6 +2732,7 @@ export function createSearchClient(React) {
       spaceExpand: '展开空间面板', spaceCollapse: '收起空间面板', spaceWorkspaceTop: '按工作区占用（Top 5）',
       spaceRefresh: '刷新统计', spaceLoading: '统计中…', spaceUnavailable: '暂未获取到会话存储统计',
       spaceUngrouped: '未分组',
+      indexToolsToggle: '工具调用索引', indexToolsToggleTip: '默认关闭；启用后将独立加载工具调用涉及与改动的文件记录',
     },
     en: {
       indexReady: 'Ready', indexUpdating: 'Updating', indexFull: 'Limit reached', indexIdle: 'Not built',
@@ -2704,12 +2744,28 @@ export function createSearchClient(React) {
       spaceExpand: 'Show storage panel', spaceCollapse: 'Hide storage panel', spaceWorkspaceTop: 'Top workspaces by disk usage',
       spaceRefresh: 'Refresh stats', spaceLoading: 'Calculating…', spaceUnavailable: 'Session storage stats unavailable',
       spaceUngrouped: 'Ungrouped',
+      indexToolsToggle: 'Tool-call index', indexToolsToggleTip: 'Off by default; enable to run a separate pass indexing tool-call file records',
     },
   }
-  let searchMounts = 0
+  const indexStore = { active: false, searchMounts: 0, listeners: new Set() }
+  function notifyIndexStore() {
+    const snap = { active: indexStore.active, searchMounts: indexStore.searchMounts }
+    indexStore.listeners.forEach((fn) => fn(snap))
+  }
+  function setSharedIndexActive(active) {
+    const next = Boolean(active)
+    if (indexStore.active === next) return
+    indexStore.active = next
+    notifyIndexStore()
+  }
   function trackSearchMount(delta) {
-    searchMounts = Math.max(0, searchMounts + delta)
-    setBridgeSearchMounts(searchMounts)
+    indexStore.searchMounts = Math.max(0, indexStore.searchMounts + delta)
+    notifyIndexStore()
+  }
+  function subscribeIndexActivity(fn) {
+    indexStore.listeners.add(fn)
+    fn({ active: indexStore.active, searchMounts: indexStore.searchMounts })
+    return () => indexStore.listeners.delete(fn)
   }
   function isIndexFull(st) {
     return st?.error?.code === 'index-full'
@@ -2735,6 +2791,8 @@ export function createSearchClient(React) {
     return !Number.isFinite(n) || n < 1 ? { ok: false, value: null } : { ok: true, value: Math.round(n * MIN_INDEX_BYTES) }
   }
   const INDEX_CSS = [
+    '.dsh-cg-icon-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}',
+    '.dsh-cg-index-marker{position:absolute;top:-1px;right:-1px;width:6px;height:6px;border-radius:999px;background:var(--dsh-cg-accent,#0284c7);box-shadow:0 0 0 1.5px var(--dsh-cg-surface,#fff);animation:dsh-cg-idx-pulse 1.5s ease-in-out infinite}',
     '.dsh-cg-storage-wrap{flex:none;width:100%;max-width:1080px;margin:0 auto;padding:12px 32px 0;box-sizing:border-box}',
     '.dsh-cg-storage-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;padding:8px 12px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);background:color-mix(in srgb,currentColor 3.5%,transparent);font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums}',
     '.dsh-cg-storage-summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0}',
@@ -2797,8 +2855,17 @@ export function createSearchClient(React) {
     '.dsh-cg-syntax-chip span{opacity:.68;font-size:11px}',
     '.dsh-cg-para-tag--err{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;background:color-mix(in srgb,#dc2626 12%,transparent);color:#dc2626;font-size:10.5px;font-weight:600}',
     '.dsh-cg-para-tag--edit{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;background:color-mix(in srgb,#0284c7 12%,transparent);color:var(--dsh-cg-accent,#0284c7);font-size:10.5px;font-weight:600}',
+    '.dsh-cg-stage-bars{flex:none;width:100%;max-width:1080px;margin:8px auto 0;padding:0 32px;box-sizing:border-box;display:flex;flex-direction:column;gap:6px}',
+    '.dsh-cg-stage-bar{display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:8px;border:1px solid color-mix(in srgb,currentColor 12%,transparent);background:color-mix(in srgb,currentColor 3%,transparent);font-size:12px;font-variant-numeric:tabular-nums}',
+    '.dsh-cg-stage-bar--ready{border-color:color-mix(in srgb,var(--dsh-cg-accent,#0284c7) 35%,transparent);background:color-mix(in srgb,var(--dsh-cg-accent,#0284c7) 8%,transparent);justify-content:space-between}',
+    '.dsh-cg-stage-track{flex:1;max-width:220px;height:4px;border-radius:999px;background:color-mix(in srgb,currentColor 12%,transparent);overflow:hidden}',
+    '.dsh-cg-stage-fill{height:100%;border-radius:999px;background:var(--dsh-cg-accent,#0284c7);transition:width .2s ease}',
+    '.dsh-cg-stage-fill--tools{background:#7c3aed}',
+    '.dsh-cg-stage-actions{display:inline-flex;align-items:center;gap:6px;flex:none}',
+    '.dsh-cg-tools-toggle{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 8px;border-radius:6px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);font-size:11.5px;cursor:pointer;user-select:none;white-space:nowrap}',
+    '.dsh-cg-tools-toggle input{margin:0;width:13px;height:13px;accent-color:var(--dsh-cg-accent,#0284c7);cursor:pointer}',
     '@keyframes dsh-cg-idx-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.85)}}',
-    '@media (prefers-reduced-motion:reduce){.dsh-cg-index-dot,.dsh-cg-storage-wrap *{animation:none!important;transition:none!important}}',
+    '@media (prefers-reduced-motion:reduce){.dsh-cg-index-marker,.dsh-cg-index-dot,.dsh-cg-storage-wrap *{animation:none!important;transition:none!important}}',
     '@media (max-width:760px){.dsh-cg-storage-wrap{padding:10px 16px 0}.dsh-cg-storage-grid{grid-template-columns:1fr}}',
     '@media (max-width:520px){.dsh-cg-index-actions{width:100%}.dsh-cg-index-input{width:70px}}',
   ].join('')
@@ -3115,6 +3182,50 @@ export function createSearchClient(React) {
       'svg',
       { viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
       h('path', { d: 'M4 4 12 12M12 4 4 12', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }),
+    )
+  }
+
+  /** The left rail's glyph: a magnifier over message lines. */
+  function GlobalSearchIcon(props) {
+    const size = typeof props.size === 'number' ? props.size : 18
+    const [active, setActive] = useState(() => indexStore.active)
+    const [inSearch, setInSearch] = useState(() => indexStore.searchMounts > 0)
+    useEffect(() => {
+      return subscribeIndexActivity((snap) => { setActive(snap.active); setInSearch(snap.searchMounts > 0) })
+    }, [])
+    useEffect(() => {
+      if (inSearch) return undefined
+      let cancelled = false, timer = null, controller = null
+      const poll = () => {
+        controller = new AbortController()
+        fetchIndexActivity(controller.signal).then(
+          (val) => {
+            if (cancelled) return
+            setSharedIndexActive(Boolean(val && (val.progress ? val.progress.active : val.active)))
+            timer = setTimeout(poll, 2500)
+          },
+          () => { if (!cancelled) timer = setTimeout(poll, 4000) },
+        )
+      }
+      poll()
+      return () => { cancelled = true; if (controller) controller.abort(); if (timer !== null) clearTimeout(timer) }
+    }, [inSearch])
+    return h(
+      'span',
+      { className: 'dsh-cg-icon-wrap', style: { width: size, height: size } },
+      h(
+        'svg',
+        { viewBox: '0 0 20 20', width: size, height: size, fill: 'none', 'aria-hidden': 'true' },
+        h('circle', { cx: '8.5', cy: '8.5', r: '5.2', stroke: 'currentColor', strokeWidth: 1.5 }),
+        h('path', { d: 'M12.4 12.4 17 17', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+        h('path', { d: 'M6.2 8.7h4.6M6.2 6.3h2.6', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round', opacity: '0.7' }),
+      ),
+      active ? h('span', {
+        className: 'dsh-cg-index-marker',
+        title: props.t?.('indexUpdating'),
+        role: 'status',
+        'aria-label': props.t?.('indexUpdating'),
+      }) : null,
     )
   }
 
@@ -3817,7 +3928,7 @@ export function createSearchClient(React) {
     const [syntaxOpen, setSyntaxOpen] = useState(false)
     const [storageStats, setStorageStats] = useState(null)
     const [storageLoading, setStorageLoading] = useState(false)
-    const [storageOpen, setStorageOpen] = useState(true)
+    const [storageOpen, setStorageOpen] = useState(false)
     const [offset, setOffset] = useState(() => (typeof globalMemory.offset === 'number' && globalMemory.offset > 0 ? globalMemory.offset : 0))
     const [status, setStatus] = useState(() => globalMemory.status)
     const [result, setResult] = useState(() => globalMemory.result)
@@ -3833,18 +3944,25 @@ export function createSearchClient(React) {
     const [capNotice, setCapNotice] = useState('')
     const [capError, setCapError] = useState('')
     const [savingCap, setSavingCap] = useState(false)
+    const [savingTools, setSavingTools] = useState(false)
+    const [toolsEnabled, setToolsEnabled] = useState(false)
+    const [stages, setStages] = useState(null)
+    const [stageRefreshNotice, setStageRefreshNotice] = useState(null)
     const [startingUpdate, setStartingUpdate] = useState(false)
     const [pollSeq, setPollSeq] = useState(0)
     const capDirtyRef = useRef(false)
     const actionAbortRef = useRef(null)
+    const storageAbortRef = useRef(null)
     const noticeTimerRef = useRef(null)
+    const prevStagesRef = useRef({ backfillActive: false, backfillAt: 0, extrasActive: false, extrasAt: 0, toolsActive: false, toolsAt: 0 })
     const capInputId = useMemo(() => 'dsh-search-capacity-' + ++capacityInputSequence, [])
     const [includeDeleted, setIncludeDeleted] = useState(false)
     const [revisionUpdated, setRevisionUpdated] = useState(false)
     /* First-build progress, polled from the Host while the corpus is still being assembled. */
     const [build, setBuild] = useState(null)
     const [indexBuilt, setIndexBuilt] = useState(null)
-    const refreshing = startingUpdate || build?.active === true
+    const coreActive = Boolean(stages?.core?.active === true || (build?.active === true && (!stages || build.stage === 'core')))
+    const refreshing = !indexBuilt && (startingUpdate || coreActive)
     /* One-shot confirmation after the first build, then it disappears again. */
     const [readyNotice, setReadyNotice] = useState(null)
     /* The row whose jump is in flight: it spins in place, so feedback never depends on the overlay. */
@@ -3866,9 +3984,48 @@ export function createSearchClient(React) {
       setIndexStatus(st)
       const next = st && st.progress !== undefined ? st.progress : null
       setBuild(next)
-      const built = Boolean(st && typeof st.builtAt === 'number' && st.builtAt > 0)
+      const nextStages = st && st.stages && typeof st.stages === 'object' ? st.stages : null
+      if (nextStages) {
+        setStages(nextStages)
+        const prev = prevStagesRef.current
+        const bf = nextStages.backfill
+        const ex = nextStages.extras
+        const tl = nextStages.tools
+        if (bf) {
+          const bfAt = Number(bf.completedAt) || 0
+          if ((prev.backfillActive && bf.active === false && bf.status === 'done') || (prev.backfillAt > 0 && bfAt > prev.backfillAt && bf.status === 'done')) {
+            setStageRefreshNotice('backfill')
+          }
+          prev.backfillActive = bf.active === true
+          if (bfAt > 0) prev.backfillAt = bfAt
+        }
+        if (ex) {
+          const exAt = Number(ex.completedAt) || 0
+          if ((prev.extrasActive && ex.active === false && ex.status === 'done') || (prev.extrasAt > 0 && exAt > prev.extrasAt && ex.status === 'done')) {
+            setStageRefreshNotice('extras')
+          }
+          prev.extrasActive = ex.active === true
+          if (exAt > 0) prev.extrasAt = exAt
+        }
+        if (tl) {
+          const tlAt = Number(tl.completedAt) || 0
+          if ((prev.toolsActive && tl.active === false && tl.status === 'done') || (prev.toolsAt > 0 && tlAt > prev.toolsAt && tl.status === 'done')) {
+            setStageRefreshNotice('tools')
+          }
+          prev.toolsActive = tl.active === true
+          if (tlAt > 0) prev.toolsAt = tlAt
+        }
+      }
+      if (st && typeof st.toolsEnabled === 'boolean') {
+        setToolsEnabled(st.toolsEnabled)
+      } else if (nextStages && nextStages.tools && typeof nextStages.tools.enabled === 'boolean') {
+        setToolsEnabled(nextStages.tools.enabled)
+      }
+      const built = Boolean(
+        st && (st.coreReady === true || (typeof st.builtAt === 'number' && st.builtAt > 0)),
+      )
       setIndexBuilt(built)
-      setBridgeIndexActive(Boolean(next && next.active === true))
+      setSharedIndexActive(Boolean(next && next.active === true))
       if (syncCap && !capDirtyRef.current) setCapInput(formatMibInput(st && st.maxBytes))
       setIndexError(!built ? readIndexError(st?.error) : '')
       setCapError(built && !isIndexFull(st) ? readIndexError(st?.error) : '')
@@ -3880,6 +4037,7 @@ export function createSearchClient(React) {
       return () => {
         trackSearchMount(-1)
         if (actionAbortRef.current) actionAbortRef.current.abort()
+        if (storageAbortRef.current) storageAbortRef.current.abort()
         if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current)
       }
     }, [])
@@ -3900,7 +4058,7 @@ export function createSearchClient(React) {
             (res) => {
               if (cancelled) return
               setStartingUpdate(false)
-              if (res && res.progress) { setBuild(res.progress); setBridgeIndexActive(res.progress.active === true) }
+              if (res && res.progress) { setBuild(res.progress); setSharedIndexActive(res.progress.active === true) }
               if (res && res.error) setCapError(readIndexError(res.error))
               if (res && res.progress && res.progress.active === true) setPollSeq((n) => n + 1)
             },
@@ -3977,11 +4135,34 @@ export function createSearchClient(React) {
         (res) => {
           if (c.signal.aborted) return
           setStartingUpdate(false)
-          if (res && res.progress) { setBuild(res.progress); setBridgeIndexActive(res.progress.active === true) }
+          if (res && res.progress) { setBuild(res.progress); setSharedIndexActive(res.progress.active === true) }
+          if (res && res.stages) setStages(res.stages)
           if (res && res.error) setCapError(readIndexError(res.error))
           setPollSeq((n) => n + 1)
         },
         (err) => { if (!c.signal.aborted) { setStartingUpdate(false); setCapError(String(err.message ?? err)) } },
+      )
+    }
+    function handleToggleTools(event) {
+      const nextEnabled = event.target.checked === true
+      const c = startActionController()
+      setSavingTools(true)
+      setToolsEnabled(nextEnabled)
+      setCapError('')
+      saveIndexOptions(nextEnabled, c.signal).then(
+        (st) => {
+          if (c.signal.aborted) return
+          setSavingTools(false)
+          const info = applyIndexStatus(st, false)
+          if (info.next && info.next.active === true) setPollSeq((n) => n + 1)
+        },
+        (err) => {
+          if (!c.signal.aborted) {
+            setSavingTools(false)
+            setToolsEnabled(!nextEnabled)
+            setCapError(String(err.message ?? err))
+          }
+        },
       )
     }
 
@@ -3997,7 +4178,14 @@ export function createSearchClient(React) {
       return () => clearTimeout(timer)
     }, [indexBuilt, build, t])
 
-    const refreshStorageStats = useCallback((signal) => {
+    const refreshStorageStats = useCallback((externalSignal) => {
+      let signal = externalSignal
+      if (!signal) {
+        if (storageAbortRef.current) storageAbortRef.current.abort()
+        const c = new AbortController()
+        storageAbortRef.current = c
+        signal = c.signal
+      }
       setStorageLoading(true)
       fetchStorageStats(signal).then(
         (data) => {
@@ -4170,8 +4358,13 @@ export function createSearchClient(React) {
     )
 
     const submit = useCallback(() => {
+      if (query.trim() === '') {
+        const input = inputRef.current
+        if (input !== null && typeof input.focus === 'function') input.focus()
+        return
+      }
       setTick((value) => value + 1)
-    }, [])
+    }, [query])
 
     /* The window is a preference: debounce the write so typing a date or a count is cheap. */
     const filtersRef = useRef(filters)
@@ -4241,11 +4434,30 @@ export function createSearchClient(React) {
       }
     }, [])
 
-    /* A search page opens ready to type. */
-    useEffect(() => {
-      const input = inputRef.current
-      if (input !== null && typeof input.focus === 'function') input.focus()
+    /* A search page opens ready to type: focus once the input is mounted (after firstBuild clears)
+       and whenever the global shortcut re-activates an already-mounted search page. */
+    const focusSearchInput = useCallback(() => {
+      const focusNow = () => {
+        const input = inputRef.current
+        if (input !== null && typeof input.focus === 'function') input.focus()
+      }
+      focusNow()
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(focusNow)
+      }
     }, [])
+    const indexReadyForInput = !(indexBuilt === null && build === null) && (indexBuilt === true || (!refreshing && status !== 'loading'))
+    useEffect(() => {
+      if (!indexReadyForInput) return undefined
+      focusSearchInput()
+      return undefined
+    }, [indexReadyForInput, focusSearchInput])
+    useEffect(() => {
+      globalFocusListeners.add(focusSearchInput)
+      return () => {
+        globalFocusListeners.delete(focusSearchInput)
+      }
+    }, [focusSearchInput])
 
     /* Pull the persisted history once; a failure keeps whatever memory already holds. */
     useEffect(() => {
@@ -4690,7 +4902,77 @@ export function createSearchClient(React) {
        building shape instead of flashing the idle page (and its hint) for one frame. */
     const indexUnknown = indexBuilt === null && build === null
     const firstBuild = indexUnknown || (indexBuilt !== true && (refreshing || status === 'loading'))
-    const refreshingNow = indexBuilt === true && (building || refreshing)
+    const migrateStage = stages && stages.migrate ? stages.migrate : null
+    const backfillStage = stages && stages.backfill ? stages.backfill : null
+    const extrasStage = stages && stages.extras ? stages.extras : null
+    const toolsStage = stages && stages.tools ? stages.tools : null
+    const migrateRunning = Boolean(migrateStage && migrateStage.active === true)
+    const backfillRunning = Boolean(backfillStage && backfillStage.active === true)
+    const extrasRunning = Boolean(extrasStage && extrasStage.active === true)
+    const toolsRunning = Boolean(toolsStage && toolsStage.active === true)
+    const showRefreshPrompt = Boolean(stageRefreshNotice && query.trim() !== '' && result !== null)
+    const renderStageProgress = (stageObj, labelKey, fillClass) => {
+      if (!stageObj || stageObj.active !== true) return null
+      const total = typeof stageObj.total === 'number' ? stageObj.total : 0
+      const done = typeof stageObj.done === 'number' ? stageObj.done : 0
+      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
+      return h(
+        'div',
+        { className: 'dsh-cg-stage-bar', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100 },
+        spinner('sm'),
+        h('span', null, t(labelKey, { done, total })),
+        h('div', { className: 'dsh-cg-stage-track' }, h('div', { className: fillClass, style: { width: pct + '%' } })),
+      )
+    }
+    const stageBars = (migrateRunning || backfillRunning || extrasRunning || toolsRunning || showRefreshPrompt)
+      ? h(
+          'div',
+          { className: 'dsh-cg-stage-bars', 'aria-live': 'polite' },
+          renderStageProgress(migrateStage, 'global.stage.migrate.progress', 'dsh-cg-stage-fill'),
+          renderStageProgress(backfillStage, 'global.stage.backfill.progress', 'dsh-cg-stage-fill'),
+          renderStageProgress(extrasStage, 'global.stage.extras.progress', 'dsh-cg-stage-fill'),
+          renderStageProgress(toolsStage, 'global.stage.tools.progress', 'dsh-cg-stage-fill dsh-cg-stage-fill--tools'),
+          showRefreshPrompt
+            ? h(
+                'div',
+                { className: 'dsh-cg-stage-bar dsh-cg-stage-bar--ready', role: 'status' },
+                h(
+                  'span',
+                  null,
+                  t(
+                    stageRefreshNotice === 'tools'
+                      ? 'global.stage.tools.ready'
+                      : stageRefreshNotice === 'backfill'
+                        ? 'global.stage.backfill.ready'
+                        : 'global.stage.extras.ready',
+                  ),
+                ),
+                h(
+                  'span',
+                  { className: 'dsh-cg-stage-actions' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dsh-cg-index-btn dsh-cg-index-btn--primary',
+                      onClick: () => { setStageRefreshNotice(null); submit() },
+                    },
+                    t('global.stage.refreshBtn'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dsh-cg-index-btn',
+                      onClick: () => setStageRefreshNotice(null),
+                    },
+                    t('global.stage.dismissBtn'),
+                  ),
+                ),
+              )
+            : null,
+        )
+      : null
     const indeterminateBar = h(
       'div',
       { className: 'dsh-cg-progress dsh-cg-progress--indeterminate' },
@@ -4848,8 +5130,8 @@ export function createSearchClient(React) {
       { code: 'file:host.js', desc: '按改动/涉及文件' },
       { code: 'error:timeout', desc: '按报错信息' },
       { code: 'title:搜索', desc: '按会话标题' },
-      { code: 'q:问题', desc: '按用户提问' },
-      { code: 'reply:回复', desc: '按回复段落' },
+      { code: 'q:输入', desc: '按用户输入' },
+      { code: 'reply:输出', desc: '按输出段落' },
       { code: 'in:workbench', desc: '按工作区路径' },
       { code: 'after:2026-01-01', desc: '按起始日期' },
     ]
@@ -4915,6 +5197,17 @@ export function createSearchClient(React) {
           h(
             'div',
             { className: 'dsh-cg-index-actions' },
+            h(
+              'label',
+              { className: 'dsh-cg-tools-toggle', title: t('indexToolsToggleTip') },
+              h('input', {
+                type: 'checkbox',
+                checked: toolsEnabled,
+                disabled: savingTools || indexStatus === null,
+                onChange: handleToggleTools,
+              }),
+              h('span', null, t('indexToolsToggle')),
+            ),
             h(
               'button',
               {
@@ -5043,6 +5336,7 @@ export function createSearchClient(React) {
             )
           : null,
       ),
+      stageBars,
       firstBuild
         ? null
         : h(
@@ -5062,8 +5356,9 @@ export function createSearchClient(React) {
               placeholder: t('global.placeholder'),
               spellCheck: false,
               autoComplete: 'off',
+              autoFocus: true,
               'aria-label': t('global.placeholder'),
-              disabled: refreshingNow,
+              disabled: false,
               onChange,
               onKeyDown,
             }),
@@ -5086,6 +5381,17 @@ export function createSearchClient(React) {
                   },
                   h(IconClose, null),
                 ),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-cg-submit',
+              disabled: status === 'loading' || scopeFields.length === 0,
+              onClick: submit,
+            },
+            h(IconSearch, { size: 14 }),
+            h('span', null, t('global.search')),
           ),
           h(
             'button',
@@ -5409,11 +5715,23 @@ export function createSearchClient(React) {
       'conversation-search: header button',
     )
 
-    /* Global search is launched from the workspaces header; share index polling for its indicator. */
-    ctx.effect(() => {
-      setBridgePoller(fetchIndexActivity)
-      return () => setBridgePoller(null)
-    }, 'conversation-search: index poller bridge')
+    /* The left rail entry and the page it opens: the icon's id addresses the `main` key. */
+    ctx.effect(
+      () =>
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register(
+            {
+              name: 'sidebar.panellist',
+              id: PANEL_ID,
+              order: 5,
+              label: () => t('global.title'),
+              locale: NS,
+            },
+            GlobalSearchIcon,
+          ),
+        ),
+      'conversation-search: global panel icon',
+    )
 
     ctx.effect(
       () =>
