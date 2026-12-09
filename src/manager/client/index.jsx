@@ -19,6 +19,7 @@ import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './work
 import { flushClientPerfReport, measureClientPerf } from '../../perf/client.js'
 import { openSessionImageExport, SessionImageExportController } from '../../session-export/client.jsx'
 import { DRAFT_SORT_MODES, getActiveDraftMap, getDraftSortMode, isManualWorkspaceSortMode, setDraftSortMode, subscribeDraftSortMode, subscribeDraftState } from '../../input-history/client.jsx'
+import { UPDATER_CSS, UpdaterPanel, UpdaterTrigger, useWorkbenchUpdater } from '../../updater/client.jsx'
 
 export const inject = ['slots']
 
@@ -981,6 +982,7 @@ function MoveDestinationSheet({
 }
 
 function SessionPanel({ workspacesSvc }) {
+  const updater = useWorkbenchUpdater()
   const [sessions, setSessions] = useState(null)
   const [workspaces, setWorkspaces] = useState([])
   const [capabilities, setCapabilities] = useState(null)
@@ -2493,7 +2495,7 @@ function SessionPanel({ workspacesSvc }) {
 
   return (
     <div className="archv" role="region" aria-label="会话管理">
-      <style>{CSS}</style>
+      <style>{CSS + UPDATER_CSS}</style>
       <div className="archv-head">
         <h2 className="archv-title">会话管理</h2>
         {capabilities && capabilities.buildStamp
@@ -2506,10 +2508,12 @@ function SessionPanel({ workspacesSvc }) {
             >v{String(capabilities.buildStamp).split('+')[0]}</span>
           : null}
         {sessions !== null && <span className="archv-count" title={groupByLineage ? '子代理会话折叠在父会话下，不计入此数' : undefined} aria-label={`${totalTopCount} 个会话`}>{totalTopCount}</span>}
+        <UpdaterTrigger updater={updater} />
       </div>
       <p className="archv-sub">
         统一管理全部会话：归档 / 恢复 / 移动到其他工作区 / 会话详情 / 批量操作，删除会先进入回收站，可在回收站内恢复或彻底清理。
       </p>
+      <UpdaterPanel updater={updater} onCopy={(msg) => showToast(msg, 'ok')} />
       {error && (
         <div className="archv-err" role="alert">
           <span>{error}</span>

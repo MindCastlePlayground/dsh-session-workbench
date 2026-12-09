@@ -61,7 +61,7 @@ await build({
   target: ['node22'],
   sourcemap: true,
   external: dshExternal,
-  define: buildStampDefine,
+  define: { ...buildStampDefine, __PLUGIN_VERSION__: JSON.stringify(pkg.version) },
   logLevel: 'info',
 })
 
