@@ -17,6 +17,10 @@ import { createPortal } from 'react-dom'
 const API_BASE = '/dswb-msg-edit'
 const STYLE_ATTR = 'data-dswb-msg-edit-style'
 const MOUNT_ATTR = 'data-dswb-edit-mount'
+const CARD_MOUNT_ATTR = 'data-dswb-edit-card-mount'
+const INLINE_ATTR = 'data-dswb-edit-inline'
+const HAS_VER_ATTR = 'data-dswb-has-ver'
+const VER_REVEAL_ATTR = 'data-dswb-ver-reveal'
 const HIDDEN_ATTR = 'data-dswb-edit-hidden'
 const DIM_ATTR = 'data-dswb-edit-dim'
 const EDITING_ATTR = 'data-dswb-editing'
@@ -24,19 +28,27 @@ const EDITING_ATTR = 'data-dswb-editing'
 const MESSAGE_EDIT_CSS = `
 [${HIDDEN_ATTR}="1"]{display:none !important}
 [${DIM_ATTR}="1"]{opacity:.38;filter:saturate(.55);transition:opacity .15s ease}
-[${EDITING_ATTR}="1"] > :not([${MOUNT_ATTR}]){display:none !important}
-[${MOUNT_ATTR}]{display:flex;flex-direction:column;align-items:flex-end;width:100%;margin-top:4px;box-sizing:border-box}
-.dswb-me-bar{display:inline-flex;align-items:center;gap:6px;min-height:24px}
-.dswb-me-edit-btn{appearance:none;display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.26));border-radius:7px;background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.1));color:var(--dsw-alias-label-secondary,#98a2b3);font:inherit;font-size:11.5px;font-weight:500;line-height:1;cursor:pointer;opacity:0;transition:opacity .12s ease,background-color .14s ease,color .14s ease,border-color .14s ease}
-[data-chat-node-key]:hover .dswb-me-edit-btn,[data-chat-node-key]:focus-within .dswb-me-edit-btn,[data-chat-flow-key]:hover .dswb-me-edit-btn,[data-chat-flow-key]:focus-within .dswb-me-edit-btn,.dswb-me-bar:hover .dswb-me-edit-btn,.dswb-me-edit-btn:focus-visible{opacity:1}
-@media (hover:none){.dswb-me-edit-btn{opacity:.85}}
-.dswb-me-edit-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.18));color:var(--dsw-alias-label-primary,inherit);border-color:var(--dsw-alias-border-l3,rgba(128,128,128,.4))}
+[${EDITING_ATTR}="1"] > :not([${CARD_MOUNT_ATTR}]){display:none !important}
+[${CARD_MOUNT_ATTR}]{display:flex;flex-direction:column;align-items:flex-end;width:100%;margin-top:4px;box-sizing:border-box}
+[${CARD_MOUNT_ATTR}]:empty{display:none}
+[${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]){display:flex;justify-content:flex-end;align-items:center;width:100%;margin-top:4px;box-sizing:border-box}
+[${MOUNT_ATTR}][${INLINE_ATTR}="1"]{display:inline-flex;align-items:center;gap:2px;flex:none;vertical-align:middle}
+.dswb-me-bar{display:inline-flex;align-items:center;gap:2px;min-height:var(--dswb-native-btn-h,26px)}
+.dswb-me-edit-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:var(--dswb-native-btn-w,26px);height:var(--dswb-native-btn-h,26px);padding:0;border:none;border-radius:var(--dswb-native-btn-r,6px);background:transparent;color:var(--dsw-alias-label-secondary,#8b95a7);font:inherit;line-height:1;cursor:pointer;transition:opacity .14s ease,background-color .14s ease,color .14s ease}
+.dswb-me-edit-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-primary,inherit)}
 .dswb-me-edit-btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
-.dswb-me-ver{display:inline-flex;align-items:center;gap:2px;height:24px;padding:0 4px;border:.5px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 38%,var(--dsw-alias-border-l2,rgba(128,128,128,.26)));border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 10%,transparent);color:var(--dsw-alias-state-business-primary,#5b7cfa);font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;user-select:none}
-.dswb-me-ver-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:none;border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:13px;line-height:1;cursor:pointer;transition:background-color .12s ease,opacity .12s ease}
-.dswb-me-ver-btn:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 20%,transparent)}
-.dswb-me-ver-btn:disabled{opacity:.35;cursor:default}
-.dswb-me-ver-label{padding:0 3px;font-size:11px;line-height:1}
+[${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn{opacity:0;pointer-events:none}
+[data-chat-node-key]:hover [${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,[data-chat-node-key]:focus-within [${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,[data-chat-flow-key]:hover [${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,[data-chat-flow-key]:focus-within [${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,.dswb-me-bar:hover .dswb-me-edit-btn,.dswb-me-edit-btn:focus-visible{opacity:1;pointer-events:auto}
+[${VER_REVEAL_ATTR}="1"]{opacity:1 !important;visibility:visible !important}
+[${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"] .dswb-me-edit-btn{opacity:0;pointer-events:none;transition:opacity .14s ease}
+[data-chat-node-key]:hover [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[data-chat-node-key]:focus-within [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[data-chat-flow-key]:hover [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[data-chat-flow-key]:focus-within [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"]:hover > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"]:focus-within > :not([${MOUNT_ATTR}]),[data-chat-node-key]:hover [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[data-chat-node-key]:focus-within [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[data-chat-flow-key]:hover [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[data-chat-flow-key]:focus-within [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[${HAS_VER_ATTR}="1"]:hover .dswb-me-edit-btn,[${HAS_VER_ATTR}="1"]:focus-within .dswb-me-edit-btn{opacity:1;pointer-events:auto}
+@media (hover:none){[${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,[${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"] .dswb-me-edit-btn{opacity:.85;pointer-events:auto}}
+.dswb-me-ver{display:inline-flex;align-items:center;gap:0;height:var(--dswb-native-btn-h,26px);padding:0;border:none;border-radius:var(--dswb-native-btn-r,6px);background:transparent;color:var(--dsw-alias-label-secondary,#8b95a7);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;user-select:none}
+.dswb-me-ver-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:calc(var(--dswb-native-btn-h,26px) - 2px);padding:0;border:none;border-radius:5px;background:transparent;color:inherit;font:inherit;line-height:1;cursor:pointer;transition:background-color .14s ease,color .14s ease,opacity .14s ease}
+.dswb-me-ver-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-primary,inherit)}
+.dswb-me-ver-btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
+.dswb-me-ver-btn:disabled{opacity:.32;cursor:default}
+.dswb-me-ver-label{padding:0 2px;font-size:11.5px;letter-spacing:.01em;line-height:1}
 .dswb-me-card{width:min(680px,92%);border-radius:14px;background:var(--dsw-alias-bg-layer-1,#1c202c);border:1.5px solid var(--dsw-alias-state-business-primary,#5b7cfa);box-shadow:0 10px 28px rgba(0,0,0,.22),0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 16%,transparent);overflow:hidden;display:flex;flex-direction:column;color:var(--dsw-alias-label-primary,inherit);text-align:left;box-sizing:border-box}
 .dswb-me-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 10%,transparent);border-bottom:.5px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 22%,transparent);font-size:11.5px;color:var(--dsw-alias-label-secondary,#a5adbe)}
 .dswb-me-card-head strong{color:var(--dsw-alias-state-business-primary,#5b7cfa);font-weight:600}
@@ -55,7 +67,7 @@ const MESSAGE_EDIT_CSS = `
 .dswb-me-btn.primary{border-color:transparent;background:var(--dsw-alias-state-business-primary,#5b7cfa);color:#fff;font-weight:600}
 .dswb-me-btn.primary:hover:not(:disabled){filter:brightness(1.07)}
 .dswb-me-kbd{font-size:10px;padding:1px 4px;border-radius:4px;background:rgba(255,255,255,.16);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-@media (prefers-reduced-motion:reduce){[${DIM_ATTR}="1"],.dswb-me-edit-btn,.dswb-me-ver-btn,.dswb-me-btn{transition:none}}
+@media (prefers-reduced-motion:reduce){[${DIM_ATTR}="1"],.dswb-me-edit-btn,.dswb-me-ver-btn,.dswb-me-btn,[${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]){transition:none}}
 `
 
 function escapeAttr(val) {
@@ -215,34 +227,133 @@ function findMainChatRow(nodeKey) {
   return null
 }
 
+function findNativeCopyContext(rowEl) {
+  if (!rowEl || typeof rowEl.querySelectorAll !== 'function') return null
+  const buttons = rowEl.querySelectorAll('button')
+  let matchedCopyBtn = null
+  let fallbackIconBtn = null
+  for (const btn of buttons) {
+    if (!btn || btn.closest(`[${MOUNT_ATTR}], [${CARD_MOUNT_ATTR}]`)) continue
+    if (btn.closest('pre, code, [data-code-block], .code-block')) continue
+    const label = [
+      btn.getAttribute('aria-label') || '',
+      btn.getAttribute('title') || '',
+      btn.getAttribute('data-tooltip') || '',
+      btn.getAttribute('data-action') || '',
+      btn.getAttribute('data-testid') || '',
+    ].join(' ')
+    if (/copy|复制/i.test(label)) {
+      matchedCopyBtn = btn
+      continue
+    }
+    const text = (btn.textContent || '').trim()
+    if (!text && btn.querySelector('svg')) {
+      fallbackIconBtn = btn
+    }
+  }
+  const copyBtn = matchedCopyBtn || fallbackIconBtn
+  if (!copyBtn) return null
+  const barEl = copyBtn.parentElement
+  if (!barEl || barEl === rowEl) return null
+  return { copyBtn, barEl }
+}
+
+function mirrorNativeButtonMetrics(copyBtn, mountEl) {
+  if (!copyBtn || !mountEl || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return
+  try {
+    const cs = window.getComputedStyle(copyBtn)
+    const w = parseFloat(cs.width)
+    const h = parseFloat(cs.height)
+    if (Number.isFinite(w) && w >= 20 && w <= 36) {
+      mountEl.style.setProperty('--dswb-native-btn-w', `${Math.round(w)}px`)
+    }
+    if (Number.isFinite(h) && h >= 20 && h <= 36) {
+      mountEl.style.setProperty('--dswb-native-btn-h', `${Math.round(h)}px`)
+    }
+    const r = parseFloat(cs.borderRadius)
+    if (Number.isFinite(r) && r >= 2 && r <= 12) {
+      mountEl.style.setProperty('--dswb-native-btn-r', `${Math.round(r)}px`)
+    }
+  } catch { /* ignore */ }
+}
+
+function syncVersionRevealAttrs(rowEl, barEl, hasMultipleVersions) {
+  if (!rowEl || !barEl) return
+  if (hasMultipleVersions) {
+    barEl.setAttribute(HAS_VER_ATTR, '1')
+    barEl.setAttribute(VER_REVEAL_ATTR, '1')
+    let cur = barEl.parentElement
+    let depth = 0
+    while (cur && cur !== rowEl && depth < 3) {
+      const isRevealWrapper =
+        cur.hasAttribute('data-actions-reveal') ||
+        (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && window.getComputedStyle(cur).opacity === '0')
+      if (isRevealWrapper) {
+        cur.setAttribute(VER_REVEAL_ATTR, '1')
+      }
+      cur = cur.parentElement
+      depth += 1
+    }
+  } else {
+    barEl.removeAttribute(HAS_VER_ATTR)
+    barEl.removeAttribute(VER_REVEAL_ATTR)
+    let cur = barEl.parentElement
+    let depth = 0
+    while (cur && cur !== rowEl && depth < 3) {
+      cur.removeAttribute(VER_REVEAL_ATTR)
+      cur = cur.parentElement
+      depth += 1
+    }
+  }
+}
+
 function ensureStyleTag() {
   if (typeof document === 'undefined') return () => {}
   let tag = document.head.querySelector(`style[${STYLE_ATTR}]`)
   if (!tag) {
     tag = document.createElement('style')
     tag.setAttribute(STYLE_ATTR, '1')
-    tag.textContent = MESSAGE_EDIT_CSS
     document.head.appendChild(tag)
+  }
+  if (tag.textContent !== MESSAGE_EDIT_CSS) {
+    tag.textContent = MESSAGE_EDIT_CSS
   }
   return () => {}
 }
 
 function PencilIcon() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path
-        d="M11.1 2.1a1.6 1.6 0 0 1 2.3 0l.5.5a1.6 1.6 0 0 1 0 2.3l-7.4 7.4-2.9.6.6-2.9 6.9-7.9Z"
+        d="M11.2 2.4a1.55 1.55 0 0 1 2.2 0l.2.2a1.55 1.55 0 0 1 0 2.2l-7.2 7.2-2.9.65.65-2.9 7.05-7.35Z"
         stroke="currentColor"
-        strokeWidth="1.3"
+        strokeWidth="1.4"
         strokeLinejoin="round"
       />
-      <path d="M9.9 3.3 12.7 6.1" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+      <path d="M9.8 3.8 12.2 6.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function ChevronLeftIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M9.75 4.25 6 8l3.75 3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function ChevronRightIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M6.25 4.25 10 8l-3.75 3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
 
 function UserRowPortal({
   mountEl,
+  cardMountEl,
   rowInfo,
   switcher,
   isEditing,
@@ -366,7 +477,16 @@ function UserRowPortal({
       </div>
     </div>
   ) : (
-    <div className="dswb-me-bar">
+    <span className="dswb-me-bar">
+      <button
+        type="button"
+        className="dswb-me-edit-btn"
+        aria-label="编辑并重发此消息"
+        title="编辑并重发"
+        onClick={() => onStartEdit(rowInfo)}
+      >
+        <PencilIcon />
+      </button>
       {switcher && switcher.total > 1 && (
         <span className="dswb-me-ver" role="group" aria-label="编辑版本切换">
           <button
@@ -380,10 +500,10 @@ function UserRowPortal({
               if (target) onSwitchVersion(switcher.branchPointId, target.id)
             }}
           >
-            ‹
+            <ChevronLeftIcon />
           </button>
           <span className="dswb-me-ver-label">
-            {switcher.activeIndex + 1} / {switcher.total}
+            {switcher.activeIndex + 1}/{switcher.total}
           </span>
           <button
             type="button"
@@ -396,24 +516,14 @@ function UserRowPortal({
               if (target) onSwitchVersion(switcher.branchPointId, target.id)
             }}
           >
-            ›
+            <ChevronRightIcon />
           </button>
         </span>
       )}
-      <button
-        type="button"
-        className="dswb-me-edit-btn"
-        aria-label="编辑并重发此消息"
-        title="原地编辑此消息并重发（保留原版本）"
-        onClick={() => onStartEdit(rowInfo)}
-      >
-        <PencilIcon />
-        <span>编辑重发</span>
-      </button>
-    </div>
+    </span>
   )
 
-  return createPortal(content, mountEl)
+  return createPortal(content, isEditing && cardMountEl ? cardMountEl : mountEl)
 }
 
 function cleanupDomArtifacts() {
@@ -422,7 +532,10 @@ function cleanupDomArtifacts() {
     document.querySelectorAll(`[${HIDDEN_ATTR}]`).forEach((el) => el.removeAttribute(HIDDEN_ATTR))
     document.querySelectorAll(`[${DIM_ATTR}]`).forEach((el) => el.removeAttribute(DIM_ATTR))
     document.querySelectorAll(`[${EDITING_ATTR}]`).forEach((el) => el.removeAttribute(EDITING_ATTR))
+    document.querySelectorAll(`[${HAS_VER_ATTR}]`).forEach((el) => el.removeAttribute(HAS_VER_ATTR))
+    document.querySelectorAll(`[${VER_REVEAL_ATTR}]`).forEach((el) => el.removeAttribute(VER_REVEAL_ATTR))
     document.querySelectorAll(`[${MOUNT_ATTR}]`).forEach((el) => el.remove())
+    document.querySelectorAll(`[${CARD_MOUNT_ATTR}]`).forEach((el) => el.remove())
   } catch { /* best-effort */ }
 }
 
@@ -507,6 +620,7 @@ function MessageEditController(props) {
       const editingIndex = editing ? rowInfos.findIndex((r) => r.key === editing.key) : -1
       const nextTargets = []
       const liveMounts = new Set()
+      const liveCardMounts = new Set()
 
       for (let i = 0; i < rowInfos.length; i++) {
         const info = rowInfos[i]
@@ -534,20 +648,58 @@ function MessageEditController(props) {
         }
 
         if (info.isRealUser && Number.isSafeInteger(info.seq)) {
-          let mountEl = rowEl.querySelector(`:scope > [${MOUNT_ATTR}]`)
-          if (!mountEl) {
-            mountEl = document.createElement('div')
-            mountEl.setAttribute(MOUNT_ATTR, info.key)
-            rowEl.appendChild(mountEl)
+          const rowSwitcher = matchSwitcherToRow(switchers, info)
+          const hasMultipleVersions = Boolean(rowSwitcher && rowSwitcher.total > 1)
+          const nativeCtx = findNativeCopyContext(rowEl)
+          const escKey = escapeAttr(info.key)
+
+          let cardMountEl = rowEl.querySelector(`:scope > [${CARD_MOUNT_ATTR}="${escKey}"]`)
+          if (!cardMountEl) {
+            cardMountEl = document.createElement('div')
+            cardMountEl.setAttribute(CARD_MOUNT_ATTR, info.key)
+            rowEl.appendChild(cardMountEl)
           }
+          liveCardMounts.add(cardMountEl)
+
+          let mountEl = rowEl.querySelector(`[${MOUNT_ATTR}="${escKey}"]`)
+          if (nativeCtx) {
+            const { copyBtn, barEl } = nativeCtx
+            if (!mountEl || mountEl.tagName !== 'SPAN') {
+              if (mountEl) mountEl.remove()
+              mountEl = document.createElement('span')
+              mountEl.setAttribute(MOUNT_ATTR, info.key)
+            }
+            mountEl.setAttribute(INLINE_ATTR, '1')
+            if (mountEl.parentElement !== barEl || mountEl.previousElementSibling !== copyBtn) {
+              if (copyBtn.nextSibling) {
+                barEl.insertBefore(mountEl, copyBtn.nextSibling)
+              } else {
+                barEl.appendChild(mountEl)
+              }
+            }
+            mirrorNativeButtonMetrics(copyBtn, mountEl)
+            syncVersionRevealAttrs(rowEl, barEl, hasMultipleVersions)
+          } else {
+            if (!mountEl || mountEl.tagName !== 'DIV' || mountEl.parentElement !== rowEl) {
+              if (mountEl) mountEl.remove()
+              mountEl = document.createElement('div')
+              mountEl.setAttribute(MOUNT_ATTR, info.key)
+              rowEl.insertBefore(mountEl, cardMountEl)
+            }
+            mountEl.removeAttribute(INLINE_ATTR)
+          }
+
           liveMounts.add(mountEl)
-          nextTargets.push({ key: info.key, mountEl, rowInfo: info })
+          nextTargets.push({ key: info.key, mountEl, cardMountEl, rowInfo: info })
         }
       }
 
       // Remove stale mounts from rows no longer active.
       document.querySelectorAll(`[${MOUNT_ATTR}]`).forEach((el) => {
         if (!liveMounts.has(el)) el.remove()
+      })
+      document.querySelectorAll(`[${CARD_MOUNT_ATTR}]`).forEach((el) => {
+        if (!liveCardMounts.has(el)) el.remove()
       })
 
       setPortalTargets(nextTargets)
@@ -569,7 +721,7 @@ function MessageEditController(props) {
       if (timer) clearTimeout(timer)
       if (obs) obs.disconnect()
     }
-  }, [sid, rowInfos, hiddenRanges, editing])
+  }, [sid, rowInfos, hiddenRanges, switchers, editing])
 
   const handleStartEdit = useCallback(async (rowInfo) => {
     if (!sid || !rowInfo || !Number.isSafeInteger(rowInfo.seq)) return
@@ -670,10 +822,11 @@ function MessageEditController(props) {
 
   return (
     <>
-      {portalTargets.map(({ key, mountEl, rowInfo }) => (
+      {portalTargets.map(({ key, mountEl, cardMountEl, rowInfo }) => (
         <UserRowPortal
           key={key}
           mountEl={mountEl}
+          cardMountEl={cardMountEl}
           rowInfo={rowInfo}
           switcher={matchSwitcherToRow(switchers, rowInfo)}
           isEditing={Boolean(editing && editing.key === key)}
