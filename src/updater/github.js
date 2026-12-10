@@ -6,7 +6,18 @@ import { createWriteStream } from 'node:fs'
 import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { GITHUB_DEFAULTS, UPDATER_ENV, UPDATER_ERROR_CODE, UPDATER_LIMITS } from './constants.js'
+import { defaultProxyFetch } from './proxy-fetch.js'
 import { normalizeVersion } from './semver.js'
+
+function formatNetworkErrorMessage(error) {
+  const base = String((error && error.message) || error || 'unknown error')
+  const cause = error && error.cause
+  if (!cause) return base
+  const causeCode = cause.code ? String(cause.code) : ''
+  const causeMsg = cause.message ? String(cause.message) : String(cause)
+  const detail = causeCode && !causeMsg.includes(causeCode) ? `${causeCode}: ${causeMsg}` : causeMsg
+  return detail && !base.includes(detail) ? `${base} (${detail})` : base
+}
 
 export class UpdaterError extends Error {
   constructor(code, message, details = undefined) {
@@ -103,7 +114,7 @@ export function normalizeReleasePayload(payload, repo) {
 }
 
 async function fetchLatestReleaseViaRedirect(repo, options, signal) {
-  const fetchImpl = options.fetchImpl || globalThis.fetch
+  const fetchImpl = options.fetchImpl || defaultProxyFetch
   const webBase = (options.webBase || GITHUB_DEFAULTS.WEB_BASE).replace(/\/+$/, '')
   const latestUrl = `${webBase}/${repo}/releases/latest`
   const res = await fetchImpl(latestUrl, {
@@ -150,7 +161,7 @@ async function fetchLatestReleaseViaRedirect(repo, options, signal) {
 }
 
 export async function fetchLatestRelease(options = {}) {
-  const fetchImpl = options.fetchImpl || globalThis.fetch
+  const fetchImpl = options.fetchImpl || defaultProxyFetch
   if (typeof fetchImpl !== 'function') {
     throw new UpdaterError(UPDATER_ERROR_CODE.NETWORK_ERROR, '当前宿主不支持 fetch 请求')
   }
@@ -203,7 +214,7 @@ export async function fetchLatestRelease(options = {}) {
       }
       throw new UpdaterError(UPDATER_ERROR_CODE.TIMEOUT, `连接 GitHub 超时（${Math.round(timeoutMs / 1000)}s），请检查网络或代理`)
     }
-    throw new UpdaterError(UPDATER_ERROR_CODE.NETWORK_ERROR, `请求 GitHub 失败：${String((error && error.message) || error)}`)
+    throw new UpdaterError(UPDATER_ERROR_CODE.NETWORK_ERROR, `请求 GitHub 失败：${formatNetworkErrorMessage(error)}`)
   } finally {
     clearTimeout(timer)
     if (options.signal) options.signal.removeEventListener('abort', onParentAbort)
@@ -287,7 +298,7 @@ function parseContentRange(header) {
 }
 
 export async function downloadReleaseAsset(release, destDir, options = {}) {
-  const fetchImpl = options.fetchImpl || globalThis.fetch
+  const fetchImpl = options.fetchImpl || defaultProxyFetch
   if (typeof fetchImpl !== 'function') {
     throw new UpdaterError(UPDATER_ERROR_CODE.NETWORK_ERROR, '当前宿主不支持 fetch 请求')
   }
@@ -506,7 +517,7 @@ export async function downloadReleaseAsset(release, destDir, options = {}) {
       }
       throw new UpdaterError(UPDATER_ERROR_CODE.TIMEOUT, `下载超时（${Math.round(timeoutMs / 1000)}s），请重试`)
     }
-    throw new UpdaterError(UPDATER_ERROR_CODE.NETWORK_ERROR, `下载失败：${String((error && error.message) || error)}`)
+    throw new UpdaterError(UPDATER_ERROR_CODE.NETWORK_ERROR, `下载失败：${formatNetworkErrorMessage(error)}`)
   } finally {
     clearTimeout(timer)
     if (options.signal) options.signal.removeEventListener('abort', onParentAbort)

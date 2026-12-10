@@ -3,13 +3,17 @@ import assert from 'node:assert/strict'
 import {
   buildActiveDraftMap,
   DRAFT_SORT_MODES,
+  DSH_CONVERSATION_KEY_PREFIX,
   DSH_WORKSPACE_VIEW_KEY,
+  INPUT_HISTORY_STATE_VERSION,
+  INPUT_HISTORY_STORAGE_KEY,
   INPUT_HISTORY_TTL_MS,
   isWorkspaceManualSort,
   jumpInputSnapshot,
   loadHistoryState,
   prependQueueTextToDraft,
   pruneHistoryState,
+  reconcileHistoryWithNativeDrafts,
   recordInputSnapshot,
   redoInputSnapshot,
   saveHistoryState,
@@ -110,4 +114,157 @@ test('prependQueueTextToDraft stacks recalled queue messages in reverse order at
   const afterQ2 = prependQueueTextToDraft(afterQ1, 'Q2')
   assert.equal(afterQ2, 'Q2\nQ1\nexisting draft')
   assert.equal(prependQueueTextToDraft('keep me', '   '), 'keep me')
+})
+
+test('deleting draft completely clears hasDraft, lastInputAt, activeDraftMap and restores activity sorting', () => {
+  const now = 1_700_000_000_000
+  const byId = {
+    sOldDraft: { id: 'sOldDraft', title: 'Old with draft', updatedAt: now - 100_000, blank: false },
+    sNewClean: { id: 'sNewClean', title: 'Newer no draft', updatedAt: now - 10_000, blank: false },
+  }
+  const items = [{ workspaceId: 'w1', title: 'proj', sessionIds: ['sOldDraft', 'sNewClean'] }]
+
+  let state = { version: INPUT_HISTORY_STATE_VERSION, sessions: {} }
+  state = recordInputSnapshot(state, 'sOldDraft', 'typing...', now - 2000).state
+  assert.equal(state.sessions.sOldDraft.hasDraft, true)
+  assert.equal(state.sessions.sOldDraft.lastInputAt, now - 2000)
+
+  // Completely delete the draft text
+  state = recordInputSnapshot(state, 'sOldDraft', '', now - 1000).state
+  assert.equal(state.sessions.sOldDraft.hasDraft, false)
+  assert.equal(state.sessions.sOldDraft.lastInputAt, 0)
+  assert.equal(state.sessions.sOldDraft.currentText, '')
+  // Undo history still keeps the previous text + cleared snapshot
+  assert.equal(state.sessions.sOldDraft.entries.length, 2)
+
+  const draftMap = buildActiveDraftMap(state, null, now)
+  assert.equal(draftMap.has('sOldDraft'), false)
+
+  // Mode 1 (recency) & Mode 2 (pinned) both revert to sNewClean first and original updatedAt
+  const m1 = projectActivity(items, byId, new Map(), [], undefined, {
+    draftMap,
+    draftSortMode: DRAFT_SORT_MODES.RECENCY,
+  })
+  assert.equal(m1.rows[0].id, 'sNewClean')
+  assert.equal(m1.rows[1].id, 'sOldDraft')
+  assert.equal(m1.rows[1].hasDraft, false)
+  assert.equal(m1.rows[1].lastInputAt, 0)
+  assert.equal(m1.rows[1].updatedAt, now - 100_000)
+
+  const m2 = projectActivity(items, byId, new Map(), [], undefined, {
+    draftMap,
+    draftSortMode: DRAFT_SORT_MODES.PINNED_GROUP,
+  })
+  assert.equal(m2.rows[0].id, 'sNewClean')
+  assert.equal(m2.rows[1].group, MESSAGE_GROUP.FINISHED)
+
+  // Undo back to non-empty draft restores hasDraft & lastInputAt; redo to empty clears both again
+  const undone = undoInputSnapshot(state, 'sOldDraft')
+  assert.equal(undone.state.sessions.sOldDraft.hasDraft, true)
+  assert.equal(undone.state.sessions.sOldDraft.lastInputAt, now - 2000)
+
+  const redone = redoInputSnapshot(undone.state, 'sOldDraft')
+  assert.equal(redone.state.sessions.sOldDraft.hasDraft, false)
+  assert.equal(redone.state.sessions.sOldDraft.lastInputAt, 0)
+
+  // Whitespace / zero-width-space only is also treated as cleared
+  const ws = recordInputSnapshot(undone.state, 'sOldDraft', ' \u200B\n ', now - 500).state
+  assert.equal(ws.sessions.sOldDraft.hasDraft, false)
+  assert.equal(ws.sessions.sOldDraft.lastInputAt, 0)
+})
+
+test('upgrade migration from v1 clears residual draft flags and timestamps while keeping active native drafts', () => {
+  const storage = makeMemoryStorage()
+  const now = 1_700_000_000_000
+
+  // Simulate legacy v1 persisted store with residual markers
+  storage.setItem(INPUT_HISTORY_STORAGE_KEY, JSON.stringify({
+    version: 1,
+    sessions: {
+      // Case 1: already cleared in v1, but lastInputAt remained non-zero
+      sClearedResidualTime: {
+        entries: [
+          { text: 'old', ts: now - 5000 },
+          { text: '', ts: now - 2000 },
+        ],
+        cursor: 1,
+        lastInputAt: now - 2000,
+        currentText: '',
+        hasDraft: false,
+      },
+      // Case 2: v1 still thinks hasDraft=true, but native DSH draft is now empty
+      sStaleFlagNativeEmpty: {
+        entries: [{ text: 'ghost draft', ts: now - 4000 }],
+        cursor: 0,
+        lastInputAt: now - 4000,
+        currentText: 'ghost draft',
+        hasDraft: true,
+      },
+      // Case 3: v1 still thinks hasDraft=true, and native DSH key is missing altogether
+      sStaleFlagNativeMissing: {
+        entries: [{ text: 'deleted long ago', ts: now - 3000 }],
+        cursor: 0,
+        lastInputAt: now - 3000,
+        currentText: 'deleted long ago',
+        hasDraft: true,
+      },
+      // Case 4: orphan record with no entries and residual lastInputAt
+      sOrphan: {
+        entries: [],
+        cursor: -1,
+        lastInputAt: now - 1000,
+        currentText: '',
+        hasDraft: false,
+      },
+      // Case 5: genuine active draft backed by native DSH storage
+      sRealDraft: {
+        entries: [{ text: 'still typing', ts: now - 1500 }],
+        cursor: 0,
+        lastInputAt: now - 1500,
+        currentText: 'still typing',
+        hasDraft: true,
+      },
+    },
+  }))
+
+  storage.setItem(`${DSH_CONVERSATION_KEY_PREFIX}sStaleFlagNativeEmpty`, JSON.stringify({ draft: '' }))
+  storage.setItem(`${DSH_CONVERSATION_KEY_PREFIX}sRealDraft`, JSON.stringify({ draft: { text: 'still typing' } }))
+
+  const migrated = loadHistoryState(storage, now)
+  assert.equal(migrated.version, INPUT_HISTORY_STATE_VERSION)
+
+  // Case 1: lastInputAt cleared, undo entries preserved
+  assert.equal(migrated.sessions.sClearedResidualTime.hasDraft, false)
+  assert.equal(migrated.sessions.sClearedResidualTime.lastInputAt, 0)
+  assert.equal(migrated.sessions.sClearedResidualTime.entries.length, 2)
+
+  // Case 2 & 3: stale hasDraft & lastInputAt cleared, undo entries preserved
+  assert.equal(migrated.sessions.sStaleFlagNativeEmpty.hasDraft, false)
+  assert.equal(migrated.sessions.sStaleFlagNativeEmpty.lastInputAt, 0)
+  assert.equal(migrated.sessions.sStaleFlagNativeEmpty.currentText, '')
+  assert.equal(migrated.sessions.sStaleFlagNativeEmpty.entries.length, 1)
+
+  assert.equal(migrated.sessions.sStaleFlagNativeMissing.hasDraft, false)
+  assert.equal(migrated.sessions.sStaleFlagNativeMissing.lastInputAt, 0)
+  assert.equal(migrated.sessions.sStaleFlagNativeMissing.currentText, '')
+  assert.equal(migrated.sessions.sStaleFlagNativeMissing.entries.length, 1)
+
+  // Case 4: orphan pruned
+  assert.equal(migrated.sessions.sOrphan, undefined)
+
+  // Case 5: real draft preserved
+  assert.equal(migrated.sessions.sRealDraft.hasDraft, true)
+  assert.equal(migrated.sessions.sRealDraft.lastInputAt, now - 1500)
+  assert.equal(migrated.sessions.sRealDraft.currentText, 'still typing')
+
+  // Migrated v2 state is immediately persisted back to storage
+  const persisted = JSON.parse(storage.getItem(INPUT_HISTORY_STORAGE_KEY))
+  assert.equal(persisted.version, INPUT_HISTORY_STATE_VERSION)
+  assert.equal(persisted.sessions.sStaleFlagNativeEmpty.hasDraft, false)
+  assert.equal(persisted.sessions.sStaleFlagNativeEmpty.lastInputAt, 0)
+  assert.equal(persisted.sessions.sOrphan, undefined)
+
+  // Direct reconcile helper is idempotent once clean
+  const again = reconcileHistoryWithNativeDrafts(migrated, new Map([['sRealDraft', 'still typing']]), now)
+  assert.equal(again.changed, false)
 })

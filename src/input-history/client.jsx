@@ -25,6 +25,7 @@ import {
   parseDshConversationDraft,
   prependQueueTextToDraft,
   readDraftSortMode,
+  reconcileHistoryWithNativeDrafts,
   recordInputSnapshot,
   redoInputSnapshot,
   saveHistoryState,
@@ -65,10 +66,16 @@ const INPUT_HISTORY_CSS = `
 `
 
 // ---- Shared singleton state (in-memory first, event-driven flush) ----
+let cachedNativeDrafts = scanNativeDshDrafts()
 let historyState = loadHistoryState()
+{
+  const reconciled = reconcileHistoryWithNativeDrafts(historyState, cachedNativeDrafts)
+  if (reconciled.changed) {
+    historyState = saveHistoryState(reconciled.state)
+  }
+}
 let historyDirty = false
 let draftSortMode = readDraftSortMode()
-let cachedNativeDrafts = scanNativeDshDrafts()
 let activeDraftMap = buildActiveDraftMap(historyState, cachedNativeDrafts)
 let applyingProgrammatic = false
 const draftListeners = new Set()
@@ -150,19 +157,22 @@ function commitHistoryState(nextState, { persist = true, notifyDrafts = true } =
 export function recordSessionDraftText(sessionId, text, options = {}) {
   const sid = String(sessionId || '')
   if (!sid) return
-  const persist = options.persist !== false
   const prevHasDraft = Boolean(activeDraftMap.get(sid)?.hasDraft)
-  const trimmed = String(text ?? '').trim()
-  if (trimmed.length > 0) cachedNativeDrafts.set(sid, String(text))
+  const trimmed = String(text ?? '').replace(/\u200B/g, '').trim()
+  const nextHasDraft = trimmed.length > 0
+  // Immediately persist when transitioning from active draft -> completely cleared
+  // so no residual draft flag or timestamp survives reload.
+  const persist = options.persist !== false || (prevHasDraft && !nextHasDraft)
+  if (nextHasDraft) cachedNativeDrafts.set(sid, String(text))
   else cachedNativeDrafts.delete(sid)
 
   const res = recordInputSnapshot(historyState, sid, text, Date.now())
+  const shouldNotifyDrafts = Boolean(options.forceNotifyDrafts || persist || prevHasDraft !== nextHasDraft)
   if (!res.changed) {
     if (persist) flushHistoryToDisk()
+    if (prevHasDraft !== nextHasDraft) emitDrafts()
     return
   }
-  const nextHasDraft = trimmed.length > 0
-  const shouldNotifyDrafts = Boolean(options.forceNotifyDrafts || persist || prevHasDraft !== nextHasDraft)
   commitHistoryState(res.state, { persist, notifyDrafts: shouldNotifyDrafts })
 }
 
@@ -466,8 +476,27 @@ export function apply(ctx) {
   // Event-driven composer capture + persistent Ctrl+Z fallback + QueueDock ↓ recall button
   ctx.effect(() => {
     let snapshotTimer = null
+    let postEditCheckTimer = null
+    let postBlurCheckTimer = null
     let lastActiveSid = resolveCurrentSessionId()
-    let lastObservedText = ''
+    let lastObservedText = (lastActiveSid && cachedNativeDrafts.get(lastActiveSid)) || ''
+    let composerTouchedInSession = false
+
+    const syncComposerSoon = (editor, sid, delayMs = 30) => {
+      if (!editor || !sid) return
+      if (postEditCheckTimer) clearTimeout(postEditCheckTimer)
+      postEditCheckTimer = setTimeout(() => {
+        postEditCheckTimer = null
+        if (applyingProgrammatic || !editor.isConnected) return
+        if (resolveCurrentSessionId() !== sid) return
+        const after = readComposerText(editor)
+        if (after === lastObservedText) return
+        lastObservedText = after
+        composerTouchedInSession = true
+        const cleared = after.trim().length === 0
+        recordSessionDraftText(sid, after, { persist: cleared, forceNotifyDrafts: true })
+      }, delayMs)
+    }
 
     const flushCurrentComposer = (sidOverride, { persist = true, forceNotifyDrafts = true } = {}) => {
       if (applyingProgrammatic) return
@@ -489,16 +518,20 @@ export function apply(ctx) {
       if (!sid) return
       const text = readComposerText(editor)
       lastObservedText = text
-      // Immediately flip in-memory draft badge if empty <-> non-empty, without disk flush
+      composerTouchedInSession = true
+      // Immediately flip draft badge if empty <-> non-empty; persist on clear so no stale marker lingers
       const prevHasDraft = Boolean(activeDraftMap.get(sid)?.hasDraft)
       const nextHasDraft = text.trim().length > 0
       if (prevHasDraft !== nextHasDraft) {
-        recordSessionDraftText(sid, text, { persist: false, forceNotifyDrafts: true })
+        recordSessionDraftText(sid, text, { persist: !nextHasDraft, forceNotifyDrafts: true })
       }
       if (snapshotTimer) clearTimeout(snapshotTimer)
       snapshotTimer = setTimeout(() => {
         snapshotTimer = null
-        recordSessionDraftText(sid, lastObservedText, { persist: false, forceNotifyDrafts: false })
+        recordSessionDraftText(sid, lastObservedText, {
+          persist: lastObservedText.trim().length === 0,
+          forceNotifyDrafts: false,
+        })
       }, SNAPSHOT_DEBOUNCE_MS)
     }
 
@@ -514,10 +547,25 @@ export function apply(ctx) {
       if (!sid) return
       const text = readComposerText(editor)
       lastObservedText = text
+      composerTouchedInSession = true
       recordSessionDraftText(sid, text, { persist: true, forceNotifyDrafts: true })
+      // If blur was triggered by clicking Send, the composer clears right after focusout
+      if (text.trim().length > 0) {
+        if (postBlurCheckTimer) clearTimeout(postBlurCheckTimer)
+        postBlurCheckTimer = setTimeout(() => {
+          postBlurCheckTimer = null
+          if (applyingProgrammatic || !editor.isConnected) return
+          if (resolveCurrentSessionId() !== sid) return
+          const after = readComposerText(editor)
+          if (after.trim().length === 0) {
+            lastObservedText = ''
+            recordSessionDraftText(sid, '', { persist: true, forceNotifyDrafts: true })
+          }
+        }, 150)
+      }
     }
 
-    // 3. Persistent Ctrl+Z / Ctrl+Shift+Z fallback + Enter submit detection
+    // 3. Persistent Ctrl+Z / Ctrl+Shift+Z fallback + Enter submit & delete/cut detection
     const onKeyDown = (e) => {
       const target = e.target
       if (!target || !target.closest) return
@@ -533,6 +581,7 @@ export function apply(ctx) {
             const after = readComposerText(editor)
             if (after.trim().length === 0) {
               lastObservedText = ''
+              composerTouchedInSession = true
               recordSessionDraftText(sid, '', { persist: true, forceNotifyDrafts: true })
             }
           }, 120)
@@ -541,8 +590,17 @@ export function apply(ctx) {
       }
 
       const mod = e.ctrlKey || e.metaKey
-      if (!mod || e.altKey) return
       const key = String(e.key || '').toLowerCase()
+
+      // Lexical may preventDefault() on beforeinput for Backspace/Delete/Cut (especially Ctrl+A + Backspace)
+      // and clear the DOM programmatically without firing a native `input` event.
+      if (e.key === 'Backspace' || e.key === 'Delete' || (mod && !e.altKey && key === 'x')) {
+        const sid = resolveCurrentSessionId()
+        if (sid) syncComposerSoon(editor, sid, 30)
+        return
+      }
+
+      if (!mod || e.altKey) return
       const isUndo = key === 'z' && !e.shiftKey
       const isRedo = (key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)
       if (!isUndo && !isRedo) return
@@ -555,7 +613,8 @@ export function apply(ctx) {
         const afterText = readComposerText(editor)
         if (afterText !== beforeText) {
           lastObservedText = afterText
-          recordSessionDraftText(sid, afterText, { persist: false, forceNotifyDrafts: true })
+          composerTouchedInSession = true
+          recordSessionDraftText(sid, afterText, { persist: afterText.trim().length === 0, forceNotifyDrafts: true })
           return
         }
         const res = isUndo
@@ -563,12 +622,23 @@ export function apply(ctx) {
           : redoInputSnapshot(historyState, sid)
         if (res.changed && typeof res.text === 'string' && res.text !== afterText) {
           lastObservedText = res.text
+          composerTouchedInSession = true
           if (res.text.trim()) cachedNativeDrafts.set(sid, res.text)
           else cachedNativeDrafts.delete(sid)
           commitHistoryState(res.state, { persist: true, notifyDrafts: true })
           writeComposerText(editor, res.text)
         }
       }, 24)
+    }
+
+    const onCut = (e) => {
+      if (applyingProgrammatic) return
+      const target = e.target
+      if (!target || !target.closest) return
+      const editor = target.closest('[contenteditable="true"][role="textbox"], [data-lexical-editor="true"]')
+      if (!editor) return
+      const sid = resolveCurrentSessionId()
+      if (sid) syncComposerSoon(editor, sid, 30)
     }
 
     // 4. Session switch event: flush outgoing session's draft & lastInputAt cleanly
@@ -578,12 +648,19 @@ export function apply(ctx) {
       const prevSid = lastActiveSid
       lastActiveSid = nextSid
       if (snapshotTimer) { clearTimeout(snapshotTimer); snapshotTimer = null }
+      if (postEditCheckTimer) { clearTimeout(postEditCheckTimer); postEditCheckTimer = null }
+      if (postBlurCheckTimer) { clearTimeout(postBlurCheckTimer); postBlurCheckTimer = null }
       if (prevSid) {
-        // Reconcile outgoing session from DSH's native persisted draft key
-        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`dsh.conversation.${prevSid}`) : null
-        const nativeText = raw !== null ? parseDshConversationDraft(raw) : lastObservedText
-        recordSessionDraftText(prevSid, nativeText, { persist: true, forceNotifyDrafts: true })
+        if (composerTouchedInSession && lastObservedText.trim().length === 0) {
+          recordSessionDraftText(prevSid, '', { persist: true, forceNotifyDrafts: true })
+        } else {
+          // Reconcile outgoing session from DSH's native persisted draft key
+          const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`dsh.conversation.${prevSid}`) : null
+          const nativeText = raw !== null ? parseDshConversationDraft(raw) : lastObservedText
+          recordSessionDraftText(prevSid, nativeText, { persist: true, forceNotifyDrafts: true })
+        }
       }
+      composerTouchedInSession = false
       const nextRaw = typeof localStorage !== 'undefined' ? localStorage.getItem(`dsh.conversation.${nextSid}`) : null
       lastObservedText = nextRaw !== null ? parseDshConversationDraft(nextRaw) : ''
     }
@@ -594,8 +671,18 @@ export function apply(ctx) {
       if (e.key.startsWith('dsh.conversation.')) {
         const sid = e.key.slice('dsh.conversation.'.length)
         const text = parseDshConversationDraft(e.newValue)
-        if (text.trim()) cachedNativeDrafts.set(sid, text)
-        else cachedNativeDrafts.delete(sid)
+        if (text.trim()) {
+          cachedNativeDrafts.set(sid, text)
+        } else {
+          cachedNativeDrafts.delete(sid)
+          const rec = historyState.sessions[sid]
+          if (rec && (rec.hasDraft || rec.lastInputAt > 0 || rec.currentText !== '')) {
+            const res = recordInputSnapshot(historyState, sid, '', Date.now())
+            if (res.changed) {
+              commitHistoryState(res.state, { persist: true, notifyDrafts: false })
+            }
+          }
+        }
         emitDrafts()
       }
     }
@@ -690,18 +777,22 @@ export function apply(ctx) {
     document.addEventListener('input', onInput, true)
     document.addEventListener('focusout', onFocusOut, true)
     document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('cut', onCut, true)
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', onPageHide)
     window.addEventListener('storage', onStorage)
 
     return () => {
       if (snapshotTimer) clearTimeout(snapshotTimer)
+      if (postEditCheckTimer) clearTimeout(postEditCheckTimer)
+      if (postBlurCheckTimer) clearTimeout(postBlurCheckTimer)
       if (queueRaf !== null) cancelAnimationFrame(queueRaf)
       if (queueObserver) queueObserver.disconnect()
       for (const u of unsubs) { try { u() } catch { /* ignore */ } }
       document.removeEventListener('input', onInput, true)
       document.removeEventListener('focusout', onFocusOut, true)
       document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('cut', onCut, true)
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('storage', onStorage)

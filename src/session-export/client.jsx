@@ -1,15 +1,15 @@
 /**
  * Turn / Selection / Session-to-Image export UI:
- * - Registers an export icon button in `conversation.chat.assistant-actions`
+ * - Registers a native-matched icon button in `conversation.chat.assistant-actions`
  *   at the bottom of every assistant turn (next to Copy & Fork).
  * - Shows a compact floating "导出选中为图片" pill when the user selects
  *   output text/content inside the chat flow.
- * - Opens a native-DSH-styled preview & export modal with all requested
- *   toggles & defaults (userInput=off, tools=off, duration=off, mermaid=on,
- *   reasoning=off, plus format/theme/width).
+ * - Opens a streamlined, preview-first export modal with progressive disclosure
+ *   for content and canvas options (userInput=off, tools=off, duration=off,
+ *   mermaid=on, reasoning=off, plus format/theme/width).
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   copyImageBlobToClipboard,
@@ -24,58 +24,434 @@ import {
   rasterizeElementToImageBlob,
   renderSessionExportHtml,
 } from './render.js'
+import { serializeSelectionRangeToMarkdown } from './selection.js'
 
 export const OPEN_SESSION_IMAGE_EXPORT_EVENT = 'dswb:open-session-image-export'
-const STYLE_ATTR = 'data-dswb-session-export-style'
+
+const EXPORT_ATTRS = Object.freeze({
+  STYLE: 'data-dswb-session-export-style',
+  TURN_BTN: 'data-dswb-turn-export',
+  SEL_PILL: 'data-dswb-sel-export',
+  DIAGRAM_IGNORE: 'data-dswb-diagram-ignore',
+  TURN_TAIL: 'data-turn-tail',
+  OPTS_TRIGGER: 'data-dswb-se-opts-trigger',
+  OPTS_POPOVER: 'data-dswb-se-opts-popover',
+})
+
+const EXPORT_SCOPE = Object.freeze({
+  TURN: 'turn',
+  ALL: 'all',
+  SELECTION: 'selection',
+})
+
+const EXPORT_FORMAT = Object.freeze({
+  PNG: 'png',
+  JPG: 'jpg',
+})
+
+const EXPORT_THEME = Object.freeze({
+  AUTO: 'auto',
+  LIGHT: 'light',
+  DARK: 'dark',
+})
+
+const EXPORT_STATUS = Object.freeze({
+  IDLE: 'idle',
+  OK: 'ok',
+  ERR: 'err',
+})
+
+const EXPORT_WIDTH_OPTIONS = Object.freeze([
+  { value: 480, label: '480' },
+  { value: 800, label: '800' },
+  { value: 1080, label: '1080' },
+])
+
+const EXPORT_THEME_OPTIONS = Object.freeze([
+  { id: EXPORT_THEME.AUTO, label: '跟随系统主题' },
+  { id: EXPORT_THEME.LIGHT, label: '浅色主题' },
+  { id: EXPORT_THEME.DARK, label: '深色主题' },
+])
+
+const COPY_FEEDBACK_MS = 2200
 
 const EXPORT_MODAL_CSS = `
-.dswb-se-turn-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary,#8b95a7);cursor:pointer;flex:none;transition:background-color .14s ease,color .14s ease}
-.dswb-se-turn-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-primary,inherit)}
-.dswb-se-turn-btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
-.dswb-se-sel-pill{position:fixed;z-index:2147483590;appearance:none;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l3,rgba(128,128,128,.3));border-radius:999px;background:var(--dsw-alias-bg-layer-2,#1f232c);color:var(--dsw-alias-label-primary,#f9fafb);font:inherit;font-size:12px;font-weight:500;box-shadow:0 8px 24px rgba(0,0,0,.28);cursor:pointer;transition:background-color .14s ease,transform .1s ease}
-.dswb-se-sel-pill:hover{background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-layer-3,#2b303c));transform:translateY(-1px)}
-.dswb-se-backdrop{position:fixed;inset:0;z-index:99998;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(10,12,18,.68);backdrop-filter:blur(4px);box-sizing:border-box}
-.dswb-se-dialog{display:flex;flex-direction:column;width:min(1160px,96vw);height:min(88vh,920px);border-radius:14px;overflow:hidden;background:var(--dsw-alias-bg-layer-1,#161922);color:var(--dsw-alias-label-primary,#e6ebf5);border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.26));box-shadow:0 24px 64px rgba(0,0,0,.45)}
-.dswb-se-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.22));background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08))}
-.dswb-se-title{font-size:14px;font-weight:600;margin:0;display:flex;align-items:center;gap:8px}
-.dswb-se-controls{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;padding:10px 16px;border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.18));background:var(--dsw-alias-bg-layer-1,transparent);font-size:12px}
-.dswb-se-grp{display:inline-flex;align-items:center;gap:6px}
-.dswb-se-label{color:var(--dsw-alias-label-secondary,#94a3b8);font-size:11.5px}
-.dswb-se-seg{display:inline-flex;align-items:center;padding:2px;border-radius:7px;background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.12));border:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))}
-.dswb-se-seg-btn{appearance:none;border:none;background:transparent;color:var(--dsw-alias-label-secondary,#94a3b8);font:inherit;font-size:11.5px;padding:3px 9px;border-radius:5px;cursor:pointer}
-.dswb-se-seg-btn--active{background:var(--dsw-alias-button-elevated-fill,var(--dsw-alias-bg-layer-3,rgba(128,128,128,.26)));color:var(--dsw-alias-label-primary,inherit);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
-.dswb-se-check{display:inline-flex;align-items:center;gap:5px;cursor:pointer;user-select:none;color:var(--dsw-alias-label-secondary,#94a3b8);font-size:12px}
-.dswb-se-check input{margin:0;accent-color:var(--dsw-alias-state-business-primary,#4f6ef7)}
-.dswb-se-body{flex:1;overflow:auto;padding:20px;display:flex;justify-content:center;align-items:flex-start;background:var(--dsw-alias-bg-layer-2,rgba(0,0,0,.18))}
-.dswb-se-preview-host{flex:none;box-shadow:0 8px 32px rgba(0,0,0,.22);border-radius:10px;overflow:hidden;border:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.2))}
-.dswb-se-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.22));background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08))}
-.dswb-se-status{font-size:12px;color:var(--dsw-alias-label-secondary,#94a3b8)}
+button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"]{
+  appearance:none;-webkit-appearance:none;box-sizing:border-box;
+  display:inline-flex;align-items:center;justify-content:center;
+  width:var(--dswb-se-btn-w,28px);height:var(--dswb-se-btn-h,28px);
+  margin:0;padding:0;border:none;outline:none;box-shadow:none;
+  border-radius:var(--dswb-se-btn-r,7px);
+  background:transparent;background-color:transparent;
+  color:var(--dswb-se-btn-color,var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,#8e939a)));
+  font:inherit;line-height:1;cursor:pointer;flex:none;vertical-align:middle;
+  transition:background-color .14s ease,color .14s ease,transform .1s ease;
+}
+button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"] svg{
+  width:var(--dswb-se-icon-size,16px);height:var(--dswb-se-icon-size,16px);
+  display:block;flex:none;
+}
+button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"]:hover{
+  background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.08));
+  color:var(--dsw-alias-label-primary,inherit);
+}
+button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"]:active{
+  background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.12)));
+  transform:scale(.95);
+}
+button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"]:focus-visible{
+  outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px;
+}
+
+.dswb-se-sel-pill{
+  position:fixed;z-index:2147483590;appearance:none;-webkit-appearance:none;
+  display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 11px;
+  border:.5px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28));border-radius:999px;
+  background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-2,#1f232c));
+  backdrop-filter:var(--dsw-menu-backdrop-filter,blur(18px) saturate(140%));
+  color:var(--dsw-alias-label-primary,#f9fafb);font:inherit;font-size:12px;font-weight:500;
+  box-shadow:0 8px 24px rgba(0,0,0,.28);cursor:pointer;
+  transition:background-color .14s ease,transform .12s ease;
+}
+.dswb-se-sel-pill:hover{
+  background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-layer-3,#2b303c));
+  transform:translateY(-1px);
+}
+.dswb-se-sel-pill:focus-visible{
+  outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px;
+}
+
+.dswb-se-backdrop{
+  position:fixed;inset:0;z-index:99998;display:flex;align-items:center;justify-content:center;
+  padding:20px;background:rgba(8,10,14,.58);backdrop-filter:blur(4px);box-sizing:border-box;
+  animation:dswb-se-fade .14s ease;
+}
+@keyframes dswb-se-fade{from{opacity:0}}
+@keyframes dswb-se-pop{from{opacity:0;transform:translateY(6px) scale(.985)}}
+
+.dswb-se-dialog{
+  position:relative;display:flex;flex-direction:column;
+  width:min(960px,94vw);height:min(84vh,840px);
+  border-radius:14px;overflow:hidden;
+  background:var(--dsw-alias-bg-layer-1,#18191d);
+  color:var(--dsw-alias-label-primary,#eef1f6);
+  border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.1));
+  box-shadow:0 24px 64px rgba(0,0,0,.42);
+  animation:dswb-se-pop .16s cubic-bezier(.16,1,.3,1);
+}
+
+.dswb-se-head{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  height:48px;padding:0 14px 0 18px;flex:none;box-sizing:border-box;
+  border-bottom:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));
+  background:var(--dsw-alias-bg-layer-1,transparent);
+}
+.dswb-se-head-left{display:flex;align-items:center;gap:10px;min-width:0}
+.dswb-se-title{font-size:14px;font-weight:600;margin:0;letter-spacing:-.01em;white-space:nowrap}
+.dswb-se-badge{
+  display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:999px;
+  background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.14));
+  color:var(--dsw-alias-label-secondary,#94a3b8);font-size:11.5px;font-weight:500;
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+
+.dswb-se-seg{
+  display:inline-flex;align-items:center;gap:1px;padding:2px;border-radius:8px;
+  background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.12));
+  border:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));
+}
+.dswb-se-seg-btn{
+  appearance:none;-webkit-appearance:none;border:none;background:transparent;
+  color:var(--dsw-alias-label-secondary,#94a3b8);font:inherit;font-size:12px;font-weight:500;
+  height:24px;padding:0 10px;border-radius:6px;cursor:pointer;white-space:nowrap;
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  font-variant-numeric:tabular-nums;
+  transition:background-color .12s ease,color .12s ease;
+}
+.dswb-se-seg-btn:hover:not(.dswb-se-seg-btn--active){color:var(--dsw-alias-label-primary,inherit)}
+.dswb-se-seg-btn--active{
+  background:var(--dsw-alias-button-elevated-fill,var(--dsw-alias-bg-layer-3,rgba(128,128,128,.24)));
+  color:var(--dsw-alias-label-primary,inherit);font-weight:600;
+  box-shadow:0 1px 2px rgba(0,0,0,.1);
+}
+.dswb-se-seg-btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:-1px}
+.dswb-se-seg--icon .dswb-se-seg-btn{width:26px;padding:0}
+
+.dswb-se-close{
+  appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;
+  width:28px;height:28px;padding:0;border:none;border-radius:7px;background:transparent;
+  color:var(--dsw-alias-label-secondary,#94a3b8);cursor:pointer;flex:none;
+  transition:background-color .14s ease,color .14s ease;
+}
+.dswb-se-close:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-primary,inherit)}
+.dswb-se-close:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
+
+.dswb-se-body{
+  flex:1;min-height:0;overflow:auto;padding:24px;
+  display:flex;justify-content:center;align-items:flex-start;
+  background:var(--dsw-alias-bg-layer-2,rgba(0,0,0,.22));
+  scrollbar-width:thin;box-sizing:border-box;
+}
+.dswb-se-stage{position:relative;flex:none}
+.dswb-se-preview-host{
+  transform-origin:top left;
+  border-radius:10px;overflow:hidden;
+  box-shadow:0 10px 32px rgba(0,0,0,.2);
+  border:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.18));
+}
+.dswb-se-empty{padding:48px 20px;font-size:13px;color:var(--dsw-alias-label-secondary,#94a3b8)}
+.dswb-se-empty--err{color:var(--dsw-alias-state-error-primary,#ef4444)}
+
+.dswb-se-foot{
+  position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  min-height:54px;padding:10px 16px;flex:none;box-sizing:border-box;
+  border-top:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));
+  background:var(--dsw-alias-bg-layer-1,transparent);
+}
+.dswb-se-foot-left{position:relative;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dswb-se-foot-right{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
+
+.dswb-se-status{
+  font-size:12px;color:var(--dsw-alias-label-secondary,#94a3b8);
+  max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-variant-numeric:tabular-nums;
+}
 .dswb-se-status--ok{color:var(--dsw-alias-state-success-secondary,var(--dsw-alias-state-success-primary,#16a34a));font-weight:500}
 .dswb-se-status--err{color:var(--dsw-alias-state-error-primary,#ef4444);font-weight:500}
-.dswb-se-btns{display:inline-flex;align-items:center;gap:8px}
-.dswb-se-btn{appearance:none;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.28));border-radius:7px;background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.1));color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer}
-.dswb-se-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.2))}
-.dswb-se-btn:disabled{opacity:.48;cursor:default}
-.dswb-se-btn--primary{background:var(--dsw-alias-state-business-primary,#4f6ef7);border-color:var(--dsw-alias-state-business-primary,#4f6ef7);color:var(--dsw-alias-label-on-color,#ffffff)}
+
+.dswb-se-btn{
+  appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:30px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.24));
+  border-radius:8px;background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.1));
+  color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12.5px;font-weight:500;
+  cursor:pointer;white-space:nowrap;
+  transition:background-color .14s ease,border-color .14s ease,opacity .14s ease,filter .14s ease;
+}
+.dswb-se-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.18))}
+.dswb-se-btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px}
+.dswb-se-btn:disabled{opacity:.45;cursor:default}
+.dswb-se-btn--active{
+  border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 48%,var(--dsw-alias-border-l2,rgba(128,128,128,.24)));
+  background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 12%,transparent);
+}
+.dswb-se-btn--primary{
+  background:var(--dsw-alias-state-business-primary,#4f6ef7);
+  border-color:transparent;color:var(--dsw-alias-label-on-color,#ffffff);font-weight:600;
+}
 .dswb-se-btn--primary:hover:not(:disabled){filter:brightness(1.08);background:var(--dsw-alias-state-business-primary,#4f6ef7)}
+.dswb-se-btn--ok{
+  color:var(--dsw-alias-state-success-secondary,var(--dsw-alias-state-success-primary,#16a34a));
+  border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 42%,var(--dsw-alias-border-l2,rgba(128,128,128,.24)));
+}
+
+.dswb-se-count{
+  display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;
+  border-radius:999px;font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;
+  background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4f6ef7) 18%,transparent);
+  color:var(--dsw-alias-state-business-primary,#4f6ef7);
+}
+
+.dswb-se-popover{
+  position:absolute;left:0;bottom:calc(100% + 10px);z-index:20;
+  width:264px;padding:12px;border-radius:12px;box-sizing:border-box;
+  border:1px solid var(--dsw-alias-border-l3,rgba(128,128,128,.26));
+  background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-1,#1f2128));
+  backdrop-filter:var(--dsw-menu-backdrop-filter,blur(22px) saturate(140%));
+  box-shadow:0 16px 40px rgba(0,0,0,.32);
+  display:flex;flex-direction:column;gap:10px;
+  animation:dswb-se-pop .14s cubic-bezier(.16,1,.3,1);
+}
+.dswb-se-pop-sec{display:flex;flex-direction:column;gap:6px}
+.dswb-se-pop-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:28px;font-size:12.5px}
+.dswb-se-pop-label{color:var(--dsw-alias-label-secondary,#94a3b8);font-size:12px}
+.dswb-se-pop-sep{height:.5px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.18));margin:2px 0}
+
+.dswb-se-switch-row{
+  appearance:none;-webkit-appearance:none;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  width:100%;height:30px;padding:0 6px;margin:0 -6px;box-sizing:content-box;
+  border:none;border-radius:7px;background:transparent;color:var(--dsw-alias-label-primary,inherit);
+  font:inherit;font-size:12.5px;text-align:left;cursor:pointer;
+  transition:background-color .12s ease;
+}
+.dswb-se-switch-row:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}
+.dswb-se-switch-row:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:-1px}
+.dswb-se-switch{
+  position:relative;width:30px;height:17px;border-radius:999px;flex:none;
+  background:var(--dsw-alias-bg-layer-3,rgba(128,128,128,.34));
+  transition:background-color .15s ease;
+}
+.dswb-se-switch::after{
+  content:'';position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;
+  background:#ffffff;box-shadow:0 1px 2px rgba(0,0,0,.22);
+  transition:transform .15s cubic-bezier(.16,1,.3,1);
+}
+.dswb-se-switch--on{background:var(--dsw-alias-state-business-primary,#4f6ef7)}
+.dswb-se-switch--on::after{transform:translateX(13px)}
+
+@media (max-width:640px){
+  .dswb-se-backdrop{padding:10px}
+  .dswb-se-dialog{width:100%;height:92vh;border-radius:12px}
+  .dswb-se-body{padding:14px}
+  .dswb-se-foot{flex-wrap:wrap;gap:8px;padding:10px 12px}
+  .dswb-se-status{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  .dswb-se-backdrop,.dswb-se-dialog,.dswb-se-popover{animation:none}
+  button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"],.dswb-se-sel-pill,.dswb-se-seg-btn,.dswb-se-close,.dswb-se-btn,.dswb-se-switch,.dswb-se-switch::after{transition:none}
+}
 `
 
-function ensureStyleInjected() {
+export function ensureStyleInjected() {
   if (typeof document === 'undefined') return
-  if (document.querySelector(`style[${STYLE_ATTR}]`)) return
+  const existing = document.querySelector(`style[${EXPORT_ATTRS.STYLE}]`) || document.querySelector(`[${EXPORT_ATTRS.STYLE}]`)
+  if (existing) {
+    if (existing.textContent !== EXPORT_MODAL_CSS) {
+      existing.textContent = EXPORT_MODAL_CSS
+    }
+    return
+  }
   const style = document.createElement('style')
-  style.setAttribute(STYLE_ATTR, '1')
+  style.setAttribute(EXPORT_ATTRS.STYLE, '1')
   style.textContent = EXPORT_MODAL_CSS
   ;(document.head || document.documentElement).appendChild(style)
 }
 
-function ExportImageGlyph({ size = 14 }) {
+function mirrorSiblingActionButton(btnEl) {
+  if (!btnEl || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return
+  const containers = [btnEl.parentElement, btnEl.parentElement && btnEl.parentElement.parentElement].filter(Boolean)
+  let sibling = null
+  for (const container of containers) {
+    if (typeof container.querySelectorAll !== 'function') continue
+    const buttons = container.querySelectorAll('button')
+    for (const candidate of buttons) {
+      if (candidate === btnEl) continue
+      if (candidate.hasAttribute && candidate.hasAttribute(EXPORT_ATTRS.TURN_BTN)) continue
+      if (typeof candidate.querySelector === 'function' && candidate.querySelector('svg')) {
+        sibling = candidate
+        break
+      }
+    }
+    if (sibling) break
+  }
+  if (!sibling) return
+  try {
+    const cs = window.getComputedStyle(sibling)
+    const w = parseFloat(cs.width)
+    const h = parseFloat(cs.height)
+    const r = parseFloat(cs.borderRadius)
+    if (Number.isFinite(w) && w >= 20 && w <= 36) {
+      btnEl.style.setProperty('--dswb-se-btn-w', `${Math.round(w)}px`)
+    }
+    if (Number.isFinite(h) && h >= 20 && h <= 36) {
+      btnEl.style.setProperty('--dswb-se-btn-h', `${Math.round(h)}px`)
+    }
+    if (Number.isFinite(r) && r >= 2 && r <= 14) {
+      btnEl.style.setProperty('--dswb-se-btn-r', `${Math.round(r)}px`)
+    }
+    if (cs.color && cs.color !== 'rgba(0, 0, 0, 0)' && cs.color !== 'transparent') {
+      btnEl.style.setProperty('--dswb-se-btn-color', cs.color)
+    }
+    const svg = sibling.querySelector('svg')
+    if (svg) {
+      const svgCs = window.getComputedStyle(svg)
+      const sw = parseFloat(svgCs.width)
+      if (Number.isFinite(sw) && sw >= 13 && sw <= 18) {
+        btnEl.style.setProperty('--dswb-se-icon-size', `${Math.round(sw)}px`)
+      }
+    }
+  } catch { /* ignore */ }
+}
+
+function ExportImageGlyph({ size = 16 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-      <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" stroke="currentColor" strokeWidth="1.35" />
-      <circle cx="5.7" cy="6.1" r="1.1" fill="currentColor" />
-      <path d="M3.2 11.4l2.9-3.1a.8.8 0 0 1 1.15-.02l1.8 1.85 1.55-1.6a.8.8 0 0 1 1.16.02l1.24 1.35" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="2" y="2.5" width="12" height="11" rx="2.2" stroke="currentColor" strokeWidth="1.35" />
+      <circle cx="5.6" cy="5.9" r="1" fill="currentColor" />
+      <path d="M2.8 11.4l2.8-2.9a.8.8 0 0 1 1.14-.02l1.76 1.78 1.5-1.52a.8.8 0 0 1 1.14.02l2.06 2.14" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
+  )
+}
+
+function CloseGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function SlidersGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      <circle cx="5.5" cy="4.5" r="1.4" fill="var(--dsw-alias-bg-layer-1,#18191d)" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="10.5" cy="8" r="1.4" fill="var(--dsw-alias-bg-layer-1,#18191d)" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="6.8" cy="11.5" r="1.4" fill="var(--dsw-alias-bg-layer-1,#18191d)" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  )
+}
+
+function ThemeGlyph({ kind }) {
+  if (kind === EXPORT_THEME.LIGHT) {
+    return (
+      <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+        <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.35" />
+        <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+      </svg>
+    )
+  }
+  if (kind === EXPORT_THEME.DARK) {
+    return (
+      <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+        <path d="M12.6 9.8A4.8 4.8 0 0 1 6.2 3.4a5.2 5.2 0 1 0 6.4 6.4Z" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    )
+  }
+  return (
+    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <circle cx="8" cy="8" r="5.4" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M8 2.6a5.4 5.4 0 0 1 0 10.8V2.6Z" fill="currentColor" />
+    </svg>
+  )
+}
+
+function CopyGlyph() {
+  return (
+    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <rect x="5.3" y="5.3" width="8.2" height="8.2" rx="1.6" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M10.7 5.3V3.9A1.4 1.4 0 0 0 9.3 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.4a1.4 1.4 0 0 0 1.4 1.4h1.4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function CheckGlyph() {
+  return (
+    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M3.2 8.4l3 3.1 6.6-6.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function DownloadGlyph() {
+  return (
+    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M8 2.6v7.4M5 7.4l3 3 3-3M2.8 12.8h10.4" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function SwitchRow({ label, checked, onToggle }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      className="dswb-se-switch-row"
+      onClick={() => onToggle(!checked)}
+    >
+      <span>{label}</span>
+      <span className={`dswb-se-switch${checked ? ' dswb-se-switch--on' : ''}`} aria-hidden="true" />
+    </button>
   )
 }
 
@@ -91,9 +467,14 @@ export function openSessionImageExport(sessionId, extra = {}) {
  * Turn-bottom export button mounted inside `conversation.chat.assistant-actions`
  * right alongside the Copy and Fork buttons.
  */
-function TurnExportActionButton({ sessionId, messageId }) {
+export function TurnExportActionButton({ sessionId, messageId }) {
   const btnRef = useRef(null)
   const sid = sessionId ? String(sessionId) : ''
+
+  useLayoutEffect(() => {
+    ensureStyleInjected()
+    mirrorSiblingActionButton(btnRef.current)
+  }, [sid, messageId])
 
   const handleClick = useCallback((e) => {
     e.stopPropagation()
@@ -101,8 +482,8 @@ function TurnExportActionButton({ sessionId, messageId }) {
     let turnNumber = null
     const el = btnRef.current
     if (el && typeof el.closest === 'function') {
-      const tail = el.closest('[data-turn-tail]')
-      const raw = tail && tail.getAttribute('data-turn-tail')
+      const tail = el.closest(`[${EXPORT_ATTRS.TURN_TAIL}]`)
+      const raw = tail && tail.getAttribute(EXPORT_ATTRS.TURN_TAIL)
       if (raw != null && raw !== '' && Number.isFinite(Number(raw))) {
         turnNumber = Number(raw)
       }
@@ -121,12 +502,12 @@ function TurnExportActionButton({ sessionId, messageId }) {
       aria-label="导出本轮为图片"
       onClick={handleClick}
     >
-      <ExportImageGlyph size={14} />
+      <ExportImageGlyph size={16} />
     </button>
   )
 }
 
-function SessionImageExportModal({
+export function SessionImageExportModal({
   sessionId,
   initialTurnNumber = null,
   initialMessageId = null,
@@ -134,47 +515,80 @@ function SessionImageExportModal({
   onClose,
 }) {
   const isSelectionMode = Boolean(initialSelectionText && initialSelectionText.trim())
+  const hasTurnTarget = initialTurnNumber != null || Boolean(initialMessageId)
   const [loading, setLoading] = useState(!isSelectionMode)
   const [error, setError] = useState(null)
   const [data, setData] = useState(null)
   const [diagramSvgs, setDiagramSvgs] = useState(() => new Map())
   const [diagramPending, setDiagramPending] = useState(false)
 
-  // Target scope: 'turn' | 'all' | 'selection'
   const [scope, setScope] = useState(
-    isSelectionMode ? 'selection' : (initialTurnNumber != null || initialMessageId ? 'turn' : 'turn'),
+    isSelectionMode
+      ? EXPORT_SCOPE.SELECTION
+      : (hasTurnTarget ? EXPORT_SCOPE.TURN : EXPORT_SCOPE.ALL),
   )
   const [selectedTurn, setSelectedTurn] = useState(initialTurnNumber)
 
-  // Exact defaults per specification:
-  // userInput: off, tools: off, duration: off, mermaid: on, reasoning: off
-  const [format, setFormat] = useState('png') // 'png' | 'jpg'
-  const [themeChoice, setThemeChoice] = useState('auto') // 'auto' | 'light' | 'dark'
-  const [width, setWidth] = useState(800) // 480 | 800 | 1080
+  // Defaults: userInput=off, tools=off, duration=off, mermaid=on, reasoning=off
+  const [format, setFormat] = useState(EXPORT_FORMAT.PNG)
+  const [themeChoice, setThemeChoice] = useState(EXPORT_THEME.AUTO)
+  const [width, setWidth] = useState(800)
   const [includeUserInput, setIncludeUserInput] = useState(false)
   const [includeTools, setIncludeTools] = useState(false)
   const [includeDuration, setIncludeDuration] = useState(false)
   const [renderMermaid, setRenderMermaid] = useState(true)
   const [includeReasoning, setIncludeReasoning] = useState(false)
 
+  const [optsOpen, setOptsOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
-  const [statusMsg, setStatusMsg] = useState({ kind: 'idle', text: '' })
+  const [copiedRecently, setCopiedRecently] = useState(false)
+  const [statusMsg, setStatusMsg] = useState({ kind: EXPORT_STATUS.IDLE, text: '' })
+  const [fitScale, setFitScale] = useState(1)
+  const [scaledHeight, setScaledHeight] = useState(null)
 
   const previewRef = useRef(null)
-  const resolvedTheme = themeChoice === 'auto' ? (isDarkThemeActive() ? 'dark' : 'light') : themeChoice
+  const bodyRef = useRef(null)
+  const optsWrapRef = useRef(null)
+  const copiedTimerRef = useRef(null)
 
+  const resolvedTheme = themeChoice === EXPORT_THEME.AUTO
+    ? (isDarkThemeActive() ? EXPORT_THEME.DARK : EXPORT_THEME.LIGHT)
+    : themeChoice
+
+  useEffect(() => {
+    ensureStyleInjected()
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+    }
+  }, [])
+
+  // Esc closes popover first, then modal
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        onClose()
+        if (optsOpen) setOptsOpen(false)
+        else onClose()
       }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose])
+  }, [onClose, optsOpen])
 
-  // Load structured session data from host (skipped in pure selection mode unless needed)
+  // Close options popover on outside click
+  useEffect(() => {
+    if (!optsOpen) return undefined
+    const onPointerDown = (e) => {
+      const wrap = optsWrapRef.current
+      if (wrap && e.target && typeof wrap.contains === 'function' && !wrap.contains(e.target)) {
+        setOptsOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    return () => document.removeEventListener('mousedown', onPointerDown)
+  }, [optsOpen])
+
+  // Load structured session data from host (skipped in pure selection mode)
   useEffect(() => {
     if (isSelectionMode) {
       setLoading(false)
@@ -199,7 +613,6 @@ function SessionImageExportModal({
       .then((json) => {
         if (cancelled) return
         setData(json)
-        // Resolve turn number from messageId or default to the latest assistant turn
         const items = Array.isArray(json && json.items) ? json.items : []
         if (initialTurnNumber != null) {
           setSelectedTurn(initialTurnNumber)
@@ -236,7 +649,7 @@ function SessionImageExportModal({
     const itemsForDiagrams = isSelectionMode
       ? [{ text: initialSelectionText || '' }]
       : (data && Array.isArray(data.items)
-        ? (scope === 'turn' && selectedTurn != null ? filterItemsForTurn(data.items, selectedTurn) : data.items)
+        ? (scope === EXPORT_SCOPE.TURN && selectedTurn != null ? filterItemsForTurn(data.items, selectedTurn) : data.items)
         : [])
     const diagrams = extractSessionDiagrams(itemsForDiagrams)
     if (diagrams.length === 0) {
@@ -252,7 +665,7 @@ function SessionImageExportModal({
         if (cancelled) return
         try {
           const svg = d.kind === 'mermaid'
-            ? await renderMermaidSvg(d.code, { isDark: resolvedTheme === 'dark' })
+            ? await renderMermaidSvg(d.code, { isDark: resolvedTheme === EXPORT_THEME.DARK })
             : await fetchPlantUmlSvg(d.code)
           if (svg) next.set(d.key, svg)
         } catch {
@@ -285,7 +698,7 @@ function SessionImageExportModal({
     return renderSessionExportHtml(data, {
       theme: resolvedTheme,
       width,
-      turnNumber: scope === 'turn' ? selectedTurn : null,
+      turnNumber: scope === EXPORT_SCOPE.TURN ? selectedTurn : null,
       includeUserInput,
       includeTools,
       includeDuration,
@@ -310,29 +723,70 @@ function SessionImageExportModal({
     diagramSvgs,
   ])
 
+  // Auto-fit wide preview (e.g. 1080px) cleanly inside viewport without horizontal clipping
+  useEffect(() => {
+    const updateFit = () => {
+      const bodyEl = bodyRef.current
+      const hostEl = previewRef.current
+      if (!bodyEl) return
+      const avail = Math.max(240, (bodyEl.clientWidth || 0) - 48)
+      const nextScale = width > avail ? Math.max(0.35, avail / width) : 1
+      setFitScale(nextScale)
+      if (hostEl && nextScale < 1) {
+        const rawH = hostEl.scrollHeight || hostEl.offsetHeight || 0
+        setScaledHeight(rawH > 0 ? Math.ceil(rawH * nextScale) : null)
+      } else {
+        setScaledHeight(null)
+      }
+    }
+    updateFit()
+    if (typeof ResizeObserver === 'function' && bodyRef.current) {
+      const ro = new ResizeObserver(updateFit)
+      ro.observe(bodyRef.current)
+      return () => ro.disconnect()
+    }
+    window.addEventListener('resize', updateFit)
+    return () => window.removeEventListener('resize', updateFit)
+  }, [width, previewHtml, loading])
+
+  const customOptionCount = useMemo(() => {
+    let count = 0
+    if (!isSelectionMode) {
+      if (includeUserInput) count += 1
+      if (includeReasoning) count += 1
+      if (includeTools) count += 1
+      if (includeDuration) count += 1
+    }
+    if (!renderMermaid) count += 1
+    if (width !== 800) count += 1
+    if (format !== EXPORT_FORMAT.PNG) count += 1
+    return count
+  }, [isSelectionMode, includeUserInput, includeReasoning, includeTools, includeDuration, renderMermaid, width, format])
+
   const buildFilename = useCallback(() => {
     const rawTitle = (data && data.meta && data.meta.title) || ''
     const safeTitle = rawTitle.replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
     const suffix = isSelectionMode
-      ? 'selection'
-      : (scope === 'turn' && selectedTurn != null ? `turn-${selectedTurn}` : 'session')
+      ? EXPORT_SCOPE.SELECTION
+      : (scope === EXPORT_SCOPE.TURN && selectedTurn != null ? `turn-${selectedTurn}` : 'session')
     const base = safeTitle ? `${safeTitle}-${suffix}` : `dsh-${sessionId.slice(0, 10)}-${suffix}`
     return `${base}.${format}`
   }, [data, sessionId, format, scope, selectedTurn, isSelectionMode])
 
   const handleDownload = useCallback(async () => {
     if (!previewRef.current || !previewRef.current.firstElementChild || exporting) return
+    setOptsOpen(false)
     setExporting(true)
-    setStatusMsg({ kind: 'idle', text: '正在渲染图片…' })
+    setStatusMsg({ kind: EXPORT_STATUS.IDLE, text: '正在生成图片…' })
     try {
       const { blob, width: pxW, height: pxH } = await rasterizeElementToImageBlob(
         previewRef.current.firstElementChild,
         { format, theme: resolvedTheme, scale: 2 },
       )
       downloadBlob(blob, buildFilename())
-      setStatusMsg({ kind: 'ok', text: `已导出 ${format.toUpperCase()}（${pxW} × ${pxH} px）` })
+      setStatusMsg({ kind: EXPORT_STATUS.OK, text: `已保存 ${format.toUpperCase()} · ${pxW}×${pxH}` })
     } catch (err) {
-      setStatusMsg({ kind: 'err', text: `导出失败：${String((err && err.message) || err)}` })
+      setStatusMsg({ kind: EXPORT_STATUS.ERR, text: `导出失败：${String((err && err.message) || err)}` })
     } finally {
       setExporting(false)
     }
@@ -340,29 +794,34 @@ function SessionImageExportModal({
 
   const handleCopy = useCallback(async () => {
     if (!previewRef.current || !previewRef.current.firstElementChild || exporting) return
+    setOptsOpen(false)
     setExporting(true)
-    setStatusMsg({ kind: 'idle', text: '正在渲染并复制…' })
+    setStatusMsg({ kind: EXPORT_STATUS.IDLE, text: '正在复制…' })
     try {
       const { blob, clipboardPngBlob } = await rasterizeElementToImageBlob(
         previewRef.current.firstElementChild,
-        { format, theme: resolvedTheme, scale: 2, includeClipboardPngFallback: format === 'jpg' },
+        { format, theme: resolvedTheme, scale: 2, includeClipboardPngFallback: format === EXPORT_FORMAT.JPG },
       )
       const res = await copyImageBlobToClipboard(blob, {
         format,
         filename: buildFilename(),
         clipboardPngBlob,
       })
-      if (res.mode === 'clipboard') {
-        setStatusMsg({ kind: 'ok', text: `已复制 ${format.toUpperCase()} 图片到剪贴板` })
-      } else if (res.mode === 'clipboard-jpg-compat') {
-        setStatusMsg({ kind: 'ok', text: '已复制图片到剪贴板（JPG 兼容模式）' })
+      if (res.mode === 'clipboard' || res.mode === 'clipboard-jpg-compat') {
+        setCopiedRecently(true)
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = setTimeout(() => setCopiedRecently(false), COPY_FEEDBACK_MS)
+        setStatusMsg({
+          kind: EXPORT_STATUS.OK,
+          text: res.mode === 'clipboard-jpg-compat' ? '已复制（JPG 兼容）' : '已复制到剪贴板',
+        })
       } else if (res.mode === 'download-fallback') {
-        setStatusMsg({ kind: 'ok', text: '当前环境不支持图片剪贴板，已自动下载图片' })
+        setStatusMsg({ kind: EXPORT_STATUS.OK, text: '不支持剪贴板，已自动下载' })
       } else {
-        setStatusMsg({ kind: 'err', text: '复制图片失败' })
+        setStatusMsg({ kind: EXPORT_STATUS.ERR, text: '复制图片失败' })
       }
     } catch (err) {
-      setStatusMsg({ kind: 'err', text: `复制失败：${String((err && err.message) || err)}` })
+      setStatusMsg({ kind: EXPORT_STATUS.ERR, text: `复制失败：${String((err && err.message) || err)}` })
     } finally {
       setExporting(false)
     }
@@ -370,171 +829,192 @@ function SessionImageExportModal({
 
   if (typeof document === 'undefined' || !document.body) return null
 
-  const modalTitle = isSelectionMode
-    ? '导出划区选中内容为图片'
-    : (scope === 'turn' && selectedTurn != null ? `导出第 ${selectedTurn} 轮对话为图片` : '导出会话为图片')
+  const actionsDisabled = loading || Boolean(error) || exporting || diagramPending
+  const statusText = diagramPending ? '正在渲染图表…' : statusMsg.text
 
   return createPortal(
     <div
       className="dswb-se-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={modalTitle}
+      aria-label="导出图片"
       data-dswb-diagram-ignore="1"
       onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
     >
       <div className="dswb-se-dialog">
         <div className="dswb-se-head">
-          <h3 className="dswb-se-title">{modalTitle}</h3>
-          <button type="button" className="dswb-se-btn" onClick={onClose}>关闭</button>
-        </div>
-
-        <div className="dswb-se-controls">
-          {!isSelectionMode && availableTurns.length > 0 && (
-            <div className="dswb-se-grp">
-              <span className="dswb-se-label">范围</span>
-              <div className="dswb-se-seg">
+          <div className="dswb-se-head-left">
+            <h3 className="dswb-se-title">导出图片</h3>
+            {isSelectionMode ? (
+              <span className="dswb-se-badge">划区选中</span>
+            ) : availableTurns.length > 1 ? (
+              <div className="dswb-se-seg" role="group" aria-label="导出范围">
                 <button
                   type="button"
-                  className={`dswb-se-seg-btn${scope === 'turn' ? ' dswb-se-seg-btn--active' : ''}`}
-                  onClick={() => setScope('turn')}
+                  className={`dswb-se-seg-btn${scope === EXPORT_SCOPE.TURN ? ' dswb-se-seg-btn--active' : ''}`}
+                  onClick={() => setScope(EXPORT_SCOPE.TURN)}
                 >
-                  当前轮{selectedTurn != null ? ` #${selectedTurn}` : ''}
+                  {selectedTurn != null ? `第 ${selectedTurn} 轮` : '当前轮'}
                 </button>
                 <button
                   type="button"
-                  className={`dswb-se-seg-btn${scope === 'all' ? ' dswb-se-seg-btn--active' : ''}`}
-                  onClick={() => setScope('all')}
+                  className={`dswb-se-seg-btn${scope === EXPORT_SCOPE.ALL ? ' dswb-se-seg-btn--active' : ''}`}
+                  onClick={() => setScope(EXPORT_SCOPE.ALL)}
                 >
-                  全部轮次
+                  全部 {availableTurns.length} 轮
                 </button>
               </div>
-            </div>
-          )}
-
-          <div className="dswb-se-grp">
-            <span className="dswb-se-label">格式</span>
-            <div className="dswb-se-seg">
-              {['png', 'jpg'].map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  className={`dswb-se-seg-btn${format === f ? ' dswb-se-seg-btn--active' : ''}`}
-                  onClick={() => setFormat(f)}
-                >
-                  {f.toUpperCase()}
-                </button>
-              ))}
-            </div>
+            ) : availableTurns.length === 1 ? (
+              <span className="dswb-se-badge">第 {availableTurns[0]} 轮</span>
+            ) : null}
           </div>
 
-          <div className="dswb-se-grp">
-            <span className="dswb-se-label">主题</span>
-            <div className="dswb-se-seg">
-              {[
-                { id: 'auto', label: '跟随' },
-                { id: 'light', label: '浅色' },
-                { id: 'dark', label: '深色' },
-              ].map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`dswb-se-seg-btn${themeChoice === item.id ? ' dswb-se-seg-btn--active' : ''}`}
-                  onClick={() => setThemeChoice(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="dswb-se-grp">
-            <span className="dswb-se-label">宽度</span>
-            <div className="dswb-se-seg">
-              {[
-                { w: 480, label: '窄 (480)' },
-                { w: 800, label: '标准 (800)' },
-                { w: 1080, label: '宽 (1080)' },
-              ].map((item) => (
-                <button
-                  key={item.w}
-                  type="button"
-                  className={`dswb-se-seg-btn${width === item.w ? ' dswb-se-seg-btn--active' : ''}`}
-                  onClick={() => setWidth(item.w)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {!isSelectionMode && (
-            <>
-              <label className="dswb-se-check">
-                <input type="checkbox" checked={includeUserInput} onChange={(e) => setIncludeUserInput(e.target.checked)} />
-                用户输入
-              </label>
-              <label className="dswb-se-check">
-                <input type="checkbox" checked={includeTools} onChange={(e) => setIncludeTools(e.target.checked)} />
-                工具调用
-              </label>
-              <label className="dswb-se-check">
-                <input type="checkbox" checked={includeDuration} onChange={(e) => setIncludeDuration(e.target.checked)} />
-                耗时显示
-              </label>
-              <label className="dswb-se-check">
-                <input type="checkbox" checked={renderMermaid} onChange={(e) => setRenderMermaid(e.target.checked)} />
-                Mermaid 渲染
-              </label>
-              <label className="dswb-se-check">
-                <input type="checkbox" checked={includeReasoning} onChange={(e) => setIncludeReasoning(e.target.checked)} />
-                思考过程
-              </label>
-            </>
-          )}
-
-          {isSelectionMode && (
-            <label className="dswb-se-check">
-              <input type="checkbox" checked={renderMermaid} onChange={(e) => setRenderMermaid(e.target.checked)} />
-              Mermaid 渲染
-            </label>
-          )}
+          <button
+            type="button"
+            className="dswb-se-close"
+            aria-label="关闭"
+            title="关闭 (Esc)"
+            onClick={onClose}
+          >
+            <CloseGlyph />
+          </button>
         </div>
 
-        <div className="dswb-se-body">
+        <div ref={bodyRef} className="dswb-se-body">
           {loading ? (
-            <div style={{ padding: 40, color: 'var(--dsw-alias-label-secondary,#94a3b8)' }}>正在加载对话数据…</div>
+            <div className="dswb-se-empty">正在加载对话…</div>
           ) : error ? (
-            <div style={{ padding: 40, color: 'var(--dsw-alias-state-error-primary,#ef4444)' }}>加载失败：{error}</div>
+            <div className="dswb-se-empty dswb-se-empty--err">加载失败：{error}</div>
           ) : (
             <div
-              ref={previewRef}
-              className="dswb-se-preview-host"
-              dangerouslySetInnerHTML={{ __html: previewHtml }}
-            />
+              className="dswb-se-stage"
+              style={fitScale < 1 ? { width: `${Math.round(width * fitScale)}px`, height: scaledHeight ? `${scaledHeight}px` : undefined } : undefined}
+            >
+              <div
+                ref={previewRef}
+                className="dswb-se-preview-host"
+                style={fitScale < 1 ? { width: `${width}px`, transform: `scale(${fitScale})` } : undefined}
+                dangerouslySetInnerHTML={{ __html: previewHtml }}
+              />
+            </div>
           )}
         </div>
 
         <div className="dswb-se-foot">
-          <div className={`dswb-se-status${statusMsg.kind === 'ok' ? ' dswb-se-status--ok' : statusMsg.kind === 'err' ? ' dswb-se-status--err' : ''}`}>
-            {diagramPending ? '正在渲染会话内的 Mermaid / PlantUML 图表…' : statusMsg.text}
-          </div>
-          <div className="dswb-se-btns">
+          <div className="dswb-se-foot-left" ref={optsWrapRef}>
+            <div className="dswb-se-seg dswb-se-seg--icon" role="group" aria-label="主题">
+              {EXPORT_THEME_OPTIONS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`dswb-se-seg-btn${themeChoice === item.id ? ' dswb-se-seg-btn--active' : ''}`}
+                  title={item.label}
+                  aria-label={item.label}
+                  aria-pressed={themeChoice === item.id}
+                  onClick={() => setThemeChoice(item.id)}
+                >
+                  <ThemeGlyph kind={item.id} />
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
-              className="dswb-se-btn"
-              disabled={loading || !!error || exporting || diagramPending}
+              data-dswb-se-opts-trigger="1"
+              className={`dswb-se-btn${optsOpen ? ' dswb-se-btn--active' : ''}`}
+              aria-expanded={optsOpen}
+              aria-haspopup="dialog"
+              onClick={() => setOptsOpen((v) => !v)}
+            >
+              <SlidersGlyph />
+              <span>选项</span>
+              {customOptionCount > 0 && <span className="dswb-se-count">{customOptionCount}</span>}
+            </button>
+
+            {optsOpen && (
+              <div
+                data-dswb-se-opts-popover="1"
+                className="dswb-se-popover"
+                role="dialog"
+                aria-label="导出选项"
+              >
+                <div className="dswb-se-pop-sec">
+                  <div className="dswb-se-pop-row">
+                    <span className="dswb-se-pop-label">宽度</span>
+                    <div className="dswb-se-seg" role="group" aria-label="画布宽度">
+                      {EXPORT_WIDTH_OPTIONS.map((item) => (
+                        <button
+                          key={item.value}
+                          type="button"
+                          className={`dswb-se-seg-btn${width === item.value ? ' dswb-se-seg-btn--active' : ''}`}
+                          onClick={() => setWidth(item.value)}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="dswb-se-pop-row">
+                    <span className="dswb-se-pop-label">格式</span>
+                    <div className="dswb-se-seg" role="group" aria-label="图片格式">
+                      {[EXPORT_FORMAT.PNG, EXPORT_FORMAT.JPG].map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          className={`dswb-se-seg-btn${format === f ? ' dswb-se-seg-btn--active' : ''}`}
+                          onClick={() => setFormat(f)}
+                        >
+                          {f.toUpperCase()}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="dswb-se-pop-sep" />
+
+                <div className="dswb-se-pop-sec">
+                  {!isSelectionMode && (
+                    <>
+                      <SwitchRow label="用户输入" checked={includeUserInput} onToggle={setIncludeUserInput} />
+                      <SwitchRow label="思考过程" checked={includeReasoning} onToggle={setIncludeReasoning} />
+                      <SwitchRow label="工具调用" checked={includeTools} onToggle={setIncludeTools} />
+                      <SwitchRow label="耗时显示" checked={includeDuration} onToggle={setIncludeDuration} />
+                    </>
+                  )}
+                  <SwitchRow label="渲染图表" checked={renderMermaid} onToggle={setRenderMermaid} />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="dswb-se-foot-right">
+            {statusText && (
+              <span
+                className={`dswb-se-status${statusMsg.kind === EXPORT_STATUS.OK ? ' dswb-se-status--ok' : statusMsg.kind === EXPORT_STATUS.ERR ? ' dswb-se-status--err' : ''}`}
+                title={statusText}
+              >
+                {statusText}
+              </span>
+            )}
+            <button
+              type="button"
+              className={`dswb-se-btn${copiedRecently ? ' dswb-se-btn--ok' : ''}`}
+              disabled={actionsDisabled}
               onClick={handleCopy}
             >
-              复制图片
+              {copiedRecently ? <CheckGlyph /> : <CopyGlyph />}
+              <span>{copiedRecently ? '已复制' : '复制图片'}</span>
             </button>
             <button
               type="button"
               className="dswb-se-btn dswb-se-btn--primary"
-              disabled={loading || !!error || exporting || diagramPending}
+              disabled={actionsDisabled}
               onClick={handleDownload}
             >
-              下载 {format.toUpperCase()}
+              <DownloadGlyph />
+              <span>下载 {format.toUpperCase()}</span>
             </button>
           </div>
         </div>
@@ -612,7 +1092,8 @@ export function SessionImageExportController({ resolveSessionId }) {
       }
       const left = Math.max(12, Math.min(window.innerWidth - 150, rect.left + rect.width / 2 - 64))
       const top = rect.top > 48 ? rect.top - 36 : Math.min(window.innerHeight - 40, rect.bottom + 8)
-      setSelectionPill({ text, left, top })
+      const styledText = serializeSelectionRangeToMarkdown(range, text)
+      setSelectionPill({ text: styledText || text, left, top })
     }
 
     const scheduleCheck = () => {
@@ -620,7 +1101,7 @@ export function SessionImageExportController({ resolveSessionId }) {
       timer = setTimeout(updateSelection, 120)
     }
     const onMouseDown = (e) => {
-      if (e.target && e.target.closest && e.target.closest('[data-dswb-sel-export="1"]')) return
+      if (e.target && e.target.closest && e.target.closest(`[${EXPORT_ATTRS.SEL_PILL}="1"]`)) return
       setSelectionPill(null)
     }
     document.addEventListener('mouseup', scheduleCheck)
@@ -659,7 +1140,7 @@ export function SessionImageExportController({ resolveSessionId }) {
           onMouseDown={(e) => e.preventDefault()}
           onClick={handleSelectionExport}
         >
-          <ExportImageGlyph size={13} />
+          <ExportImageGlyph size={14} />
           <span>导出选中为图片</span>
         </button>,
         document.body,
@@ -698,6 +1179,7 @@ export function apply(ctx) {
   }
 
   ctx.effect(() => {
+    ensureStyleInjected()
     const disposeHeader = ctx.slots.inject('conversation.session.header.utilities', () =>
       ctx.slots.register(
         {

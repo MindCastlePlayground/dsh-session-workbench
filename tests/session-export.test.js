@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import { buildSessionExportData, createSessionExportDataBuilder } from '../src/manager/export-data.js'
 import { extractSessionDiagrams, renderSessionExportHtml } from '../src/session-export/render.js'
+import { serializeDomFragmentToMarkdown, serializeSelectionRangeToMarkdown } from '../src/session-export/selection.js'
 import {
   collectVNodes,
   createFakeDomEnv,
@@ -13,6 +14,11 @@ const reactHarness = createReactHarness()
 reactHarness.installGlobals()
 
 const { DiagramsController } = await import('../src/diagrams/client.jsx')
+const {
+  ensureStyleInjected,
+  SessionImageExportModal,
+  TurnExportActionButton,
+} = await import('../src/session-export/client.jsx')
 
 test('buildSessionExportData & streaming builder fold turns, reasoning, tools, and latest title', () => {
   const events = [
@@ -201,6 +207,226 @@ test('DiagramsController mounts interactive portals on Mermaid and PlantUML code
     p0.unmount()
 
     mounted.unmount()
+  } finally {
+    restoreDom()
+  }
+})
+
+test('TurnExportActionButton updates stale injected style and blends cleanly', () => {
+  const dom = createFakeDomEnv()
+  const restoreDom = dom.install()
+
+  try {
+    // Simulate a stale style tag left over from an older plugin version
+    const stale = dom.document.createElement('style')
+    stale.setAttribute('data-dswb-session-export-style', '1')
+    stale.textContent = '/* old css without turn button */'
+    dom.document.head.appendChild(stale)
+
+    const mounted = reactHarness.mount(TurnExportActionButton, { sessionId: 'sess-1', messageId: 'msg-1' }, 'turn-btn')
+    const btn = collectVNodes(mounted.tree, (n) => n && n.type === 'button' && n.props['data-dswb-turn-export'] === '1')[0]
+    assert.ok(btn)
+    assert.equal(btn.props.className, 'dswb-se-turn-btn')
+    assert.ok(stale.textContent.includes('button.dswb-se-turn-btn[data-dswb-turn-export="1"]'))
+    assert.ok(stale.textContent.includes('background:transparent'))
+
+    mounted.unmount()
+  } finally {
+    restoreDom()
+  }
+})
+
+test('SessionImageExportModal uses streamlined progressive-disclosure options popover', () => {
+  const dom = createFakeDomEnv()
+  const restoreDom = dom.install()
+
+  try {
+    ensureStyleInjected()
+    const mounted = reactHarness.mount(
+      SessionImageExportModal,
+      {
+        sessionId: 'sess-sel',
+        initialSelectionText: 'Hello **world**',
+        onClose: () => {},
+      },
+      'export-modal-sel',
+    )
+
+    // No heavy top controls bar; options popover closed by default
+    assert.equal(collectVNodes(mounted.tree, (n) => n && n.props && n.props.className === 'dswb-se-controls').length, 0)
+    assert.equal(collectVNodes(mounted.tree, (n) => n && n.props && n.props['data-dswb-se-opts-popover'] === '1').length, 0)
+
+    const trigger = collectVNodes(mounted.tree, (n) => n && n.props && n.props['data-dswb-se-opts-trigger'] === '1')[0]
+    assert.ok(trigger)
+    assert.equal(trigger.props['aria-expanded'], false)
+
+    // Open options popover
+    trigger.props.onClick()
+    const popover = collectVNodes(mounted.tree, (n) => n && n.props && n.props['data-dswb-se-opts-popover'] === '1')[0]
+    assert.ok(popover)
+
+    // Switch control for Mermaid rendering is on by default
+    const switches = collectVNodes(mounted.tree, (n) => n && typeof n.type === 'function' && n.type.name === 'SwitchRow')
+    assert.equal(switches.length, 1)
+    assert.equal(switches[0].props.checked, true)
+
+    // Toggle off -> custom option count badge appears
+    switches[0].props.onToggle(false)
+    const badges = collectVNodes(mounted.tree, (n) => n && n.props && n.props.className === 'dswb-se-count')
+    assert.equal(badges.length, 1)
+    assert.equal(badges[0].props.children, 1)
+
+    mounted.unmount()
+  } finally {
+    restoreDom()
+  }
+})
+
+test('serializeSelectionRangeToMarkdown preserves code blocks, inline code, tables, lists, blockquotes, and diagrams', () => {
+  const dom = createFakeDomEnv()
+  const restoreDom = dom.install()
+
+  try {
+    const textNode = (s) => ({
+      nodeType: 3,
+      nodeValue: s,
+      textContent: s,
+      childNodes: [],
+      children: [],
+      matches: () => false,
+    })
+    const el = (tag, attrs = {}, children = []) => {
+      const node = dom.document.createElement(tag)
+      node.nodeType = 1
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'className') node.className = v
+        else node.setAttribute(k, v)
+      }
+      for (const ch of children) {
+        if (typeof ch === 'string') node.appendChild(textNode(ch))
+        else node.appendChild(ch)
+      }
+      return node
+    }
+
+    const flow = el('div', { 'data-slot': 'conversation.chat.flow' })
+    const h2 = el('h2', {}, ['部署说明'])
+    const p = el('p', {}, [
+      '先运行 ',
+      el('code', {}, ['npm test']),
+      '，详见 ',
+      el('strong', {}, ['文档']),
+      ' ',
+      el('a', { href: 'https://example.com' }, ['指南']),
+    ])
+
+    // DSH `.md-code-block` with banner Copy button + Shiki `.line` spans + Fiber lang
+    const codeBlock = el('div', { className: 'md-code-block' }, [
+      el('div', { 'data-code-block-banner': 'true' }, [
+        el('span', {}, ['python']),
+        el('button', {}, ['复制']),
+      ]),
+      el('div', { 'data-code-block-content': 'true' }, [
+        el('pre', {}, [
+          el('code', { className: 'language-python' }, [
+            el('span', { className: 'line' }, ['def add(a, b):']),
+            el('span', { className: 'line' }, ['    return a + b']),
+          ]),
+        ]),
+      ]),
+    ])
+    codeBlock.__reactFiber$test = {
+      memoizedProps: { lang: 'python', code: 'def add(a, b):\n    return a + b' },
+    }
+
+    // Mermaid diagram block
+    const mermaidBlock = el('div', { className: 'md-code-block', 'data-dswb-diagram-kind': 'mermaid' }, [
+      el('div', { 'data-dswb-diagram-mount': '1' }, [el('button', {}, ['复制 PNG'])]),
+    ])
+    mermaidBlock.__reactFiber$test = {
+      memoizedProps: { lang: 'mermaid', code: 'graph LR\n  A --> B' },
+    }
+
+    const quote = el('blockquote', {}, [el('p', {}, ['注意备份'])])
+    const ul = el('ul', {}, [el('li', {}, ['步骤一']), el('li', {}, ['步骤二'])])
+    const table = el('table', {}, [
+      el('thead', {}, [el('tr', {}, [el('th', {}, ['名称']), el('th', {}, ['状态'])])]),
+      el('tbody', {}, [el('tr', {}, [el('td', {}, ['API']), el('td', {}, ['正常'])])]),
+    ])
+
+    for (const child of [h2, p, codeBlock, mermaidBlock, quote, ul, table]) {
+      flow.appendChild(child)
+    }
+    dom.document.body.appendChild(flow)
+
+    // 1. Full mixed selection across heading + paragraph + code block + diagram + quote + list + table
+    const fullRange = {
+      commonAncestorContainer: flow,
+      intersectsNode: () => true,
+      cloneContents: () => ({ childNodes: [h2, p, codeBlock, mermaidBlock, quote, ul, table] }),
+    }
+    const md = serializeSelectionRangeToMarkdown(fullRange, 'fallback')
+    assert.ok(md.includes('## 部署说明'))
+    assert.ok(md.includes('`npm test`'))
+    assert.ok(md.includes('**文档**'))
+    assert.ok(md.includes('[指南](https://example.com)'))
+    assert.ok(md.includes('```python\ndef add(a, b):\n    return a + b\n```'))
+    assert.ok(!md.includes('复制'))
+    assert.ok(md.includes('```mermaid\ngraph LR\n  A --> B\n```'))
+    assert.ok(md.includes('> 注意备份'))
+    assert.ok(md.includes('- 步骤一\n- 步骤二'))
+    assert.ok(md.includes('| 名称 | 状态 |\n| --- | --- |\n| API | 正常 |'))
+
+    // Render the serialized Markdown and confirm code card + syntax highlighting + diagram SVG + table appear
+    const diagrams = extractSessionDiagrams([{ text: md }])
+    assert.equal(diagrams.length, 1)
+    assert.equal(diagrams[0].kind, 'mermaid')
+    const html = renderSessionExportHtml(
+      { meta: { id: 'sel' }, items: [] },
+      {
+        theme: 'dark',
+        width: 800,
+        selectionText: md,
+        diagramSvgs: new Map([[diagrams[0].key, '<svg><text>DIAGRAM_RENDERED</text></svg>']]),
+      },
+    )
+    assert.ok(html.includes('<span>python</span>'))
+    assert.ok(html.includes('<pre '))
+    assert.ok(html.includes('<span style="color:'))
+    assert.ok(html.includes('DIAGRAM_RENDERED'))
+    assert.ok(html.includes('<table '))
+    assert.ok(html.includes('<blockquote '))
+
+    // 2. Partial selection INSIDE a code block (commonAncestorContainer is <code>)
+    const innerCodeEl = codeBlock.querySelector('code')
+    const partialCodeRange = {
+      commonAncestorContainer: innerCodeEl,
+      cloneContents: () => ({ childNodes: [el('span', { className: 'line' }, ['    return a + b'])] }),
+    }
+    const partialMd = serializeSelectionRangeToMarkdown(partialCodeRange, 'return a + b')
+    assert.equal(partialMd, '```python\n    return a + b\n```')
+
+    // 3. Code block containing triple backticks uses 4-backtick fence and renders intact
+    const mdCodeBlock = el('div', { className: 'md-code-block' }, [
+      el('div', { 'data-code-block-content': 'true' }, [
+        el('pre', {}, [el('code', { className: 'language-markdown' }, ['```js\nconst x = 1\n```'])]),
+      ]),
+    ])
+    const nestedMd = serializeDomFragmentToMarkdown({ childNodes: [mdCodeBlock] })
+    assert.ok(nestedMd.startsWith('````markdown\n'))
+    assert.ok(nestedMd.endsWith('\n````'))
+    const nestedHtml = renderSessionExportHtml({ meta: { id: 'sel' }, items: [] }, { selectionText: nestedMd })
+    assert.ok(nestedHtml.includes('<span>markdown</span>'))
+    const nestedPlain = nestedHtml.replace(/<[^>]+>/g, '')
+    assert.ok(nestedPlain.includes('```js\nconst x = 1\n```'))
+
+    // 4. Selection inside an inline <code> element preserves inline code formatting
+    const inlineCodeEl = p.querySelector('code')
+    const inlineCodeRange = {
+      commonAncestorContainer: inlineCodeEl,
+      cloneContents: () => ({ childNodes: [textNode('npm test')] }),
+    }
+    assert.equal(serializeSelectionRangeToMarkdown(inlineCodeRange, 'npm test'), '`npm test`')
   } finally {
     restoreDom()
   }

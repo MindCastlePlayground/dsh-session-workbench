@@ -208,15 +208,28 @@ export function extractSessionDiagrams(items) {
   const found = []
   const seen = new Set()
   const list = Array.isArray(items) ? items : []
-  const fenceRe = /```([^\n`]*)\n([\s\S]*?)```/g
 
   for (const item of list) {
     if (!item || typeof item.text !== 'string' || !item.text) continue
-    fenceRe.lastIndex = 0
-    let m
-    while ((m = fenceRe.exec(item.text)) !== null) {
-      const rawLang = (m[1] || '').trim().split(/\s+/)[0] || ''
-      const code = (m[2] || '').replace(/\r\n?/g, '\n').trim()
+    const lines = item.text.replace(/\r\n?/g, '\n').split('\n')
+    let i = 0
+    while (i < lines.length) {
+      const fenceMatch = lines[i].match(/^(`{3,})([^\n`]*)$/)
+      if (!fenceMatch) {
+        i++
+        continue
+      }
+      const fenceLen = fenceMatch[1].length
+      const rawLang = (fenceMatch[2] || '').trim().split(/\s+/)[0] || ''
+      const closeRe = new RegExp(`^\`{${fenceLen},}\\s*$`)
+      const codeLines = []
+      i++
+      while (i < lines.length && !closeRe.test(lines[i])) {
+        codeLines.push(lines[i])
+        i++
+      }
+      if (i < lines.length) i++
+      const code = codeLines.join('\n').trim()
       if (!code) continue
       const kind = normalizeDiagramLang(rawLang) || (!rawLang ? detectDiagramByContent(code) : null)
       if (!kind) continue
@@ -231,9 +244,12 @@ export function extractSessionDiagrams(items) {
 }
 
 function renderInlineMarkdown(text, theme) {
-  // Protect inline code spans first so URLs/asterisks inside `...` aren't mangled
+  // Protect inline code spans first (supports single & multi-backtick spans)
   const codeSpans = []
-  let s = String(text ?? '').replace(/`([^`\n]+)`/g, (_, code) => {
+  let s = String(text ?? '').replace(/(`+)([^\n]+?)\1/g, (_, _ticks, rawCode) => {
+    const code = rawCode.length >= 2 && rawCode.startsWith(' ') && rawCode.endsWith(' ')
+      ? rawCode.slice(1, -1)
+      : rawCode
     const idx = codeSpans.length
     codeSpans.push(
       `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.88em;padding:1.5px 5px;border-radius:4px;background:${theme.inlineCodeBg};color:${theme.inlineCodeText};">${escapeHtml(code)}</code>`,
@@ -282,13 +298,15 @@ function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true
   while (i < lines.length) {
     const line = lines[i]
 
-    // Fenced code block
-    const fenceMatch = line.match(/^```([^\n`]*)$/)
+    // Fenced code block (supports 3+ backticks so nested ``` inside code blocks render cleanly)
+    const fenceMatch = line.match(/^(`{3,})([^\n`]*)$/)
     if (fenceMatch) {
-      const rawLang = (fenceMatch[1] || '').trim().split(/\s+/)[0] || ''
+      const fenceLen = fenceMatch[1].length
+      const rawLang = (fenceMatch[2] || '').trim().split(/\s+/)[0] || ''
+      const closeRe = new RegExp(`^\`{${fenceLen},}\\s*$`)
       const codeLines = []
       i++
-      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+      while (i < lines.length && !closeRe.test(lines[i])) {
         codeLines.push(lines[i])
         i++
       }

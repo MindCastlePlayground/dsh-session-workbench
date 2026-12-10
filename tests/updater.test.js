@@ -7,8 +7,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { Readable } from 'node:stream'
+import http from 'node:http'
 
 import { compareSemver, isNewerVersion, normalizeVersion, parseSemver } from '../src/updater/semver.js'
+import {
+  createProxyFetch,
+  isHostBypassed,
+  parseWindowsProxyServer,
+  parseWindowsRegOutput,
+  resolveProxyForUrl,
+} from '../src/updater/proxy-fetch.js'
 import {
   downloadReleaseAsset,
   fetchLatestRelease,
@@ -499,5 +507,95 @@ test('github: retains .part on download failure, resumes same version via Range,
     assert.equal(fresh.version, '1.17.0')
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('proxy-fetch resolves env vars, NO_PROXY, and Windows WinINET system proxy', async () => {
+  // 1. Env var precedence + NO_PROXY
+  const p1 = await resolveProxyForUrl('https://api.github.com/repos/a/b', {
+    env: { HTTPS_PROXY: 'http://127.0.0.1:5555', NO_PROXY: 'localhost,127.0.0.1,192.168.0.0/16' },
+    readWinProxy: () => ({ enabled: false, server: '', override: '' }),
+  })
+  assert.equal(p1.href, 'http://127.0.0.1:5555/')
+
+  const p2 = await resolveProxyForUrl('https://api.github.com/repos/a/b', {
+    env: { DSWB_UPDATE_PROXY: '127.0.0.1:7890', HTTPS_PROXY: 'http://127.0.0.1:5555' },
+    readWinProxy: () => ({ enabled: false, server: '', override: '' }),
+  })
+  assert.equal(p2.href, 'http://127.0.0.1:7890/')
+
+  assert.equal(isHostBypassed(new URL('http://127.0.0.1:8080/a'), 'localhost,127.*'), true)
+  assert.equal(isHostBypassed(new URL('http://192.168.3.23:8786/'), '192.168.0.0/16'), true)
+  assert.equal(isHostBypassed(new URL('https://api.github.com/'), 'localhost,127.*,192.168.0.0/16'), false)
+
+  // 2. Windows WinINET registry fallback when env vars are absent
+  const reg = parseWindowsRegOutput([
+    'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+    '    ProxyEnable    REG_DWORD    0x1',
+    '    ProxyServer    REG_SZ    127.0.0.1:5555',
+    '    ProxyOverride    REG_SZ    localhost;127.*;<local>',
+  ].join('\r\n'))
+  assert.equal(reg.enabled, true)
+  assert.equal(reg.server, '127.0.0.1:5555')
+
+  const pWin = await resolveProxyForUrl('https://api.github.com/repos/a/b', {
+    env: {},
+    readWinProxy: () => reg,
+  })
+  assert.equal(pWin.href, 'http://127.0.0.1:5555/')
+
+  const pWinBypass = await resolveProxyForUrl('http://localhost:3000/', {
+    env: {},
+    readWinProxy: () => reg,
+  })
+  assert.equal(pWinBypass, null)
+
+  const perProto = parseWindowsProxyServer('http=127.0.0.1:8080;https=127.0.0.1:8443', 'https:')
+  assert.equal(perProto.href, 'http://127.0.0.1:8443/')
+})
+
+test('createProxyFetch routes HTTP requests through proxy and follows redirects', async () => {
+  const seenProxyPaths = []
+  let seenAuthOnFinal = null
+
+  const proxyServer = http.createServer((req, res) => {
+    seenProxyPaths.push(req.url)
+    if (req.url === 'http://origin-a.test/latest') {
+      res.writeHead(302, { Location: 'http://origin-b.test/download.json' })
+      res.end()
+      return
+    }
+    if (req.url === 'http://origin-b.test/download.json') {
+      seenAuthOnFinal = req.headers.authorization || null
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, via: 'proxy' }))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve))
+  const { port } = proxyServer.address()
+
+  try {
+    const pFetch = createProxyFetch({
+      env: { HTTP_PROXY: `http://127.0.0.1:${port}` },
+      readWinProxy: () => ({ enabled: false, server: '', override: '' }),
+    })
+    const res = await pFetch('http://origin-a.test/latest', {
+      headers: { Authorization: 'Bearer secret-token' },
+    })
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.deepEqual(body, { ok: true, via: 'proxy' })
+    assert.deepEqual(seenProxyPaths, [
+      'http://origin-a.test/latest',
+      'http://origin-b.test/download.json',
+    ])
+    // Authorization must be stripped on cross-origin redirect
+    assert.equal(seenAuthOnFinal, null)
+  } finally {
+    await new Promise((resolve) => proxyServer.close(resolve))
   }
 })

@@ -7,6 +7,7 @@
  */
 
 export const INPUT_HISTORY_STORAGE_KEY = 'dswb:input-history:v1'
+export const INPUT_HISTORY_STATE_VERSION = 2
 export const DRAFT_SORT_MODE_KEY = 'dswb:draft-sort-mode:v1'
 export const DSH_CONVERSATION_KEY_PREFIX = 'dsh.conversation.'
 export const DSH_WORKSPACE_VIEW_KEY = 'dsh.workspace.view.v5'
@@ -20,6 +21,10 @@ export const DRAFT_SORT_MODES = Object.freeze({
   RECENCY: 'recency',       // Mode 1: lastInputAt participates as updatedAt in time sorting
   PINNED_GROUP: 'pinned',   // Mode 2: drafting sessions float to top / dedicated group in MessagesView
 })
+
+function hasDraftText(text) {
+  return String(text ?? '').replace(/\u200B/g, '').trim().length > 0
+}
 
 function safeStorage(storage) {
   if (storage && typeof storage.getItem === 'function') return storage
@@ -101,7 +106,7 @@ export function scanNativeDshDrafts(storage) {
       const sid = k.slice(DSH_CONVERSATION_KEY_PREFIX.length)
       if (!sid) continue
       const text = parseDshConversationDraft(st.getItem(k))
-      if (text && text.trim().length > 0) {
+      if (hasDraftText(text)) {
         out.set(sid, text)
       }
     }
@@ -125,40 +130,107 @@ export function pruneHistoryState(state, now = Date.now(), ttlMs = INPUT_HISTORY
         text: e.text.length > MAX_TEXT_LENGTH ? e.text.slice(0, MAX_TEXT_LENGTH) : e.text,
         ts: Number(e.ts),
       }))
-    const lastInputAt = Number.isFinite(rec.lastInputAt)
-      ? Number(rec.lastInputAt)
-      : (entries.length ? entries[entries.length - 1].ts : 0)
-    if (!entries.length && lastInputAt < cutoff) continue
     const cursor = entries.length === 0
       ? -1
       : Math.max(0, Math.min(entries.length - 1, Number.isInteger(rec.cursor) ? rec.cursor : entries.length - 1))
     const currentText = typeof rec.currentText === 'string'
       ? rec.currentText
       : (cursor >= 0 ? entries[cursor].text : '')
-    const hasDraft = currentText.trim().length > 0
+    const hasDraft = hasDraftText(currentText)
+    const lastEntryTs = entries.length ? entries[entries.length - 1].ts : 0
+    const rawLastInputAt = Number.isFinite(rec.lastInputAt) ? Number(rec.lastInputAt) : lastEntryTs
+    const lastInputAt = hasDraft ? (rawLastInputAt > 0 ? rawLastInputAt : lastEntryTs) : 0
+    if (!entries.length && (!hasDraft || lastInputAt < cutoff)) continue
     ranked.push({
       sid,
+      sortTs: Math.max(lastInputAt, lastEntryTs),
       rec: { entries, cursor, lastInputAt, currentText, hasDraft },
     })
   }
 
-  ranked.sort((a, b) => (b.rec.lastInputAt || 0) - (a.rec.lastInputAt || 0))
+  ranked.sort((a, b) => (b.sortTs || 0) - (a.sortTs || 0))
   for (const item of ranked.slice(0, MAX_SESSIONS_STORED)) {
     sessions[item.sid] = item.rec
   }
 
-  return { version: 1, sessions }
+  return { version: INPUT_HISTORY_STATE_VERSION, sessions }
+}
+
+/**
+ * Reconcile persisted history draft flags against live native DSH drafts.
+ * Clears residual `hasDraft` / `lastInputAt` / `currentText` for sessions that
+ * no longer have a non-empty native draft (e.g. during v1 -> v2 upgrade or
+ * after an external clear), while preserving 48-hour undo `entries`.
+ */
+export function reconcileHistoryWithNativeDrafts(state, nativeDrafts, now = Date.now()) {
+  const sessions = state && state.sessions && typeof state.sessions === 'object' ? state.sessions : {}
+  const nativeMap = nativeDrafts instanceof Map ? nativeDrafts : new Map()
+  let changed = false
+  const nextSessions = {}
+
+  for (const [sid, rec] of Object.entries(sessions)) {
+    if (!sid || !rec || typeof rec !== 'object') continue
+    const nativeText = nativeMap.has(sid) ? String(nativeMap.get(sid) ?? '') : ''
+    const hasNativeDraft = hasDraftText(nativeText)
+    if (!hasNativeDraft) {
+      if (rec.hasDraft || rec.lastInputAt !== 0 || rec.currentText !== '') {
+        changed = true
+        nextSessions[sid] = {
+          ...rec,
+          currentText: '',
+          hasDraft: false,
+          lastInputAt: 0,
+        }
+      } else {
+        nextSessions[sid] = rec
+      }
+    } else {
+      const lastEntryTs = Array.isArray(rec.entries) && rec.entries.length > 0
+        ? rec.entries[rec.entries.length - 1].ts
+        : 0
+      const nextLastInputAt = (Number.isFinite(rec.lastInputAt) && rec.lastInputAt > 0)
+        ? rec.lastInputAt
+        : (lastEntryTs || now)
+      if (!rec.hasDraft || rec.currentText !== nativeText || rec.lastInputAt !== nextLastInputAt) {
+        changed = true
+        nextSessions[sid] = {
+          ...rec,
+          currentText: nativeText,
+          hasDraft: true,
+          lastInputAt: nextLastInputAt,
+        }
+      } else {
+        nextSessions[sid] = rec
+      }
+    }
+  }
+
+  if (!changed) return { state, changed: false }
+  return {
+    state: { version: INPUT_HISTORY_STATE_VERSION, sessions: nextSessions },
+    changed: true,
+  }
 }
 
 export function loadHistoryState(storage, now = Date.now(), ttlMs = INPUT_HISTORY_TTL_MS) {
   const st = safeStorage(storage)
-  if (!st) return { version: 1, sessions: {} }
+  if (!st) return { version: INPUT_HISTORY_STATE_VERSION, sessions: {} }
   try {
     const raw = st.getItem(INPUT_HISTORY_STORAGE_KEY)
-    if (!raw) return { version: 1, sessions: {} }
-    return pruneHistoryState(JSON.parse(raw), now, ttlMs)
+    if (!raw) return { version: INPUT_HISTORY_STATE_VERSION, sessions: {} }
+    const parsed = JSON.parse(raw)
+    const rawVersion = Number(parsed && parsed.version) || 0
+    let next = pruneHistoryState(parsed, now, ttlMs)
+    // Upgrade migration (< v2): purge residual draft status & draft timestamps
+    // that no longer correspond to an active native DSH draft, then persist v2.
+    if (rawVersion < INPUT_HISTORY_STATE_VERSION) {
+      const nativeDrafts = scanNativeDshDrafts(st)
+      next = reconcileHistoryWithNativeDrafts(next, nativeDrafts, now).state
+      next = saveHistoryState(next, st, now, ttlMs)
+    }
+    return next
   } catch {
-    return { version: 1, sessions: {} }
+    return { version: INPUT_HISTORY_STATE_VERSION, sessions: {} }
   }
 }
 
@@ -171,7 +243,7 @@ export function saveHistoryState(state, storage, now = Date.now(), ttlMs = INPUT
     } catch {
       // Quota fallback: keep half the sessions
       try {
-        const trimmed = { version: 1, sessions: {} }
+        const trimmed = { version: INPUT_HISTORY_STATE_VERSION, sessions: {} }
         const keys = Object.keys(pruned.sessions).slice(0, Math.max(10, Math.floor(MAX_SESSIONS_STORED / 2)))
         for (const k of keys) trimmed.sessions[k] = pruned.sessions[k]
         st.setItem(INPUT_HISTORY_STORAGE_KEY, JSON.stringify(trimmed))
@@ -190,17 +262,18 @@ export function recordInputSnapshot(state, sessionId, rawText, now = Date.now())
   const sid = String(sessionId || '')
   if (!sid) return { state, changed: false }
   const text = String(rawText ?? '').slice(0, MAX_TEXT_LENGTH)
+  const hasDraft = hasDraftText(text)
   const prev = state.sessions[sid] || { entries: [], cursor: -1, lastInputAt: 0, currentText: '', hasDraft: false }
   const prevEntries = Array.isArray(prev.entries) ? prev.entries : []
   const prevCursor = Number.isInteger(prev.cursor) ? prev.cursor : prevEntries.length - 1
   const currentEntry = prevCursor >= 0 && prevCursor < prevEntries.length ? prevEntries[prevCursor] : null
 
   if (currentEntry && currentEntry.text === text) {
-    const hasDraft = text.trim().length > 0
-    if (prev.hasDraft === hasDraft && prev.currentText === text) {
+    const nextLastInputAt = hasDraft ? (prev.lastInputAt || currentEntry.ts || now) : 0
+    if (prev.hasDraft === hasDraft && prev.currentText === text && prev.lastInputAt === nextLastInputAt) {
       return { state, changed: false }
     }
-    const nextRec = { ...prev, currentText: text, hasDraft }
+    const nextRec = { ...prev, currentText: text, hasDraft, lastInputAt: nextLastInputAt }
     return {
       state: { ...state, sessions: { ...state.sessions, [sid]: nextRec } },
       changed: true,
@@ -210,16 +283,29 @@ export function recordInputSnapshot(state, sessionId, rawText, now = Date.now())
   // Drop redo branch if user typed after undoing
   const base = prevCursor >= 0 ? prevEntries.slice(0, prevCursor + 1) : []
   // Skip recording an initial empty string when history is completely empty
-  if (base.length === 0 && text === '') {
-    return { state, changed: false }
+  if (base.length === 0 && !hasDraft) {
+    if (!prev.hasDraft && !prev.lastInputAt && prev.currentText === '') {
+      return { state, changed: false }
+    }
+    const nextRec = {
+      entries: [],
+      cursor: -1,
+      lastInputAt: 0,
+      currentText: '',
+      hasDraft: false,
+    }
+    return {
+      state: { ...state, sessions: { ...state.sessions, [sid]: nextRec } },
+      changed: true,
+    }
   }
   const nextEntries = [...base, { text, ts: now }].slice(-MAX_ENTRIES_PER_SESSION)
   const nextRec = {
     entries: nextEntries,
     cursor: nextEntries.length - 1,
-    lastInputAt: now,
+    lastInputAt: hasDraft ? now : 0,
     currentText: text,
-    hasDraft: text.trim().length > 0,
+    hasDraft,
   }
   return {
     state: { ...state, sessions: { ...state.sessions, [sid]: nextRec } },
@@ -241,11 +327,13 @@ export function undoInputSnapshot(state, sessionId) {
   if (cursor <= 0) return { state, text: null, changed: false }
   const nextCursor = cursor - 1
   const target = rec.entries[nextCursor]
+  const hasDraft = hasDraftText(target.text)
   const nextRec = {
     ...rec,
     cursor: nextCursor,
     currentText: target.text,
-    hasDraft: target.text.trim().length > 0,
+    hasDraft,
+    lastInputAt: hasDraft ? (Number.isFinite(target.ts) && target.ts > 0 ? target.ts : (rec.lastInputAt || 0)) : 0,
   }
   return {
     state: { ...state, sessions: { ...state.sessions, [sid]: nextRec } },
@@ -268,11 +356,13 @@ export function redoInputSnapshot(state, sessionId) {
   if (cursor >= rec.entries.length - 1) return { state, text: null, changed: false }
   const nextCursor = cursor + 1
   const target = rec.entries[nextCursor]
+  const hasDraft = hasDraftText(target.text)
   const nextRec = {
     ...rec,
     cursor: nextCursor,
     currentText: target.text,
-    hasDraft: target.text.trim().length > 0,
+    hasDraft,
+    lastInputAt: hasDraft ? (Number.isFinite(target.ts) && target.ts > 0 ? target.ts : (rec.lastInputAt || 0)) : 0,
   }
   return {
     state: { ...state, sessions: { ...state.sessions, [sid]: nextRec } },
@@ -291,11 +381,13 @@ export function jumpInputSnapshot(state, sessionId, index) {
     return { state, text: null, changed: false }
   }
   const target = rec.entries[index]
+  const hasDraft = hasDraftText(target.text)
   const nextRec = {
     ...rec,
     cursor: index,
     currentText: target.text,
-    hasDraft: target.text.trim().length > 0,
+    hasDraft,
+    lastInputAt: hasDraft ? (Number.isFinite(target.ts) && target.ts > 0 ? target.ts : (rec.lastInputAt || 0)) : 0,
   }
   return {
     state: { ...state, sessions: { ...state.sessions, [sid]: nextRec } },
@@ -332,7 +424,7 @@ export function buildActiveDraftMap(state, nativeDrafts = null, now = Date.now()
     // If native localStorage has an explicit entry for this session, prefer its live emptiness
     if (nativeMap.has(sid)) {
       const nativeText = nativeMap.get(sid) || ''
-      if (nativeText.trim().length > 0) {
+      if (hasDraftText(nativeText)) {
         out.set(sid, {
           hasDraft: true,
           lastInputAt: rec.lastInputAt || now,
@@ -341,7 +433,7 @@ export function buildActiveDraftMap(state, nativeDrafts = null, now = Date.now()
       }
       continue
     }
-    if (rec.hasDraft && typeof rec.currentText === 'string' && rec.currentText.trim().length > 0) {
+    if (rec.hasDraft && typeof rec.currentText === 'string' && hasDraftText(rec.currentText)) {
       out.set(sid, {
         hasDraft: true,
         lastInputAt: rec.lastInputAt || now,
@@ -351,7 +443,7 @@ export function buildActiveDraftMap(state, nativeDrafts = null, now = Date.now()
   }
 
   for (const [sid, text] of nativeMap.entries()) {
-    if (out.has(sid) || !text || !text.trim()) continue
+    if (out.has(sid) || !hasDraftText(text)) continue
     const rec = sessions[sid]
     out.set(sid, {
       hasDraft: true,
