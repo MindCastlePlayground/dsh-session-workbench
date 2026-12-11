@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icon.png" width="112" height="112" alt="鲸鱼娘探出双对话框的 DSH 会话工作台图标">
+  <img src="assets/icon.png" width="112" height="112" alt="双鲸鱼娘脑电波直连的 DSH 会话工作台图标">
 </p>
 
 <h1 align="center">DSH 会话工作台</h1>
