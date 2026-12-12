@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { preferences, installEngine } from '../src/compaction/host.js'
+import { registerRecall } from '../src/compaction/recall.js'
+import { merge, sentences, collect, extract } from '../src/compaction/anchors.js'
+
+const text = (value) => ({ type: 'text', text: value })
+const user = (id, value) => ({ id, role: 'user', source: { kind: 'user' }, content: [text(value)] })
+const active = { algorithm: 'anchored', recall: true }
+const native = { algorithm: 'native', recall: false }
+
+test('choice belongs to the selected session and the next generation, including after restart', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'dswb-compact-'))
+  const path = join(root, 'settings.sqlite')
+  let db = preferences(path)
+  t.after(() => {
+    db.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const a = { id: 'a', createdAt: 1 },
+    b = { id: 'b', createdAt: 2 }
+  assert.deepEqual(db.get(a), native)
+  db.set(a, active, 10)
+  assert.deepEqual(db.get(a), active)
+  assert.deepEqual(db.get(b), native)
+  assert.deepEqual(db.get({ id: 'c', createdAt: 12 }), active)
+  db.set(b, native, 20)
+  db.close()
+  db = preferences(path)
+  assert.deepEqual(db.get(a), active)
+  assert.deepEqual(db.get({ id: 'c', createdAt: 12 }), active)
+  assert.deepEqual(db.get({ id: 'd', createdAt: 25 }), native)
+  assert.deepEqual(db.get({ ...a, origin: 'subagent' }), native)
+  assert.throws(() => db.set(a, { algorithm: 'unknown', recall: false }))
+})
+
+test('native and optimized compaction share a preset without sharing policy changes', async () => {
+  const cfg = { thresholdRatio: 0.8, headroomTokens: 65536, maxTokens: 65536, modelPolicies: [] }
+  const engine = {
+    config: cfg,
+    summarize() {
+      return 'native'
+    },
+    async compactPressure() {
+      await Promise.resolve()
+      return this.config
+    },
+  }
+  const original = engine.summarize
+  const restore = installEngine(engine, (header) => header)
+  const a = { session: { header: native } },
+    b = { session: { header: { algorithm: 'extract', recall: false } } }
+  const [basic, tuned] = await Promise.all([engine.compactPressure(a), engine.compactPressure(b)])
+  assert.equal(basic, cfg)
+  assert.equal(tuned.headroomTokens, 2048)
+  assert.equal(tuned.maxTokens, 1024)
+  assert.equal(engine.summarize({}, a), 'native')
+  const result = await engine.summarize({ messages: [user(1, '只改 A。')] }, b)
+  assert.equal(result.provider, 'local')
+  assert.match(result.summary[0].text, /只改 A/)
+  assert.doesNotMatch(JSON.stringify(result.summary), /workbench_recall/)
+  restore()
+  assert.equal(engine.summarize, original)
+})
+
+test('corrections affect only referenced sentences, even after checkpoint replay', () => {
+  const a = user(1, '只改 A。不要发布。'),
+    b = user(2, '改成 B。')
+  const users = new Map(sentences(1, a.content[0].text).map((s) => [s.id, s]))
+  const raw = merge('{"add":["1.0","1.1"],"drop":[]}\n进度', { users, pins: new Map() }, 1000)
+  const prior = {
+    id: 3,
+    role: 'user',
+    source: { kind: 'compact-checkpoint' },
+    content: [text('summary'), ...raw.map(text)],
+  }
+  const session = {
+    surface: { nodes: [3, 2] },
+    eventAt: (seq) => ({ type: 'user/message', data: [null, a, b, prior][seq] }),
+    deriveEventMessage: (e) => e.data,
+  }
+  const sources = collect(session, [prior, b])
+  const next = merge('{"add":["2.0"],"drop":[["1.0","2.0"]]}\n继续', sources, 1000).join('')
+  assert.match(next, /不要发布。/)
+  assert.match(next, /改成 B。/)
+  assert.doesNotMatch(next, /只改 A/)
+  assert.throws(() => merge('{"add":["9.0"],"drop":[]}\n继续', sources, 1000), /Unknown/)
+  assert.throws(() => merge('{"add":[],"drop":[["1.1","9.0"]]}\n继续', sources, 1000), /later/)
+  assert.throws(() => extract([a, b], 5), /超出预算/)
+})
+
+test('recall activation, scope, hidden blocks, nested compaction, paged tool evidence and revocation', async () => {
+  let tool,
+    options,
+    enabled = true
+  registerRecall(
+    {
+      tools: {
+        register(t, o) {
+          tool = t
+          options = o
+        },
+      },
+    },
+    () => ({ recall: enabled }),
+  )
+  const events = [
+    { seq: 0, type: 'user/message', data: user(0, 'unrelated') },
+    {
+      seq: 1,
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'reasoning', text: 'secret' }, text('answer')] } },
+    },
+    {
+      seq: 2,
+      type: 'tool/result',
+      surfaceOp: 'append',
+      data: { message: { content: [text('data: sample code')] } },
+    },
+    { seq: 3, type: 'tool/result', sourceEventSeqs: [2], data: { message: { content: [text('pruned')] } } },
+    {
+      seq: 4,
+      type: 'user/message',
+      sourceEventSeqs: [3, 1],
+      data: { source: { kind: 'compact-checkpoint' }, content: [text('summary')] },
+    },
+  ]
+  const session = {
+    header: { id: 's' },
+    surface: { nodes: [4] },
+    snapshotEvents: () => events,
+    eventAt: (i) => events[i],
+  }
+  const runtime = { agent: { session }, signal: new AbortController().signal }
+  const run = (args) => tool.execute(args, runtime)
+  assert.equal(options.when(runtime), true)
+  assert.equal((await run({ query: 'SAMPLE' })).hits[0].seq, 2)
+  assert.equal((await run({ seq: 2, offset: 6, limit: 6 })).text, 'sample')
+  for (const query of ['unrelated', 'secret', 'pruned', 'summary'])
+    assert.deepEqual((await run({ query })).hits, [])
+  await assert.rejects(run({ seq: 1, query: 'answer' }))
+  enabled = false
+  assert.equal(options.when(runtime), false)
+  await assert.rejects(run({ seq: 2 }), /未启用/)
+})

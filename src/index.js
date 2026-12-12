@@ -1,3 +1,4 @@
+import { applyCompaction, compactionServices } from './compaction/host.js'
 import { apply as applyManager, inject as managerServices } from './manager/index.js'
 import { apply as applySearch, inject as searchServices, registerSearchTools } from './search/host.js'
 import { applyCoordination, coordinationServices } from './coordination/index.js'
@@ -30,6 +31,7 @@ export function apply(ctx) {
   ctx.inject(coordinationServices, applyCoordination)
   ctx.inject(projectServices, (services) => applyProjects(services, moves))
   ctx.inject(messageEditServices, applyMessageEdit)
+  ctx.inject(compactionServices, applyCompaction)
   ctx.inject(diagramsServices, applyDiagrams)
   ctx.inject(updaterServices, applyUpdater)
 }

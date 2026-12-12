@@ -1,3 +1,4 @@
+import { applyCompactionClient } from './compaction/client.jsx'
 import React from 'react'
 import { apply as applyManager, inject as managerServices } from './manager/client/index.jsx'
 import { createSearchClient } from './search/client.js'
@@ -20,4 +21,5 @@ export function apply(ctx) {
   applyDiagrams(ctx)
   applySessionImageExport(ctx)
   applyInputHistory(ctx)
+  ctx.inject(['slots', 'remote', 'remote.commands', 'sessions'], applyCompactionClient)
 }
