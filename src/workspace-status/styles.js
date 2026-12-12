@@ -122,10 +122,12 @@ export const BASE_WORKBENCH_CSS = `
 
 .${CLS.SR}{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
 
-${DOM_ATTRS.NATIVE_SCROLLPORT}{overflow:hidden!important;container-type:normal!important;grid-template-rows:8px max-content 2px minmax(0,1fr)!important;align-content:stretch!important}
-${DOM_ATTRS.NATIVE_SCROLLPORT}>div:has(${DOM_ATTRS.NATIVE_HEADER}){min-height:0!important;height:100%!important;display:flex!important;flex-direction:column!important;overflow:hidden!important}
-${DOM_ATTRS.NATIVE_SCROLLPORT}>div:has(${DOM_ATTRS.NATIVE_HEADER})>div{flex:1 1 0%!important;min-height:0!important;max-height:none!important;height:100%!important;display:flex!important;flex-direction:column!important;overflow:hidden!important}
-${DOM_ATTRS.NATIVE_SCROLLPORT} ${DOM_ATTRS.NATIVE_LIST_AREA}{flex:1 1 0%!important;min-height:0!important;overflow-x:hidden!important;overflow-y:auto!important;overflow-anchor:none;overscroll-behavior:contain}
+/* Keep the navigation in place while the tabs, toolbar, sticky project and rows fit.
+   In short windows let DSH scroll the navigation away before scrolling the list. */
+${DOM_ATTRS.NATIVE_SCROLLPORT}:has(${DOM_ATTRS.NATIVE_HEADER}){grid-template-rows:8px max-content 2px minmax(clamp(180px,100%,210px),1fr)!important}
+/* Size the workspace itself, leaving any display:contents slot wrappers intact. */
+${DOM_ATTRS.NATIVE_SCROLLPORT} div:has(>${DOM_ATTRS.NATIVE_HEADER}):has(>${DOM_ATTRS.NATIVE_LIST_AREA}){flex:1 1 0%!important;min-height:0!important;max-height:none!important;height:100%!important}
+${DOM_ATTRS.NATIVE_SCROLLPORT} ${DOM_ATTRS.NATIVE_LIST_AREA}{overflow-anchor:none}
 
 [${DOM_ATTRS.NATIVE_LIST_AREA_ATTR}][${DOM_ATTRS.VIEW}="${DOM_ATTRS.VIEW_MESSAGES}"]>:not([${DOM_ATTRS.MESSAGES_HOST}]){display:none!important}
 [${DOM_ATTRS.NATIVE_LIST_AREA_ATTR}]:not([${DOM_ATTRS.VIEW}="${DOM_ATTRS.VIEW_MESSAGES}"]) [${DOM_ATTRS.MESSAGES_HOST}]{display:none!important}

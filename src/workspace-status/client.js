@@ -527,11 +527,6 @@ export function WorkspaceStatus({
       return undefined
     }
 
-    const scrollport = typeof document !== 'undefined' ? document.querySelector(DOM_ATTRS.NATIVE_SCROLLPORT) : null
-    if (scrollport && scrollport.scrollTop !== 0) {
-      scrollport.scrollTop = 0
-    }
-
     if (header) {
       if (mode === VIEW_MODE.MESSAGES) header.setAttribute(DOM_ATTRS.HEADER_HIDDEN, 'true')
       else header.removeAttribute(DOM_ATTRS.HEADER_HIDDEN)

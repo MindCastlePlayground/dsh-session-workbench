@@ -273,9 +273,18 @@ test('MessagesView renders Running, Waiting, Completed (unread first) and collap
   assert.ok(collectText(toggleBtn).includes('展开已读已完成'))
 })
 
-test('BASE_WORKBENCH_CSS freezes upper sidebar down to listArea and leaves native workspace search untouched', () => {
-  assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-scrollport\]\{[^}]*overflow:hidden!important;container-type:normal!important;grid-template-rows:8px max-content 2px minmax\(0,1fr\)!important/)
-  assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-scrollport\] \[data-sidebar-list-area\]\{[^}]*overflow-y:auto!important/)
+test('sidebar sizes the workspace inside the slot and preserves native scrolling in short windows', () => {
+  const port = '[data-sidebar-scrollport]'
+  const header = '[data-sidebar-workspace-header]'
+  const list = '[data-sidebar-list-area]'
+  const workspace = `${port} div:has(>${header}):has(>${list})`
+  assert.ok(BASE_WORKBENCH_CSS.includes(`${workspace}{flex:1 1 0%!important;min-height:0!important;max-height:none!important;height:100%!important`))
+  assert.ok(!BASE_WORKBENCH_CSS.includes(`${port}>div:has(${header})>div`))
+  assert.match(BASE_WORKBENCH_CSS, /grid-template-rows:8px max-content 2px minmax\(clamp\(\d+px,100%,\d+px\),1fr\)/)
+  assert.doesNotMatch(BASE_WORKBENCH_CSS, /\[data-sidebar-scrollport\][^{}]*\{[^}]*(?:overflow(?:-y)?:hidden|overflow-y:auto!important|container-type:normal)/)
+})
+
+test('message view leaves native workspace search untouched', () => {
   assert.doesNotMatch(BASE_WORKBENCH_CSS, /data-dswb-global-search-host/)
   assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-list-area\]:not\(\[data-dswb-view="messages"\]\) \[data-dswb-messages-host\]\{display:none!important\}/)
   assert.match(BASE_WORKBENCH_CSS, /\[data-sidebar-list-area\]\[data-dswb-view="messages"\] \[data-dswb-messages-host\]\{[^}]*display:flex;flex-direction:column;min-height:100%/)
