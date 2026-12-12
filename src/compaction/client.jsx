@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { readingModes, readingStyles, useReadingTools } from './reading.js'
+import { readingModes, readingStyles, useMessageFolding, useReadingTools } from './reading.js'
 import { ContextPanel, contextStyles } from './context-panel.jsx'
 
 const choices = [
@@ -59,7 +59,8 @@ function Picker({ sessionId, run, ctx }) {
     setOpen(false)
     setDialog({ tab, target })
   }
-  const [view, changeView] = useReadingTools(root, sessionId, show)
+  const folding = useMessageFolding()
+  const [view, changeView] = useReadingTools(root, sessionId, show, folding.enabled)
   useEffect(() => {
     const controller = new AbortController()
     let timer
@@ -253,11 +254,17 @@ function Picker({ sessionId, run, ctx }) {
             <button role="menuitem" onClick={() => show('history')}><span>压缩历史</span><span aria-hidden="true">›</span></button>
             <button role="menuitem" onClick={() => show('trim')}><span>裁剪上下文</span><span aria-hidden="true">›</span></button>
             <hr />
-            <div className="dswb-cp-note">消息显示</div>
-            <div className="dswb-cp-modes">
-              {readingModes.map(([value, title]) => <button key={value} role="menuitemradio"
-                aria-checked={view === value} onClick={() => { changeView(value); close() }}>{title}</button>)}
-            </div>
+            <button type="button" role="menuitemcheckbox" aria-checked={folding.enabled} onClick={folding.toggle}>
+              <span>消息折叠<small>对当前浏览器的所有会话生效</small></span>
+              <span className="dswb-cp-toggle" aria-hidden="true" />
+            </button>
+            {folding.unsaved && <div role="alert">浏览器无法保存设置，本次切换仅在当前会话中生效。</div>}
+            {folding.enabled && (
+              <div className="dswb-cp-modes">
+                {readingModes.map(([value, title]) => <button key={value} role="menuitemradio"
+                  aria-checked={view === value} onClick={() => { changeView(value); close() }}>{title}</button>)}
+              </div>
+            )}
           </div>,
           document.body,
         )}

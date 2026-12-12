@@ -4,16 +4,48 @@ export const readingModes = [
   ['full', '全部展开'], ['fold', '全部折叠'], ['questions', '只看提问'], ['answers', '只看最终回复'],
 ]
 
+const foldingKey = 'dswb-message-folding-v1'
+
+export function useMessageFolding() {
+  const [enabled, setEnabled] = useState(() => {
+    try { return localStorage.getItem(foldingKey) === 'true' } catch { return false }
+  })
+  const [unsaved, setUnsaved] = useState(false)
+  useEffect(() => {
+    function sync(event) {
+      if (event.key !== foldingKey && event.key !== null) return
+      setEnabled(event.newValue === 'true')
+      setUnsaved(false)
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
+  function toggle() {
+    setEnabled(!enabled)
+    try {
+      localStorage.setItem(foldingKey, String(!enabled))
+      setUnsaved(false)
+    } catch {
+      setUnsaved(true)
+    }
+  }
+  return { enabled, toggle, unsaved }
+}
+
 // Only completed turns participate. In particular, leave pending approvals and running tools alone.
-export function useReadingTools(root, sessionId, show) {
+export function useReadingTools(root, sessionId, show, folding) {
   const [mode, setMode] = useState('full')
   const controller = useRef(null)
   const open = useRef(show)
   open.current = show
   useEffect(() => {
+    setMode('full')
     const scope = root.current?.closest('[data-conversation-session]') ??
       Array.from(document.querySelectorAll('[data-conversation-session]')).find(e => e.dataset.conversationSession === sessionId)
     if (!scope || scope.dataset.conversationSession !== sessionId) return
+    // Checkpoint inspection is independent of message folding.
+    const selector = folding ? '[data-chat-flow-key]' :
+      '[data-chat-flow-kind="compaction"],[data-chat-flow-kind="manual-compaction"]'
     const overrides = new Map()
     let current = 'full'
     let scheduled = 0
@@ -34,7 +66,7 @@ export function useReadingTools(root, sessionId, show) {
       scheduled = 0
       for (const el of buttons) if (!el.isConnected) buttons.delete(el)
       const groups = new Map()
-      for (const row of scope.querySelectorAll('[data-chat-flow-key]')) {
+      for (const row of scope.querySelectorAll(selector)) {
         const { chatFlowKind: kind, chatTurn: turn, chatNodeKey: key } = row.dataset
         if (kind === 'compaction' || kind === 'manual-compaction') {
           const el = button(row, 'checkpoint', () => open.current('history', { key }))
@@ -83,7 +115,7 @@ export function useReadingTools(root, sessionId, show) {
     }
     const observer = new MutationObserver(records => {
       if (scheduled || !records.some(r => Array.from([...r.addedNodes, ...r.removedNodes]).some(node =>
-        node.nodeType === 1 && (node.matches('[data-chat-flow-key]') || node.querySelector('[data-chat-flow-key]'))))) return
+        node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector))))) return
       scheduled = requestAnimationFrame(refresh)
     })
     observer.observe(scope, { childList: true, subtree: true })
@@ -101,7 +133,7 @@ export function useReadingTools(root, sessionId, show) {
       for (const row of scope.querySelectorAll('[data-dswb-reading]')) row.removeAttribute('data-dswb-reading')
       controller.current = null
     }
-  }, [root, sessionId])
+  }, [root, sessionId, folding])
   return [mode, value => controller.current?.(value)]
 }
 
