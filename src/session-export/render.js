@@ -287,12 +287,35 @@ function renderInlineMarkdown(text, theme) {
   return s
 }
 
-function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true) {
+// The SVG used for rasterization is a separate document. Resolve the host
+// font tokens here so that both it and the HTML preview use the same metrics.
+function markdownFonts() {
+  const style = typeof document !== 'undefined' && document.body && typeof getComputedStyle === 'function'
+    ? getComputedStyle(document.body) : null
+  const family = "system-ui,-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif"
+  const font = (name, fallback) => escapeHtml(style?.getPropertyValue?.('--dsw-font-markdown-' + name)?.trim() || fallback + ' ' + family)
+  return {
+    base: font('base', '14px/24px'),
+    headings: [font('h1', '700 21px/30px'), font('h2', '700 19px/28px'), font('h3', '700 18px/26px'), font('h4', '600 14px/24px')],
+    table: font('table', '13px/22px'),
+    tableHead: font('table-head', '600 13px/22px'),
+  }
+}
+
+function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid, fonts) {
   const src = String(markdown ?? '').replace(/\r\n?/g, '\n')
   if (!src.trim()) return ''
 
   const lines = src.split('\n')
   const htmlParts = []
+  let previous = ''
+  const addBlock = (html, kind = 'body') => {
+    const gap = !previous ? 0
+      : previous === 'rule' || kind === 'rule' || kind === 'section' ? 32
+        : previous === 'minor' && kind === 'list' ? 8 : 16
+    htmlParts.push(`<div style="padding-top:${gap}px;">${html}</div>`)
+    previous = kind
+  }
   let i = 0
 
   while (i < lines.length) {
@@ -321,16 +344,16 @@ function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true
 
       if (renderedSvg) {
         const cleanSvg = ensureSvgXmlns(renderedSvg)
-        htmlParts.push(
-          `<div style="margin:12px 0;padding:14px;border-radius:10px;background:${theme.diagramBg};border:1px solid ${theme.codeBorder};text-align:center;overflow:hidden;">`
+        addBlock(
+          `<div style="margin:0;padding:14px;border-radius:10px;background:${theme.diagramBg};border:1px solid ${theme.codeBorder};text-align:center;overflow:hidden;">`
           + `<div style="display:inline-block;max-width:100%;">${cleanSvg}</div>`
           + `</div>`,
         )
       } else {
         const langLabel = escapeHtml(rawLang || 'code')
         const highlighted = highlightCodeToHtml(code, rawLang, theme)
-        htmlParts.push(
-          `<div style="margin:12px 0;border-radius:10px;overflow:hidden;border:1px solid ${theme.codeBorder};background:${theme.codeBg};">`
+        addBlock(
+          `<div style="margin:0;border-radius:10px;overflow:hidden;border:1px solid ${theme.codeBorder};background:${theme.codeBg};">`
           + `<div style="padding:6px 12px;background:${theme.codeHeaderBg};border-bottom:1px solid ${theme.codeBorder};font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:${theme.textSecondary};display:flex;align-items:center;justify-content:space-between;"><span>${langLabel}</span></div>`
           + `<pre style="margin:0;padding:12px 14px;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.58;color:${theme.codeText};white-space:pre-wrap;word-break:break-word;"><code>${highlighted}</code></pre>`
           + `</div>`,
@@ -347,7 +370,7 @@ function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true
 
     // Horizontal rule
     if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
-      htmlParts.push(`<hr style="border:none;border-top:1px solid ${theme.divider};margin:14px 0;" />`)
+      addBlock(`<hr style="border:none;border-top:1px solid ${theme.divider};margin:0;" />`, 'rule')
       i++
       continue
     }
@@ -356,10 +379,10 @@ function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true
     const headingMatch = line.match(/^(#{1,6})\s+(.+)$/)
     if (headingMatch) {
       const level = headingMatch[1].length
-      const sizes = [20, 17.5, 15.5, 14.5, 13.5, 13]
-      const sz = sizes[level - 1] || 14
-      htmlParts.push(
-        `<div style="font-size:${sz}px;font-weight:650;line-height:1.4;margin:${level <= 2 ? '16px 0 8px' : '12px 0 6px'};color:${theme.text};">${renderInlineMarkdown(headingMatch[2], theme)}</div>`,
+      const font = fonts.headings[Math.min(level, 4) - 1]
+      addBlock(
+        `<div style="font:${font};color:${theme.text};">${renderInlineMarkdown(headingMatch[2], theme)}</div>`,
+        level <= 3 ? 'section' : 'minor',
       )
       i++
       continue
@@ -372,8 +395,8 @@ function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true
         qLines.push(lines[i].replace(/^>\s?/, ''))
         i++
       }
-      htmlParts.push(
-        `<blockquote style="margin:10px 0;padding:8px 14px;border-left:3px solid ${theme.blockquoteBorder};background:${theme.blockquoteBg};border-radius:0 8px 8px 0;color:${theme.textSecondary};font-size:13.5px;line-height:1.6;">${qLines.map((l) => renderInlineMarkdown(l, theme)).join('<br/>')}</blockquote>`,
+      addBlock(
+        `<blockquote style="margin:0;padding:0 0 0 14px;border-left:2px solid ${theme.blockquoteBorder};background:${theme.blockquoteBg};border-radius:0 8px 8px 0;color:${theme.textSecondary};font:inherit;">${qLines.map((l) => renderInlineMarkdown(l, theme)).join('<br/>')}</blockquote>`,
       )
       continue
     }
@@ -388,12 +411,12 @@ function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true
         rows.push(splitRow(lines[i]))
         i++
       }
-      const thHtml = headers.map((h) => `<th style="padding:7px 11px;border:1px solid ${theme.tableBorder};background:${theme.tableHeaderBg};text-align:left;font-weight:600;color:${theme.text};">${renderInlineMarkdown(h, theme)}</th>`).join('')
+      const thHtml = headers.map((h) => `<th style="padding:10px 16px;border:1px solid ${theme.tableBorder};background:${theme.tableHeaderBg};text-align:left;font:${fonts.tableHead};color:${theme.text};">${renderInlineMarkdown(h, theme)}</th>`).join('')
       const trHtml = rows.map((row) => (
-        `<tr>${headers.map((_, idx) => `<td style="padding:7px 11px;border:1px solid ${theme.tableBorder};color:${theme.text};">${renderInlineMarkdown(row[idx] || '', theme)}</td>`).join('')}</tr>`
+        `<tr>${headers.map((_, idx) => `<td style="padding:10px 16px;border:1px solid ${theme.tableBorder};color:${theme.text};">${renderInlineMarkdown(row[idx] || '', theme)}</td>`).join('')}</tr>`
       )).join('')
-      htmlParts.push(
-        `<div style="margin:12px 0;overflow-x:auto;"><table style="border-collapse:collapse;width:100%;font-size:13px;line-height:1.5;"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>`,
+      addBlock(
+        `<div style="margin:0;overflow-x:auto;"><table style="border-collapse:collapse;width:100%;font:${fonts.table};table-layout:fixed;"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>`,
       )
       continue
     }
@@ -405,8 +428,8 @@ function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true
         items.push(lines[i].replace(/^\s*[-*+]\s+/, ''))
         i++
       }
-      htmlParts.push(
-        `<ul style="margin:8px 0;padding-left:22px;line-height:1.65;">${items.map((it) => `<li style="margin:3px 0;">${renderInlineMarkdown(it, theme)}</li>`).join('')}</ul>`,
+      addBlock(
+        `<ul style="margin:0;padding-left:18px;">${items.map((it, index) => `<li style="margin:${index ? 6 : 0}px 0 0;">${renderInlineMarkdown(it, theme)}</li>`).join('')}</ul>`, 'list',
       )
       continue
     }
@@ -418,8 +441,8 @@ function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true
         items.push(lines[i].replace(/^\s*\d+\.\s+/, ''))
         i++
       }
-      htmlParts.push(
-        `<ol style="margin:8px 0;padding-left:22px;line-height:1.65;">${items.map((it) => `<li style="margin:3px 0;">${renderInlineMarkdown(it, theme)}</li>`).join('')}</ol>`,
+      addBlock(
+        `<ol style="margin:0;padding-left:18px;">${items.map((it, index) => `<li style="margin:${index ? 6 : 0}px 0 0;">${renderInlineMarkdown(it, theme)}</li>`).join('')}</ol>`, 'list',
       )
       continue
     }
@@ -439,11 +462,17 @@ function renderMarkdownBlocks(markdown, theme, diagramSvgs, renderMermaid = true
       pLines.push(lines[i])
       i++
     }
-    if (pLines.length) {
-      htmlParts.push(
-        `<p style="margin:8px 0;line-height:1.7;word-break:break-word;">${pLines.map((l) => renderInlineMarkdown(l, theme)).join('<br/>')}</p>`,
-      )
+    // A malformed heading or code fence may fail its parser above.
+    if (!pLines.length) {
+      addBlock(`<p style="margin:0;">${escapeHtml(lines[i++])}</p>`)
+      continue
     }
+    addBlock(
+      `<p style="margin:0;line-height:inherit;word-break:break-word;">${pLines.map((line, index) => {
+        const hardBreak = index < pLines.length - 1 && /(?: {2,}|\\)$/.test(line)
+        return renderInlineMarkdown(hardBreak ? line.replace(/(?: {2,}|\\)$/, '') : line, theme) + (hardBreak ? '<br/>' : '')
+      }).join('\n')}</p>`,
+    )
   }
   return htmlParts.join('')
 }
@@ -482,6 +511,7 @@ export function filterItemsForTurn(items, turnNumber) {
 export function renderSessionExportHtml(data, options = {}) {
   const themeName = options.theme === 'dark' ? 'dark' : 'light'
   const theme = THEMES[themeName]
+  const fonts = markdownFonts()
   const width = Number.isFinite(options.width) && options.width >= 360 ? Math.round(options.width) : 800
   const includeUserInput = options.includeUserInput === true
   const includeTools = options.includeTools === true
@@ -505,8 +535,8 @@ export function renderSessionExportHtml(data, options = {}) {
 
   if (selectionHtml || selectionText) {
     const inner = selectionHtml
-      ? `<div style="font-size:14px;line-height:1.7;color:${theme.text};word-break:break-word;">${selectionHtml}</div>`
-      : `<div style="font-size:14px;color:${theme.text};">${renderMarkdownBlocks(selectionText, theme, diagramSvgs, renderMermaid)}</div>`
+      ? `<div style="font:inherit;color:${theme.text};word-break:break-word;">${selectionHtml}</div>`
+      : `<div style="font:inherit;color:${theme.text};">${renderMarkdownBlocks(selectionText, theme, diagramSvgs, renderMermaid, fonts)}</div>`
     bodyBlocks.push(inner)
   } else {
     const allItems = Array.isArray(data && data.items) ? data.items : []
@@ -521,8 +551,8 @@ export function renderSessionExportHtml(data, options = {}) {
           : ''
         bodyBlocks.push(
           `<div style="display:flex;justify-content:flex-end;margin:14px 0 18px;">`
-          + `<div style="max-width:85%;padding:10px 16px;border-radius:16px;background:${theme.userBubbleBg};border:1px solid ${theme.userBubbleBorder};font-size:14px;line-height:1.65;color:${theme.text};word-break:break-word;">`
-          + `${renderMarkdownBlocks(item.text, theme, diagramSvgs, renderMermaid)}${imgNote}`
+          + `<div style="max-width:85%;padding:10px 16px;border-radius:16px;background:${theme.userBubbleBg};border:1px solid ${theme.userBubbleBorder};font:inherit;color:${theme.text};word-break:break-word;">`
+          + `<div style="white-space:pre-wrap;">${escapeHtml(item.text || '')}</div>${imgNote}`
           + `</div>`
           + `</div>`,
         )
@@ -536,10 +566,10 @@ export function renderSessionExportHtml(data, options = {}) {
             + `${escapeHtml(item.reasoning).replace(/\n/g, '<br/>')}`
             + `</div>`
           : ''
-        const textHtml = item.text ? renderMarkdownBlocks(item.text, theme, diagramSvgs, renderMermaid) : ''
+        const textHtml = item.text ? renderMarkdownBlocks(item.text, theme, diagramSvgs, renderMermaid, fonts) : ''
         if (!reasoningHtml && !textHtml) continue
         bodyBlocks.push(
-          `<div style="margin:10px 0 16px;font-size:14px;color:${theme.text};">`
+          `<div style="margin:10px 0 16px;font:inherit;color:${theme.text};">`
           + reasoningHtml
           + textHtml
           + `</div>`,
@@ -578,7 +608,7 @@ export function renderSessionExportHtml(data, options = {}) {
   }
 
   return (
-    `<div style="box-sizing:border-box;width:${width}px;padding:24px 28px;background:${theme.pageBg};color:${theme.text};font-family:system-ui,-apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;-webkit-font-smoothing:antialiased;">`
+    `<div style="box-sizing:border-box;width:${width}px;padding:24px 28px;background:${theme.pageBg};color:${theme.text};font:${fonts.base};overflow-wrap:anywhere;-webkit-font-smoothing:antialiased;">`
     + bodyBlocks.join('')
     + `</div>`
   )
@@ -614,6 +644,7 @@ export async function rasterizeElementToImageBlob(element, options = {}) {
   const requestedScale = Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 2
   const background = options.background || (options.theme === 'dark' ? '#151517' : '#ffffff')
 
+  if (element.ownerDocument?.fonts) await element.ownerDocument.fonts.ready
   const rect = element.getBoundingClientRect ? element.getBoundingClientRect() : { width: 800, height: 600 }
   const width = Math.max(1, Math.ceil(element.scrollWidth || rect.width || 800))
   const height = Math.max(1, Math.ceil(element.scrollHeight || rect.height || 600))

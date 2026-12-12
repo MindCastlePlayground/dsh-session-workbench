@@ -108,6 +108,7 @@ function createMarkdownFold(out, header, options) {
         }
 
         if (type === 'user/message') {
+          if (data.source?.kind && data.source.kind !== 'user') continue
           const blocks = blocksOf(data.content)
           const text = textFromBlocks(blocks)
           const images = imageCountOf(blocks)

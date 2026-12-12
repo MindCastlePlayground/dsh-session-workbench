@@ -1163,6 +1163,16 @@ export function resolveBranchPointAnchor(point, order, nodes) {
     }
   }
 
+  // Tree navigation targets the input, including turns inherited from a parent.
+  if (point.treeTurn && wantTurn !== null) {
+    for (const key of order) {
+      const node = getNode(key)
+      if (chatNodeTurn(node) === wantTurn && (node.kind === 'user' || node.kind === 'turn-trigger')) {
+        return { nodeKey: String(node.key || key), confidence: 'turn-input' }
+      }
+    }
+  }
+
   // 2) 经过后端校验的原生 turn/end 轮次尾部（匹配该轮最后一个 assistant-step）
   if (wantTurn !== null) {
     let lastAssistant = null

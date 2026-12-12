@@ -355,6 +355,8 @@ export function installBranchPointsIntegration(ctx, {
         recordIndex: Number.isSafeInteger(point.recordIndex) ? point.recordIndex : null,
         turn: Number.isSafeInteger(point.turn) ? point.turn : null,
         messageId: typeof point.messageId === 'string' && point.messageId ? point.messageId : null,
+        treeTurn: point.treeTurn === true,
+        opening: point.treeTurn === true,
         requestedAt: Date.now(),
         loadRequested: false,
       }
@@ -363,11 +365,13 @@ export function installBranchPointsIntegration(ctx, {
       store.pendingJump = null
     }
 
+    const request = store.pendingJump
     let opened = false
     try {
       const res = await openSessionById(targetId, parentSessionId)
       if (res === 'ok') opened = true
     } catch (e) { /* fall through to uiWorkspace fallback */ }
+    if (request && store.pendingJump !== request) return
     if (!opened) {
       try {
         const ui = ctx.get('uiWorkspace')
@@ -388,6 +392,12 @@ export function installBranchPointsIntegration(ctx, {
       if (loadThroughSeq(targetId, point.atSeq) && store.pendingJump && store.pendingJump.sessionId === targetId) {
         store.pendingJump.loadRequested = true
       }
+    }
+    // DSH restores the previous scroll position while opening the chat.
+    // Wait for the session switch before landing on the requested turn.
+    if (request?.opening && store.pendingJump === request) {
+      store.pendingJump = { ...request, opening: false }
+      emit()
     }
   }
 
@@ -632,7 +642,7 @@ export function installBranchPointsIntegration(ctx, {
     // Complete pending cross-session jump to the exact shared branch message.
     useEffect(() => {
       const pending = store.pendingJump
-      if (!sid || !pending || pending.sessionId !== sid) return undefined
+      if (!sid || !pending || pending.opening || pending.sessionId !== sid) return undefined
       if (Date.now() - pending.requestedAt > 15000) {
         if (store.pendingJump === pending) store.pendingJump = null
         return undefined
@@ -642,24 +652,30 @@ export function installBranchPointsIntegration(ctx, {
       let rafId = 0
       let retryTimer = null
       let attempts = 0
+      const giveUp = () => {
+        if (store.pendingJump !== pending) return
+        store.pendingJump = null
+        if (pending.treeTurn) notify?.(`未能定位到第 ${pending.turn} 轮，请检查该轮记录是否可见`, 'err')
+      }
+      const timeout = setTimeout(giveUp, 15000 - (Date.now() - pending.requestedAt))
 
       const tryScroll = (nodeKey) => {
-        if (cancelled) return
+        if (cancelled || store.pendingJump !== pending) return
         if (scrollToAnchoredNode(nodeKey)) {
           if (store.pendingJump === pending) store.pendingJump = null
           return
         }
         attempts += 1
-        if (attempts < 30 && typeof requestAnimationFrame === 'function') {
+        if (attempts < 120 && typeof requestAnimationFrame === 'function') {
           rafId = requestAnimationFrame(() => tryScroll(nodeKey))
-        } else if (store.pendingJump === pending) {
-          store.pendingJump = null
-        }
+        } else giveUp()
       }
 
       const resolved = resolveBranchPointAnchor(pending, order, nodes)
       if (resolved && resolved.nodeKey) {
-        tryScroll(resolved.nodeKey)
+        if (pending.treeTurn && typeof requestAnimationFrame === 'function') {
+          rafId = requestAnimationFrame(() => tryScroll(resolved.nodeKey))
+        } else tryScroll(resolved.nodeKey)
       } else if (Number.isSafeInteger(pending.atSeq) && !pending.loadRequested) {
         const triggerLoad = (triesLeft) => {
           if (cancelled || store.pendingJump !== pending) return
@@ -678,6 +694,7 @@ export function installBranchPointsIntegration(ctx, {
         cancelled = true
         if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
         if (retryTimer) clearTimeout(retryTimer)
+        clearTimeout(timeout)
       }
     }, [sid, order, nodes, store.pendingJump])
 
@@ -1169,4 +1186,10 @@ export function installBranchPointsIntegration(ctx, {
       ),
     'dsm: branch-points assistant-actions seat',
   )
+  return {
+    openBranch: (node, turn) => handleOpenChild(node, null, turn ? {
+      turn: turn.turn, messageId: turn.messageId, atSeq: turn.startSeq ?? 0, treeTurn: true,
+    } : null),
+    pendingFor: sid => store.pendingJump?.treeTurn && store.pendingJump.sessionId === sid,
+  }
 }

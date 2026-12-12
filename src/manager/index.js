@@ -14,6 +14,7 @@ import { homedir } from 'node:os'
 import { rewriteFrame0CwdInMemory, scanZstdFrames } from './zstd-frame.js'
 import { createSessionMarkdownBuilder } from './markdown.js'
 import { createSessionExportDataBuilder } from './export-data.js'
+import { createSessionTransfer, importSessionTransfer } from './session-transfer.js'
 import { createStarIndex } from './star-index.js'
 import { createTagIndex } from './tag-index.js'
 import { createSavedFilters } from './saved-filters.js'
@@ -88,13 +89,15 @@ function createLimiter(max) {
   }
 }
 
-async function readJsonBody(req) {
+const MAX_TRANSFER_BYTES = 128 * 1024 * 1024
+
+async function readJsonBody(req, maxBytes = 1 << 20) {
   const chunks = []
   let total = 0
   for await (const chunk of req) {
     chunks.push(chunk)
     total += chunk.length
-    if (total > 1 << 20) return null
+    if (total > maxBytes) return null
   }
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -1716,7 +1719,7 @@ export function apply(ctx) {
     for (const id of missing) {
       const entry = entryById.get(id)
       const header = entry && entry.header ? entry.header : null
-      const title = projectionTitleOf(live, id) || (isLiveSession(live, id) ? null : cachedTitleOfHeader(header))
+      const title = projectionTitleOf(live, id) || authorityTitleCache.get(id) || (isLiveSession(live, id) ? null : cachedTitleOfHeader(header))
       // 只信非空字符串：null = 未知（cell 可能还没折叠），继续往下走。
       if (title == null) { unresolved.push(id); continue }
       const meta = {
@@ -2000,6 +2003,7 @@ export function apply(ctx) {
     const refineWanted = []
     let emptyStore = null
     try { emptyStore = await emptyIndex.entries() } catch (e) { emptyStore = null }
+    const agents = ctx.get('agents')
     const nowTs = Date.now()
     for (const entry of entries) {
       const id = String(entry.id)
@@ -2009,9 +2013,9 @@ export function apply(ctx) {
       let verdict = null
       // 实时活跃会话检查：刚发完首条消息的会话在内存里已有 turn/start 或 user/message，
       // 磁盘 sizeBytes 或 emptyScanCache 可能尚未刷新；绝不把活跃/有内容的会话判空。
-      const liveSession = ctx.sessions && typeof ctx.sessions.get === 'function' ? ctx.sessions.get(id) : null
+      const liveSession = sessions?.get?.(id)
       if (liveSession) {
-        const liveAgent = ctx.agents && typeof ctx.agents.get === 'function' ? ctx.agents.get(id) : null
+        const liveAgent = agents?.get?.(id)
         if (liveAgent && liveAgent.status === 'running') {
           verdict = false
         } else if (typeof liveSession.snapshotEvents === 'function') {
@@ -2338,6 +2342,94 @@ export function apply(ctx) {
     return task
   }
 
+  async function syncForkFamilyIndex(visible, live, readFull) {
+    const readIdentity = async (id, row) => {
+      const isSeeded = row.header.isSeeded === true
+      const liveSession = row.session || live?.get?.(id)
+      if (liveSession && typeof liveSession.snapshotEvents === 'function') {
+        const identity = extractForkIdentity(liveSession.snapshotEvents(), {
+          isSeeded,
+          inheritedEventCount: Number.isSafeInteger(liveSession.inheritedEventCount) ? liveSession.inheritedEventCount : 0,
+        })
+        return { ...identity, fingerprint: row.fingerprint, updatedAt: Date.now() }
+      }
+      if (persistence.kind === 'session-handle') {
+        try {
+          const events = []
+          let sawContent = false
+          const summary = await persistence.inspectSession(id, {
+            chunkSize: 32,
+            onEvents: (batch, { total, handle }) => {
+              for (const ev of batch) {
+                events.push(ev)
+                if (!sawContent && (
+                  (ev?.type === 'user/message' && typeof ev.data?.id === 'string' && ev.data.id) ||
+                  (ev?.type === 'assistant/message' && typeof ev.data?.message?.id === 'string' && ev.data.message.id)
+                )) {
+                  sawContent = true
+                }
+              }
+              if (!isSeeded && sawContent) return false
+              if (isSeeded) {
+                const need = (Number.isSafeInteger(handle?.inheritedEventCount) ? handle.inheritedEventCount : 0) + 1
+                if (total >= need && (sawContent || need <= 1)) return false
+              }
+            },
+          })
+          if (events.length > 0) {
+            const identity = extractForkIdentity(events, {
+              isSeeded,
+              inheritedEventCount: summary.inheritedEventCount,
+            })
+            return { ...identity, fingerprint: row.fingerprint, updatedAt: Date.now() }
+          }
+        } catch { /* fall back to readFull */ }
+      }
+      const log = await readFull(id)
+      const identity = extractForkIdentity(log?.events ?? [], {
+        isSeeded,
+        inheritedEventCount: Number.isSafeInteger(log?.inheritedEventCount) ? log.inheritedEventCount : 0,
+      })
+      return { ...identity, fingerprint: row.fingerprint, updatedAt: Date.now() }
+    }
+
+    // Incrementally sync only new or previously-empty sessions into the persisted fork-family index.
+    const persisted = await forkFamilyIndex.entries()
+    const indexById = { ...persisted }
+    const needIndex = []
+    for (const [id, row] of visible.entries()) {
+      const isSeeded = row.header.isSeeded === true
+      if (!forkEntryUsable(indexById[id], { isSeeded, fingerprint: row.fingerprint })) {
+        needIndex.push([id, row])
+      }
+    }
+    if (needIndex.length) {
+      const freshBatch = {}
+      for (let offset = 0; offset < needIndex.length; offset += 8) {
+        const batch = await Promise.all(needIndex.slice(offset, offset + 8).map(async ([id, row]) => {
+          try {
+            return [id, await readIdentity(id, row)]
+          } catch {
+            return null
+          }
+        }))
+        for (const pair of batch) {
+          if (!pair) continue
+          indexById[pair[0]] = pair[1]
+          freshBatch[pair[0]] = pair[1]
+        }
+      }
+      if (Object.keys(freshBatch).length) {
+        try { await forkFamilyIndex.merge(freshBatch) } catch { /* cache write best-effort */ }
+      }
+    }
+    const staleIndexIds = Object.keys(persisted).filter((id) => !visible.has(id))
+    if (staleIndexIds.length) {
+      try { await forkFamilyIndex.remove(staleIndexIds) } catch { /* prune best-effort */ }
+    }
+    return indexById
+  }
+
   async function computeSessionBranchPoints(sid) {
     const live = ctx.get('sessions')
     const query = ctx.get('sessionQuery')
@@ -2447,90 +2539,7 @@ export function apply(ctx) {
       return readFull(id)
     }
 
-    const readIdentity = async (id, row) => {
-      const isSeeded = row.header.isSeeded === true
-      const liveSession = row.session || live?.get?.(id)
-      if (liveSession && typeof liveSession.snapshotEvents === 'function') {
-        const identity = extractForkIdentity(liveSession.snapshotEvents(), {
-          isSeeded,
-          inheritedEventCount: Number.isSafeInteger(liveSession.inheritedEventCount) ? liveSession.inheritedEventCount : 0,
-        })
-        return { ...identity, fingerprint: row.fingerprint, updatedAt: Date.now() }
-      }
-      if (persistence.kind === 'session-handle') {
-        try {
-          const events = []
-          let sawContent = false
-          const summary = await persistence.inspectSession(id, {
-            chunkSize: 32,
-            onEvents: (batch, { total, handle }) => {
-              for (const ev of batch) {
-                events.push(ev)
-                if (!sawContent && (
-                  (ev?.type === 'user/message' && typeof ev.data?.id === 'string' && ev.data.id) ||
-                  (ev?.type === 'assistant/message' && typeof ev.data?.message?.id === 'string' && ev.data.message.id)
-                )) {
-                  sawContent = true
-                }
-              }
-              if (!isSeeded && sawContent) return false
-              if (isSeeded) {
-                const need = (Number.isSafeInteger(handle?.inheritedEventCount) ? handle.inheritedEventCount : 0) + 1
-                if (total >= need && (sawContent || need <= 1)) return false
-              }
-            },
-          })
-          if (events.length > 0) {
-            const identity = extractForkIdentity(events, {
-              isSeeded,
-              inheritedEventCount: summary.inheritedEventCount,
-            })
-            return { ...identity, fingerprint: row.fingerprint, updatedAt: Date.now() }
-          }
-        } catch { /* fall back to readFull */ }
-      }
-      const log = await readFull(id)
-      const identity = extractForkIdentity(log?.events ?? [], {
-        isSeeded,
-        inheritedEventCount: Number.isSafeInteger(log?.inheritedEventCount) ? log.inheritedEventCount : 0,
-      })
-      return { ...identity, fingerprint: row.fingerprint, updatedAt: Date.now() }
-    }
-
-    // Incrementally sync only new or previously-empty sessions into the persisted fork-family index.
-    const persisted = await forkFamilyIndex.entries()
-    const indexById = { ...persisted }
-    const needIndex = []
-    for (const [id, row] of visible.entries()) {
-      const isSeeded = row.header.isSeeded === true
-      if (!forkEntryUsable(indexById[id], { isSeeded, fingerprint: row.fingerprint })) {
-        needIndex.push([id, row])
-      }
-    }
-    if (needIndex.length) {
-      const freshBatch = {}
-      for (let offset = 0; offset < needIndex.length; offset += 8) {
-        const batch = await Promise.all(needIndex.slice(offset, offset + 8).map(async ([id, row]) => {
-          try {
-            return [id, await readIdentity(id, row)]
-          } catch {
-            return null
-          }
-        }))
-        for (const pair of batch) {
-          if (!pair) continue
-          indexById[pair[0]] = pair[1]
-          freshBatch[pair[0]] = pair[1]
-        }
-      }
-      if (Object.keys(freshBatch).length) {
-        try { await forkFamilyIndex.merge(freshBatch) } catch { /* cache write best-effort */ }
-      }
-    }
-    const staleIndexIds = Object.keys(persisted).filter((id) => !visible.has(id))
-    if (staleIndexIds.length) {
-      try { await forkFamilyIndex.remove(staleIndexIds) } catch { /* prune best-effort */ }
-    }
+    const indexById = await syncForkFamilyIndex(visible, live, readFull)
 
     const ownRow = visible.get(sid)
     const ownHeader = ownRow.header
@@ -2699,6 +2708,7 @@ export function apply(ctx) {
     const trash = await readTrashStore()
     const hidden = new Set([...(trash.purgedSessionIds ?? []), ...(trash.items ?? []).map(item => item.sessionId)])
     const visible = new Map()
+    const fullLogReads = new Map()
     const collect = (header, session, sizeBytes = null) => {
       if (!header || !header.id || header.origin === 'subagent' || hidden.has(header.id)) return
       const id = String(header.id)
@@ -2745,25 +2755,34 @@ export function apply(ctx) {
     }
 
     const readFull = async (id) => {
-      const liveSession = live?.get?.(id)
-      if (liveSession && typeof liveSession.snapshotEvents === 'function') {
-        return {
-          session: liveSession.header,
-          inheritedEventCount: Number.isSafeInteger(liveSession.inheritedEventCount) ? liveSession.inheritedEventCount : 0,
-          events: [...liveSession.snapshotEvents()],
+      const key = String(id)
+      if (fullLogReads.has(key)) return fullLogReads.get(key)
+      const task = (async () => {
+        const liveSession = live?.get?.(id)
+        if (liveSession && typeof liveSession.snapshotEvents === 'function') {
+          return {
+            session: liveSession.header,
+            inheritedEventCount: Number.isSafeInteger(liveSession.inheritedEventCount) ? liveSession.inheritedEventCount : 0,
+            events: [...liveSession.snapshotEvents()],
+          }
         }
+        if (query?.readSession) {
+          try {
+            return await query.readSession(id)
+          } catch { /* fall back to persistence */ }
+        }
+        return persistence.readSession(id, 0)
+      })()
+      fullLogReads.set(key, task)
+      try { return await task } catch (error) {
+        fullLogReads.delete(key)
+        throw error
       }
-      if (query?.readSession) {
-        try {
-          return await query.readSession(id)
-        } catch { /* fall back to persistence */ }
-      }
-      return persistence.readSession(id, 0)
     }
 
     // 2. Also include native seeded forks sharing the same first content message ID.
-    const persisted = await forkFamilyIndex.entries()
-    const ownEntry = persisted[sid] || null
+    const indexById = await syncForkFamilyIndex(visible, live, readFull)
+    const ownEntry = indexById[sid] || null
     let targetFirstMsgId = ownEntry?.firstMsgId || null
     if (!targetFirstMsgId) {
       try {
@@ -2777,7 +2796,7 @@ export function apply(ctx) {
       } catch { /* best-effort */ }
     }
     if (targetFirstMsgId) {
-      for (const [id, entry] of Object.entries(persisted)) {
+      for (const [id, entry] of Object.entries(indexById)) {
         if (familyIds.size >= TREE_FAMILY_LIMIT) break
         if (!visible.has(id) || familyIds.has(id)) continue
         if (entry && entry.firstMsgId === targetFirstMsgId) {
@@ -2962,16 +2981,12 @@ export function apply(ctx) {
           if (!titlesSvc || typeof titlesSvc.refresh !== 'function') {
             return json(res, { ok: false, code: 'unavailable', error: '当前环境暂不支持重新生成会话标题' }, 409)
           }
-          let session = ctx.sessions && typeof ctx.sessions.get === 'function' ? ctx.sessions.get(sid) : null
-          if (!session && ctx.agents && typeof ctx.agents.resume === 'function') {
-            try {
-              const agent = await ctx.agents.resume(sid)
-              if (agent && agent.session) session = agent.session
-            } catch (e) { /* fall through */ }
-          }
-          if (!session) {
-            return json(res, { ok: false, code: 'not-live', error: '会话未加载，无法重新生成标题' }, 404)
-          }
+          requireSessionId(sid)
+          const live = ctx.get('sessions')?.get?.(sid)
+          const resolved = live ? null : await ctx.get('sessionController')?.resolveAgent?.(sid)
+          if (resolved?.error) throw resolved.error
+          const session = live ?? resolved?.agent?.session
+          if (!session) return json(res, { ok: false, code: 'not-live', error: '会话未加载，无法重新生成标题' }, 404)
           const accepted = await titlesSvc.refresh(session)
           if (!accepted || !accepted.title) {
             return json(res, { ok: false, code: 'no-input', error: '当前会话暂无可用于生成标题的对话内容' }, 409)
@@ -3489,6 +3504,68 @@ export function apply(ctx) {
     // offset/length 有界切片），流式渲染 Markdown，客户端断开即取消（signal），
     // 并受全局并发闸约束——大日志不再一次性整本驻留内存。
     const exportLimiter = createLimiter(2)
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/export-session',
+      handler: async (req, res) => {
+        try {
+          const url = new URL(req.url, 'http://localhost')
+          const sid = requireSessionId(url.searchParams.get('sessionId'))
+          const events = []
+          const summary = await exportLimiter(() => persistence.inspectSession(sid, { onEvents: (batch) => { events.push(...batch) } }))
+          if (!summary || !summary.meta) {
+            const error = new Error('无法读取该会话的日志')
+            error.status = 404
+            throw error
+          }
+          const archive = JSON.stringify(createSessionTransfer(summary.meta, events, summary.inheritedEventCount))
+          if (Buffer.byteLength(archive) > MAX_TRANSFER_BYTES) {
+            return json(res, { ok: false, error: '会话超过 128 MiB，请使用原始日志 ZIP 保存' }, 413)
+          }
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'content-disposition': `attachment; filename="dsh-session-${encodeURIComponent(sid)}.json"`,
+            'cache-control': 'no-store',
+          })
+          res.end(archive)
+        } catch (e) {
+          json(res, { ok: false, code: e && e.code, error: String((e && e.message) || e) }, errorStatus(e))
+        }
+      },
+    }))
+
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/import-session',
+      handler: async (req, res) => {
+        try {
+          if (req.method !== 'POST') return json(res, { ok: false, error: '请通过 POST 导入会话' }, 405)
+          if (!/^application\/json\b/i.test(req.headers?.['content-type'] || '')) {
+            return json(res, { ok: false, error: '请提交 JSON 格式的会话档案' }, 415)
+          }
+          // Allow for the workspace path and request wrapper around the file.
+          const body = await readJsonBody(req, MAX_TRANSFER_BYTES + 65536)
+          if (!body) return json(res, { ok: false, code: 'DSM_TRANSFER_BODY_INVALID', error: '会话档案请求无效或超过大小限制' }, 400)
+          const permissions = ctx.get('permissionPresets')
+          const preset = permissions?.defaultPreset
+          const spec = preset ? permissions.resolve(preset) : undefined
+          const imported = await importSessionTransfer({
+            archive: body.archive,
+            workspacePath: body.workspacePath,
+            workspaceRegistry: w,
+            sessionPersistence: sp,
+            permissionDefaults: { preset, sandbox: spec?.sandbox, approval: spec?.approval },
+          })
+          metaCache.invalidate(imported.sessionId)
+          const title = body.archive.events.findLast(event => event.type === 'session/title')?.data?.title
+          if (typeof title === 'string' && title.trim()) authorityTitleCache.set(imported.sessionId, title)
+          json(res, { ok: true, ...imported })
+        } catch (e) {
+          json(res, { ok: false, code: e && e.code, error: String((e && e.message) || e) }, errorStatus(e))
+        }
+      },
+    }))
+
     disposers.push(registerRoute({
       kind: 'exact',
       path: '/archived-sessions/export-md',

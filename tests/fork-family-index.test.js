@@ -10,6 +10,7 @@ import {
   forkEntryUsable,
   normalizeEntry,
 } from '../src/manager/fork-family-index.js'
+import { buildForkFamilyTree, extractSessionTurns } from '../src/manager/fork-family-tree.js'
 
 let root
 
@@ -37,6 +38,84 @@ test('extractForkIdentity extracts immutable firstMsgId and canonical cuts', () 
   assert.equal(id.rawCut, 5)
   assert.equal(id.canonicalCut, 4)
   assert.deepEqual(id.allCuts, [4])
+})
+
+test('native forks at the same cut remain siblings under their earlier source', () => {
+  const sourceEvents = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'assistant/message', data: { turn: 1, message: { id: 'shared' } } },
+    { seq: 2, type: 'turn/end', data: { turn: 1 } },
+  ]
+  const forkEvents = (turn, messageId) => [
+    ...sourceEvents,
+    { seq: 3, type: 'session/end-seed', data: { inherited: true } },
+    { seq: 4, type: 'turn/start', data: { turn } },
+    { seq: 5, type: 'assistant/message', data: { turn, message: { id: messageId } } },
+    { seq: 6, type: 'turn/end', data: { turn } },
+  ]
+  const tree = buildForkFamilyTree([
+    { id: 'source', createdAt: 1, events: sourceEvents },
+    { id: 'fork-a', createdAt: 2, isSeeded: true, inheritedEventCount: 3, events: forkEvents(2, 'a') },
+    { id: 'fork-b', createdAt: 3, isSeeded: true, inheritedEventCount: 3, events: forkEvents(2, 'b') },
+  ], 'fork-b')
+  assert.equal(tree.root.id, 'source')
+  assert.deepEqual(tree.root.children.map((child) => child.id), ['fork-a', 'fork-b'])
+  assert.equal(tree.root.children.every((child) => child.children.length === 0), true)
+})
+
+test('deleted explicit parent is represented by a virtual root and keeps all siblings', () => {
+  const shared = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'assistant/message', data: { turn: 1, message: { id: 'shared' } } },
+    { seq: 2, type: 'turn/end', data: { turn: 1 } },
+  ]
+  const child = (id, messageId) => [
+    ...shared,
+    { seq: 3, type: 'user/message', data: { id: `prompt-${messageId}`, content: `prompt ${messageId}` } },
+    { seq: 4, type: 'turn/start', data: { turn: 2 } },
+    { seq: 5, type: 'assistant/message', data: { turn: 2, message: { id: messageId } } },
+    { seq: 6, type: 'turn/end', data: { turn: 2 } },
+  ]
+  const tree = buildForkFamilyTree([
+    { id: 'child-a', parentSession: 'deleted-parent', inheritedEventCount: 3, events: child('child-a', 'a') },
+    { id: 'child-b', parentSession: 'deleted-parent', inheritedEventCount: 3, events: child('child-b', 'b') },
+  ], 'child-a')
+  assert.equal(tree.root.virtual, true)
+  assert.equal(tree.root.missingSessionId, 'deleted-parent')
+  assert.deepEqual(tree.root.children.map((node) => node.id), ['child-a', 'child-b'])
+  assert.equal(tree.root.children[0].forkTurn, 1)
+  assert.deepEqual(tree.root.children[0].ownTurns.map((turn) => turn.turn), [2])
+  assert.equal(tree.root.children[0].ownTurns[0].messageId, 'prompt-a')
+  assert.equal(tree.root.children[0].ownTurns[0].preview, 'prompt a')
+  assert.equal(tree.root.children[0].ownTurns[0].startSeq, 3)
+  assert.equal(tree.root.children[0].ownTurns[0].endSeq, 6)
+  assert.equal(tree.stats.sessionCount, 2)
+})
+
+test('turn summaries retain real user message IDs from user/message and inbox splices', () => {
+  const direct = extractSessionTurns([
+    { seq: 0, type: 'user/message', timestamp: 1, data: { id: 'user-id', content: 'hello' } },
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'turn/end', data: { turn: 1 } },
+  ])
+  assert.equal(direct[0].messageId, 'user-id')
+  assert.equal(direct[0].startSeq, 0)
+  assert.equal(direct[0].endSeq, 2)
+  assert.equal(direct[0].preview, 'hello')
+
+  const spliced = extractSessionTurns([
+    { seq: 7, type: 'agent/inbox/spliced', timestamp: 2, data: { inserted: [{ id: 'splice-id', content: 'spliced prompt' }] } },
+    { seq: 8, type: 'turn/start', data: { turn: 2 } },
+    { seq: 9, type: 'user/message', data: { id: 'splice-id', source: { kind: 'user' }, content: 'spliced prompt' } },
+    { seq: 10, type: 'user/message', data: { id: 'ctx', source: { kind: 'runtime-context' }, content: 'environment' } },
+    { seq: 11, type: 'turn/end', data: { turn: 2 } },
+    { seq: 12, type: 'user/message', data: { id: 'cut', source: { kind: 'compact-checkpoint' }, content: 'summary' } },
+  ])
+  assert.equal(spliced.length, 1)
+  assert.equal(spliced[0].messageId, 'splice-id')
+  assert.equal(spliced[0].startSeq, 7)
+  assert.equal(spliced[0].endSeq, 11)
+  assert.equal(spliced[0].preview, 'spliced prompt')
 })
 
 test('forkEntryUsable reuses resolved entries across appends and invalidates grown empty entries', () => {
@@ -176,7 +255,14 @@ test('branch-points persists fork-family index and skips unrelated sessions on s
     return { status, body: JSON.parse(text) }
   }
 
-  // First call: incrementally indexes all 22 sessions using bounded persistence.open (0 query.readSession calls!).
+  // A cold tree request seeds the identity index and still finds the native fork.
+  const coldTree = await call('/archived-sessions/fork-family-tree', { sessionId: 'fork-1' })
+  assert.equal(coldTree.status, 200)
+  assert.equal(coldTree.body.root.id, 'src-1')
+  assert.deepEqual(coldTree.body.root.children.map((child) => child.id), ['fork-1'])
+  queryReads = 0
+
+  // First branch-points call reuses the identity index seeded by the cold tree request.
   const first = await call('/archived-sessions/branch-points', { sessionId: 'fork-1' })
   assert.equal(first.status, 200)
   assert.equal(first.body.points.length, 1)
@@ -208,4 +294,12 @@ test('branch-points persists fork-family index and skips unrelated sessions on s
   assert.equal(third.status, 200)
   assert.deepEqual(third.body.points[0].children.map((c) => c.id).sort(), ['fork-1', 'fork-2'])
   assert.equal(openReads - readsBeforeThird, 3, 'newly created fork was already indexed via session/created hook')
+
+  logs.blank = { inheritedEventCount: 0, events: [{ seq: 0, type: 'session/title', data: { title: 'Blank' } }] }
+  snapshots.push({ header: { id: 'blank', cwd: stateDir, createdAt: 4, isSeeded: false, delegationDepth: 0 }, sizeBytes: 100 })
+  const readsBeforeBlankTree = queryReads
+  const blankTree = await call('/archived-sessions/fork-family-tree', { sessionId: 'blank' })
+  assert.equal(blankTree.status, 200)
+  assert.equal(blankTree.body.root.id, 'blank')
+  assert.equal(queryReads - readsBeforeBlankTree, 1, 'cold target log is full-read once even when it has no content identity')
 })

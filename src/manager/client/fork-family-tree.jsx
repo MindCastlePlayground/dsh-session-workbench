@@ -21,6 +21,7 @@ const VIEW_SLOT_ID = 'dswb-fork-family-tree'
 const STYLE_ATTR = 'data-dswb-fft-style'
 const API_URL = '/archived-sessions/fork-family-tree'
 const FOLD_THRESHOLD = 3
+const PAGE_SIZE = 4
 const UNLOAD_DELAY_MS = 8000
 
 const BRANCH_PALETTE = [
@@ -89,18 +90,32 @@ const FORK_TREE_CSS = `
 .dswb-fft-viewport:active{cursor:grabbing}
 .dswb-fft-stage{position:relative;transform-origin:0 0;transition:transform .16s ease}
 .dswb-fft-svg{position:absolute;inset:0;pointer-events:none;overflow:visible}
+.dswb-fft-host *{box-sizing:border-box}
+.dswb-fft-host :focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#5b7cfa);outline-offset:2px}
+.dswb-fft-jump{display:flex;align-items:center;gap:6px;flex:none}
+.dswb-fft-jump input{width:66px;padding:0 5px;height:28px;color:inherit;font:inherit;font-variant-numeric:tabular-nums;background:var(--dsw-alias-bg-base,transparent);border:1px solid var(--dsw-alias-border-l2,#8885);border-radius:6px}
+@media(max-width:640px){.dswb-fft-footer{flex-wrap:wrap;gap:6px}.dswb-fft-preview-text{flex-basis:100%!important}.dswb-fft-host .dswb-fft-btn{min-height:32px}.dswb-fft-tb-right{gap:4px}}
 .dswb-fft-node{position:absolute;box-sizing:border-box;user-select:none}
-.dswb-fft-branch-card{display:flex;align-items:center;gap:6px;width:100%;height:100%;padding:0 10px;border-radius:9px;border:1px solid var(--fft-border);background:var(--dsw-alias-bg-layer-1,#161b26);box-shadow:0 2px 10px rgba(0,0,0,.14);color:var(--dsw-alias-label-primary,inherit);cursor:pointer;transition:transform .14s ease,box-shadow .14s ease,border-color .14s ease;overflow:hidden}
+.dswb-fft-branch-card{position:relative;display:flex;flex-direction:column;justify-content:center;gap:3px;width:100%;height:100%;padding:6px 10px 6px 13px;border-radius:10px;border:1px solid var(--fft-border);background:var(--dsw-alias-bg-layer-1,#161b26);box-shadow:0 2px 10px rgba(0,0,0,.12);color:var(--dsw-alias-label-primary,inherit);cursor:pointer;transition:transform .14s ease,box-shadow .14s ease,border-color .14s ease;overflow:hidden;text-align:left}
 .dswb-fft-branch-card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3.5px;background:var(--fft-stroke)}
-.dswb-fft-branch-card:hover{transform:translateY(-1px);box-shadow:0 5px 16px rgba(0,0,0,.22)}
-.dswb-fft-branch-card.is-current{background:color-mix(in srgb,var(--fft-stroke) 12%,var(--dsw-alias-bg-layer-1,#161b26));box-shadow:0 0 0 1.5px var(--fft-stroke),0 6px 18px rgba(0,0,0,.22)}
+.dswb-fft-branch-card:hover{transform:translateY(-1px);box-shadow:0 5px 16px rgba(0,0,0,.2)}
+.dswb-fft-branch-card.is-current{background:color-mix(in srgb,var(--fft-stroke) 12%,var(--dsw-alias-bg-layer-1,#161b26));box-shadow:0 0 0 1.5px var(--fft-stroke),0 6px 18px rgba(0,0,0,.2)}
 .dswb-fft-branch-card.is-selected{outline:2px solid var(--dsw-alias-state-business-primary,#5b7cfa);outline-offset:1px}
-.dswb-fft-branch-title{flex:1;min-width:0;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:2px}
+.dswb-fft-branch-top{display:flex;align-items:center;gap:5px;min-width:0;width:100%}
+.dswb-fft-branch-idx{flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;font-weight:700;padding:0 5px;height:16px;line-height:16px;border-radius:4px;background:var(--fft-tint);color:var(--fft-text);border:.5px solid var(--fft-border)}
+.dswb-fft-branch-title{flex:1;min-width:0;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dswb-fft-branch-meta{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#8b95a7);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .dswb-fft-cur-tag{flex:none;font-size:10px;font-weight:600;padding:1px 5px;border-radius:4px;background:var(--dsw-alias-state-business-primary,#5b7cfa);color:var(--dsw-alias-label-on-color,#fff)}
-.dswb-fft-fork-hub{display:flex;align-items:center;justify-content:center;width:100%;height:100%;border-radius:999px;border:2px solid var(--fft-stroke);background:color-mix(in srgb,var(--fft-stroke) 16%,var(--dsw-alias-bg-layer-1,#161b26));color:var(--dsw-alias-label-primary,inherit);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:700;cursor:pointer;transition:transform .14s ease,box-shadow .14s ease}
-.dswb-fft-fork-hub:hover{transform:scale(1.06);box-shadow:0 0 0 4px color-mix(in srgb,var(--fft-stroke) 20%,transparent)}
-.dswb-fft-fork-hub.is-selected{box-shadow:0 0 0 3px var(--dsw-alias-state-business-primary,#5b7cfa)}
-.dswb-fft-fanout-badge{position:absolute;top:-19px;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:10px;font-weight:600;padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--fft-stroke) 22%,var(--dsw-alias-bg-layer-1,#161b26));border:.5px solid var(--fft-border);color:var(--fft-text);pointer-events:none}
+.dswb-fft-fork-card{position:relative;display:flex;flex-direction:column;justify-content:center;gap:3px;width:100%;height:100%;padding:5px 9px;border-radius:10px;border:1.5px solid var(--fft-stroke);background:color-mix(in srgb,var(--fft-stroke) 10%,var(--dsw-alias-bg-layer-1,#161b26));color:var(--dsw-alias-label-primary,inherit);cursor:pointer;transition:transform .14s ease,box-shadow .14s ease,border-color .14s ease;overflow:hidden;text-align:left}
+.dswb-fft-fork-card:hover{transform:translateY(-1px);box-shadow:0 4px 14px color-mix(in srgb,var(--fft-stroke) 22%,transparent)}
+.dswb-fft-fork-card.is-selected{box-shadow:0 0 0 2.5px var(--dsw-alias-state-business-primary,#5b7cfa)}
+.dswb-fft-fork-top{display:flex;align-items:center;justify-content:space-between;gap:5px;width:100%}
+.dswb-fft-fork-turn{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;font-weight:700;color:var(--fft-text)}
+.dswb-fft-fork-pill{appearance:none;display:inline-flex;align-items:center;gap:3px;font-size:10px;font-weight:600;padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--fft-stroke) 20%,var(--dsw-alias-bg-layer-1,#161b26));border:.5px solid var(--fft-border);color:var(--fft-text);cursor:pointer;font-variant-numeric:tabular-nums;line-height:1.3}
+.dswb-fft-fork-pill:hover{background:color-mix(in srgb,var(--fft-stroke) 30%,var(--dsw-alias-bg-layer-1,#161b26))}
+.dswb-fft-fork-prev{font-size:11px;line-height:1.3;color:var(--dsw-alias-label-primary,inherit);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}
+.dswb-fft-fork-group{position:absolute;border-radius:12px;border:1px dashed color-mix(in srgb,var(--fft-stroke) 32%,transparent);background:color-mix(in srgb,var(--fft-stroke) 4%,transparent);pointer-events:none;box-sizing:border-box}
+.dswb-fft-fork-group-lbl{position:absolute;top:-9px;left:12px;padding:0 6px;border-radius:4px;background:var(--dsw-alias-bg-base,#111520);color:var(--fft-text);font-size:10px;font-weight:600;letter-spacing:.01em;font-variant-numeric:tabular-nums}
 .dswb-fft-turn-card{display:flex;flex-direction:column;justify-content:center;gap:2px;width:100%;height:100%;padding:5px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.24));background:var(--dsw-alias-bg-layer-1,#161b26);color:var(--dsw-alias-label-primary,inherit);cursor:pointer;transition:border-color .14s ease,transform .14s ease,background-color .14s ease;overflow:hidden;text-align:left}
 .dswb-fft-turn-card:hover{border-color:var(--fft-stroke);transform:translateY(-1px)}
 .dswb-fft-turn-card.is-selected{border-color:var(--dsw-alias-state-business-primary,#5b7cfa);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 26%,transparent)}
@@ -110,11 +125,11 @@ const FORK_TREE_CSS = `
 /* Multi-card stacked deck fold visual */
 .dswb-fft-stack{position:relative;width:100%;height:100%;cursor:pointer;border:none;background:transparent;padding:0;text-align:left;color:inherit;font:inherit}
 .dswb-fft-stack-layer{position:absolute;inset:0;border-radius:9px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.28));background:var(--dsw-alias-bg-layer-2,#1c2231);pointer-events:none;transition:transform .22s cubic-bezier(.22,1,.36,1),opacity .22s ease}
-.dswb-fft-stack-layer.back2{transform:translate(8px,6px) rotate(1.6deg);opacity:.52}
-.dswb-fft-stack-layer.back1{transform:translate(4px,3px) rotate(.8deg);opacity:.78}
-.dswb-fft-stack:hover .dswb-fft-stack-layer.back2{transform:translate(12px,8px) rotate(2.6deg);opacity:.72}
-.dswb-fft-stack:hover .dswb-fft-stack-layer.back1{transform:translate(6px,4px) rotate(1.3deg);opacity:.92}
-.dswb-fft-stack-top{position:relative;z-index:2;display:flex;flex-direction:column;justify-content:space-between;width:100%;height:100%;padding:6px 10px;border-radius:9px;border:1px solid color-mix(in srgb,var(--fft-stroke) 42%,var(--dsw-alias-border-l2,rgba(128,128,128,.3)));background:var(--dsw-alias-bg-layer-1,#161b26);box-shadow:0 3px 10px rgba(0,0,0,.18);transition:transform .2s cubic-bezier(.22,1,.36,1),border-color .16s ease}
+.dswb-fft-stack-layer.back2{transform:translateY(6px) scaleX(.9);opacity:.65}
+.dswb-fft-stack-layer.back1{transform:translateY(3px) scaleX(.95)}
+.dswb-fft-stack:hover .back2{transform:translateY(8px) scaleX(.88)}
+.dswb-fft-stack:hover .back1{transform:translateY(4px) scaleX(.94)}
+.dswb-fft-stack-top{position:relative;z-index:2;display:flex;flex-direction:column;justify-content:space-between;width:100%;height:100%;padding:6px 10px 7px;gap:3px;border-radius:9px;border:1px solid color-mix(in srgb,var(--fft-stroke) 42%,var(--dsw-alias-border-l2,rgba(128,128,128,.3)));background:var(--dsw-alias-bg-layer-1,#161b26);box-shadow:0 2px 6px rgba(0,0,0,.07);transition:transform .2s cubic-bezier(.22,1,.36,1),border-color .16s ease}
 .dswb-fft-stack:hover .dswb-fft-stack-top{transform:translate(-1px,-2px);border-color:var(--fft-stroke)}
 .dswb-fft-stack-top-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .dswb-fft-stack-range{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;font-weight:600;color:var(--fft-text)}
@@ -124,9 +139,9 @@ const FORK_TREE_CSS = `
 /* Expanded envelope + staggered card unfold animation */
 @keyframes dswb-fft-envelope-in{from{opacity:0;transform:scaleX(.86)}to{opacity:1;transform:scaleX(1)}}
 @keyframes dswb-fft-card-unfold{from{opacity:0;transform:translateX(-16px) scale(.92)}to{opacity:1;transform:translateX(0) scale(1)}}
-.dswb-fft-expanded{position:relative;width:100%;height:100%;padding:20px 10px 8px;border-radius:11px;border:1px dashed var(--fft-border);background:color-mix(in srgb,var(--fft-stroke) 6%,transparent);display:flex;align-items:center;gap:8px;transform-origin:left center;animation:dswb-fft-envelope-in .22s cubic-bezier(.22,1,.36,1) both;box-sizing:border-box}
+.dswb-fft-expanded{position:relative;width:100%;height:100%;padding:26px 10px 8px;border-radius:11px;border:1px dashed var(--fft-border);background:color-mix(in srgb,var(--fft-stroke) 6%,transparent);display:flex;align-items:center;gap:8px;transform-origin:left center;animation:dswb-fft-envelope-in .22s cubic-bezier(.22,1,.36,1) both;box-sizing:border-box}
 .dswb-fft-expanded-hdr{position:absolute;top:3px;left:10px;right:8px;display:flex;align-items:center;justify-content:space-between;font-size:10px;color:var(--fft-text)}
-.dswb-fft-collapse-btn{appearance:none;border:.5px solid var(--fft-border);background:var(--dsw-alias-bg-layer-1,#161b26);color:var(--fft-text);border-radius:4px;padding:0 6px;height:16px;font-size:10px;line-height:1;cursor:pointer}
+.dswb-fft-collapse-btn{appearance:none;border:.5px solid var(--fft-border);background:var(--dsw-alias-bg-layer-1,#161b26);color:var(--fft-text);border-radius:4px;padding:0 6px;height:20px;font-size:11px;line-height:1;cursor:pointer}
 .dswb-fft-collapse-btn:hover{background:var(--fft-tint)}
 .dswb-fft-unfold-item{width:132px;height:44px;flex:none;animation:dswb-fft-card-unfold .26s cubic-bezier(.22,1,.36,1) both}
 
@@ -179,33 +194,48 @@ export function segmentBranchTurns(sessionId, ownTurns, forkTurnsSet, foldThresh
 
 const LAYOUT = {
   PAD_X: 28,
-  PAD_Y: 36,
+  PAD_Y: 32,
   ROW_HEIGHT: 86,
-  BRANCH_W: 166,
-  BRANCH_H: 40,
-  TURN_W: 132,
-  TURN_H: 44,
-  STACK_W: 164,
+  GROUP_GAP_Y: 16,
+  GROUP_PAD_TOP: 14,
+  GROUP_PAD_BOTTOM: 10,
+  GROUP_PAD_X: 12,
+  BRANCH_W: 204,
+  BRANCH_H: 48,
+  TURN_W: 136,
+  TURN_H: 46,
+  STACK_W: 178,
   STACK_H: 50,
-  FORK_W: 40,
-  FORK_H: 40,
-  EXPANDED_H: 72,
+  FORK_W: 156,
+  FORK_H: 48,
+  EXPANDED_H: 80,
   EXPANDED_CARD_STEP: 140,
   EXPANDED_PAD_X: 22,
-  GAP_X: 30,
-  FORK_BRANCH_GAP_X: 52,
+  GAP_X: 28,
+  TRUNK_OFFSET_X: 22,
+  FORK_BRANCH_GAP_X: 44,
+  ELBOW_RADIUS: 12,
 }
 
 /**
- * Compute deterministic 2D coordinates for all branches, segments, and Bezier
- * edges so arbitrary fan-out (4+ branches per node) never overlaps.
+ * Compute deterministic, crossing-free 2D coordinates for all branches, segments,
+ * multi-branch fork groups, and metro-rail bus edges.
+ *
+ * Key properties for single-turn multi-branch clarity:
+ * - Fork points render as rich preview cards with a clean bottom trunk exit.
+ * - Multiple fork points on the same branch lay out rightmost-first so vertical
+ *   bus rails NEVER cross sibling branch cards or horizontal connectors.
+ * - Single-turn multi-branch siblings (fanout >= 2) share one vertical metro-rail
+ *   trunk framed in a subtle group lane with `#1/#2/...` badges and collapsible toggle.
  */
-export function computeHorizontalLayout(root, expandedIds) {
-  if (!root) return { width: 640, height: 240, items: [], edges: [], foldIds: [], currentPos: null }
+export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = null) {
+  if (!root) return { width: 640, height: 240, items: [], edges: [], groups: [], foldIds: [], currentPos: null }
 
   const expanded = expandedIds instanceof Set ? expandedIds : new Set()
+  const collapsedForks = collapsedForkIds instanceof Set ? collapsedForkIds : new Set()
   const items = []
   const edges = []
+  const groups = []
   const foldIds = []
   let currentPos = null
   let colorCounter = 0
@@ -216,12 +246,11 @@ export function computeHorizontalLayout(root, expandedIds) {
     const childrenByTurn = new Map()
     const unanchoredChildren = []
     for (const child of node.children || []) {
-      const preparedChild = prepare(child)
       if (Number.isSafeInteger(child.forkTurn)) {
         if (!childrenByTurn.has(child.forkTurn)) childrenByTurn.set(child.forkTurn, [])
-        childrenByTurn.get(child.forkTurn).push(preparedChild)
+        childrenByTurn.get(child.forkTurn).push(child)
       } else {
-        unanchoredChildren.push(preparedChild)
+        unanchoredChildren.push(child)
       }
     }
 
@@ -239,21 +268,29 @@ export function computeHorizontalLayout(root, expandedIds) {
       }
     }
 
-    // Compute total vertical height needed by this node and all its descendants.
+    // Compute total vertical height needed by this node and all its visible descendants.
     let childRowsHeight = 0
-    const allChildLists = []
+    const visibleGroupLists = []
     for (const seg of segments) {
       if (seg.kind === 'fork') {
         const kids = childrenByTurn.get(seg.turn.turn) || []
-        if (kids.length) allChildLists.push(kids)
+        if (kids.length && !collapsedForks.has(seg.id)) {
+          visibleGroupLists.push(kids)
+        }
       }
     }
-    if (unanchoredChildren.length) allChildLists.push(unanchoredChildren)
+    if (unanchoredChildren.length) visibleGroupLists.push(unanchoredChildren)
 
-    for (const kids of allChildLists) {
-      for (const kid of kids) {
-        childRowsHeight += kid.subtreeHeight
+    for (let gIdx = 0; gIdx < visibleGroupLists.length; gIdx++) {
+      const kids = visibleGroupLists[gIdx]
+      const isMulti = kids.length >= 2
+      if (isMulti) childRowsHeight += LAYOUT.GROUP_PAD_TOP + LAYOUT.GROUP_PAD_BOTTOM
+      // Prepare only visible subtrees. Hidden fan-outs need just their count.
+      for (let k = 0; k < kids.length; k++) {
+        kids[k] = prepare(kids[k])
+        childRowsHeight += kids[k].subtreeHeight
       }
+      if (gIdx > 0) childRowsHeight += LAYOUT.GROUP_GAP_Y
     }
     const ownHeight = LAYOUT.ROW_HEIGHT
     const subtreeHeight = ownHeight + childRowsHeight
@@ -269,10 +306,10 @@ export function computeHorizontalLayout(root, expandedIds) {
   }
 
   const rootPrep = prepare(root)
-  let maxX = 480
+  let maxX = 520
   let maxY = 200
 
-  const place = (prep, startX, topY) => {
+  const place = (prep, startX, topY, siblingMeta = null) => {
     const { node, color, segments, childrenByTurn, unanchoredChildren } = prep
     const centerY = topY + Math.round(LAYOUT.ROW_HEIGHT / 2)
     let cursorX = startX
@@ -287,6 +324,8 @@ export function computeHorizontalLayout(root, expandedIds) {
       h: LAYOUT.BRANCH_H,
       node,
       color,
+      siblingIndex: siblingMeta ? siblingMeta.index : 0,
+      siblingCount: siblingMeta ? siblingMeta.total : 1,
     })
     if (node.isCurrent) {
       currentPos = { x: cursorX, y: centerY }
@@ -294,7 +333,7 @@ export function computeHorizontalLayout(root, expandedIds) {
     let prevRightX = cursorX + LAYOUT.BRANCH_W
     cursorX = prevRightX + LAYOUT.GAP_X
 
-    const forkAnchors = [] // [{ x, y, kids }]
+    const forkAnchors = [] // [{ id, turnNum, trunkX, bottomY, color, kids, collapsed }]
 
     // 2. Place segments horizontally along this branch
     for (const seg of segments) {
@@ -305,7 +344,7 @@ export function computeHorizontalLayout(root, expandedIds) {
         segH = LAYOUT.FORK_H
       } else if (seg.kind === 'fold') {
         if (expanded.has(seg.id)) {
-          segW = seg.turns.length * LAYOUT.EXPANDED_CARD_STEP + LAYOUT.EXPANDED_PAD_X
+          segW = Math.min(PAGE_SIZE, seg.turns.length) * LAYOUT.EXPANDED_CARD_STEP + LAYOUT.EXPANDED_PAD_X
           segH = LAYOUT.EXPANDED_H
         } else {
           segW = LAYOUT.STACK_W
@@ -324,21 +363,31 @@ export function computeHorizontalLayout(root, expandedIds) {
       })
 
       const kids = seg.kind === 'fork' ? (childrenByTurn.get(seg.turn.turn) || []) : []
+      const isForkCollapsed = seg.kind === 'fork' && collapsedForks.has(seg.id)
+      const segTopY = centerY - Math.round(segH / 2)
       items.push({
         kind: seg.kind === 'fold' ? (expanded.has(seg.id) ? 'expanded' : 'fold') : seg.kind,
         id: seg.id,
         x: cursorX,
-        y: centerY - Math.round(segH / 2),
+        y: segTopY,
         w: segW,
         h: segH,
         seg,
         node,
         color,
         fanout: kids.length,
+        collapsed: isForkCollapsed,
       })
 
-      if (seg.kind === 'fork' && kids.length > 0) {
-        forkAnchors.push({ x: cursorX + Math.round(segW / 2), y: centerY, kids })
+      if (seg.kind === 'fork' && kids.length > 0 && !isForkCollapsed) {
+        forkAnchors.push({
+          id: seg.id,
+          turnNum: seg.turn.turn,
+          trunkX: cursorX + LAYOUT.TRUNK_OFFSET_X,
+          bottomY: segTopY + segH,
+          color,
+          kids,
+        })
       }
 
       prevRightX = cursorX + segW
@@ -346,39 +395,105 @@ export function computeHorizontalLayout(root, expandedIds) {
     }
 
     if (unanchoredChildren.length > 0) {
-      forkAnchors.push({ x: prevRightX, y: centerY, kids: unanchoredChildren })
+      forkAnchors.unshift({
+        id: `${node.id}:unanchored`,
+        turnNum: null,
+        trunkX: startX + LAYOUT.TRUNK_OFFSET_X,
+        bottomY: centerY + Math.round(LAYOUT.BRANCH_H / 2),
+        color,
+        kids: unanchoredChildren,
+      })
     }
 
+    let branchMaxRightX = prevRightX
     maxX = Math.max(maxX, prevRightX + LAYOUT.PAD_X)
     maxY = Math.max(maxY, topY + LAYOUT.ROW_HEIGHT + LAYOUT.PAD_Y)
 
-    // 3. Place child branches below this row, fanning out smoothly from their fork hubs
+    // 3. Place child fork groups RIGHTMOST-FIRST so vertical bus rails never cross sibling cards
+    const orderedAnchors = [...forkAnchors].reverse()
     let childTopY = topY + LAYOUT.ROW_HEIGHT
-    for (const anchor of forkAnchors) {
-      const childStartX = anchor.x + LAYOUT.FORK_BRANCH_GAP_X
-      for (const kid of anchor.kids) {
+    for (let aIdx = 0; aIdx < orderedAnchors.length; aIdx++) {
+      const anchor = orderedAnchors[aIdx]
+      if (aIdx > 0) childTopY += LAYOUT.GROUP_GAP_Y
+
+      const isMulti = anchor.kids.length >= 2
+      const groupStartY = childTopY
+      if (isMulti) childTopY += LAYOUT.GROUP_PAD_TOP
+
+      const childStartX = anchor.trunkX + LAYOUT.FORK_BRANCH_GAP_X
+      let groupMaxRightX = childStartX + LAYOUT.BRANCH_W
+      let lastKidCenterY = anchor.bottomY
+      const kidCenters = []
+
+      for (let kIdx = 0; kIdx < anchor.kids.length; kIdx++) {
+        const kid = anchor.kids[kIdx]
         const kidCenterY = childTopY + Math.round(LAYOUT.ROW_HEIGHT / 2)
-        edges.push({
-          kind: 'curve',
-          x1: anchor.x,
-          y1: anchor.y,
-          x2: childStartX,
-          y2: kidCenterY,
-          color: kid.color.stroke,
-        })
-        place(kid, childStartX, childTopY)
+        kidCenters.push({ y: kidCenterY, color: kid.color.stroke })
+        lastKidCenterY = kidCenterY
+
+        const subMaxRight = place(
+          kid,
+          childStartX,
+          childTopY,
+          { index: kIdx + 1, total: anchor.kids.length },
+        )
+        groupMaxRightX = Math.max(groupMaxRightX, subMaxRight)
         childTopY += kid.subtreeHeight
       }
+
+      // Single clean vertical bus trunk from fork bottom down to the last sibling's elbow
+      edges.push({
+        kind: 'trunk',
+        x: anchor.trunkX,
+        y1: anchor.bottomY,
+        y2: Math.max(anchor.bottomY, lastKidCenterY - LAYOUT.ELBOW_RADIUS),
+        color: anchor.color.stroke,
+      })
+
+      // Crisp rounded-elbow horizontal spurs into each sibling branch card
+      for (const kc of kidCenters) {
+        edges.push({
+          kind: 'elbow',
+          x1: anchor.trunkX,
+          y1: Math.max(anchor.bottomY, kc.y - LAYOUT.ELBOW_RADIUS),
+          x2: childStartX,
+          y2: kc.y,
+          r: LAYOUT.ELBOW_RADIUS,
+          color: kc.color,
+        })
+      }
+
+      if (isMulti) {
+        const groupEndY = childTopY + LAYOUT.GROUP_PAD_BOTTOM
+        groups.push({
+          id: `group:${anchor.id}`,
+          x: childStartX - LAYOUT.GROUP_PAD_X,
+          y: groupStartY,
+          w: (groupMaxRightX - childStartX) + LAYOUT.GROUP_PAD_X * 2,
+          h: groupEndY - groupStartY,
+          label: anchor.turnNum != null
+            ? `T${anchor.turnNum} · ${anchor.kids.length} 个并行分支`
+            : `${anchor.kids.length} 个并行分支`,
+          color: anchor.color,
+        })
+        childTopY = groupEndY
+        maxX = Math.max(maxX, groupMaxRightX + LAYOUT.GROUP_PAD_X + LAYOUT.PAD_X)
+        maxY = Math.max(maxY, groupEndY + LAYOUT.PAD_Y)
+      }
+      branchMaxRightX = Math.max(branchMaxRightX, groupMaxRightX)
     }
+
+    return branchMaxRightX
   }
 
-  place(rootPrep, LAYOUT.PAD_X, LAYOUT.PAD_Y)
+  place(rootPrep, LAYOUT.PAD_X, LAYOUT.PAD_Y, null)
 
   return {
     width: maxX + 40,
     height: maxY + 24,
     items,
     edges,
+    groups,
     foldIds,
     currentPos,
   }
@@ -393,7 +508,9 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
       ? new Set(warmCache.expandedIds)
       : new Set()
   ))
+  const [collapsedForkIds, setCollapsedForkIds] = useState(() => new Set())
   const [selected, setSelected] = useState(null)
+  const [pages, setPages] = useState({})
   const [zoom, setZoom] = useState(1)
 
   const viewportRef = useRef(null)
@@ -449,15 +566,25 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
     }
     const ctrl = new AbortController()
     setExpandedIds(new Set())
+    setCollapsedForkIds(new Set())
     setSelected(null)
     fetchTree(sessionId, ctrl.signal)
     return () => ctrl.abort()
   }, [sessionId, fetchTree])
 
   const layout = useMemo(
-    () => computeHorizontalLayout(data?.root || null, expandedIds),
-    [data, expandedIds],
+    () => computeHorizontalLayout(data?.root || null, expandedIds, collapsedForkIds),
+    [data, expandedIds, collapsedForkIds],
   )
+
+  const toggleForkGroup = useCallback((forkId) => {
+    setCollapsedForkIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(forkId)) next.delete(forkId)
+      else next.add(forkId)
+      return next
+    })
+  }, [])
 
   const toggleFold = useCallback((foldId) => {
     setExpandedIds((prev) => {
@@ -501,7 +628,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
   }, [layout.width, layout.height])
 
   const handleMouseDown = (e) => {
-    if (e.button !== 0 || e.target.closest('button')) return
+    if (e.button !== 0 || e.target.closest('button,[role=button]')) return
     const vp = viewportRef.current
     if (!vp) return
     dragRef.current = { x: e.clientX, y: e.clientY, left: vp.scrollLeft, top: vp.scrollTop }
@@ -544,7 +671,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
               className="dswb-fft-btn"
               onClick={allExpanded ? collapseAll : expandAll}
             >
-              {allExpanded ? '折叠无分支段' : '展开全部轮次'}
+              {allExpanded ? '折叠轮次' : '展开轮次'}
             </button>
           )}
           <button type="button" className="dswb-fft-btn" onClick={() => setZoom((z) => Math.max(0.55, Number((z - 0.15).toFixed(2))))}>−</button>
@@ -592,8 +719,52 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
               transform: `scale(${zoom})`,
             }}
           >
+            {(layout.groups || []).map((g) => (
+              <div
+                key={g.id}
+                className="dswb-fft-fork-group"
+                style={{
+                  left: g.x,
+                  top: g.y,
+                  width: g.w,
+                  height: g.h,
+                  '--fft-stroke': g.color.stroke,
+                  '--fft-text': 'color-mix(in srgb,var(--fft-stroke) 36%,var(--dsw-alias-label-primary,#eee))',
+                }}
+              >
+                <span className="dswb-fft-fork-group-lbl">{g.label}</span>
+              </div>
+            ))}
+
             <svg className="dswb-fft-svg" width={layout.width} height={layout.height}>
               {layout.edges.map((e, idx) => {
+                if (e.kind === 'trunk') {
+                  return (
+                    <g key={idx}>
+                      <line
+                        x1={e.x}
+                        y1={e.y1}
+                        x2={e.x}
+                        y2={e.y2}
+                        stroke={e.color}
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        opacity="0.72"
+                      />
+                      <circle cx={e.x} cy={e.y1} r="3" fill={e.color} />
+                    </g>
+                  )
+                }
+                if (e.kind === 'elbow') {
+                  const r = Math.min(e.r || 12, Math.max(0, e.y2 - e.y1), Math.max(0, e.x2 - e.x1))
+                  const d = `M ${e.x1} ${e.y1} Q ${e.x1} ${e.y2}, ${e.x1 + r} ${e.y2} L ${e.x2} ${e.y2}`
+                  return (
+                    <g key={idx}>
+                      <path d={d} fill="none" stroke={e.color} strokeWidth="2" strokeLinecap="round" opacity="0.9" />
+                      <circle cx={e.x2} cy={e.y2} r="2.5" fill={e.color} />
+                    </g>
+                  )
+                }
                 if (e.kind === 'curve') {
                   const dx = Math.max(24, (e.x2 - e.x1) * 0.55)
                   const d = `M ${e.x1} ${e.y1} C ${e.x1 + dx} ${e.y1}, ${e.x2 - dx} ${e.y2}, ${e.x2} ${e.y2}`
@@ -624,24 +795,35 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                 '--fft-stroke': item.color.stroke,
                 '--fft-tint': item.color.tint,
                 '--fft-border': item.color.border,
-                '--fft-text': item.color.text,
+                '--fft-text': 'color-mix(in srgb,var(--fft-stroke) 36%,var(--dsw-alias-label-primary,#eee))',
               }
 
               if (item.kind === 'branch') {
                 const isSel = selected?.kind === 'branch' && selected.id === item.node.id
+                const metaParts = [
+                  item.node.forkTurn ? `自 T${item.node.forkTurn}` : '根会话',
+                  `+${item.node.ownTurns.length} 轮`,
+                  `共 ${item.node.totalTurnCount} 轮`,
+                ]
                 return (
                   <div key={item.id} className="dswb-fft-node" style={styleVars}>
                     <button
                       type="button"
                       className={`dswb-fft-branch-card${item.node.isCurrent ? ' is-current' : ''}${isSel ? ' is-selected' : ''}`}
-                      title={`${item.node.title}（共 ${item.node.totalTurnCount} 轮）· 双击打开`}
+                      title={item.node.virtual ? item.node.title : `${item.node.title}（${metaParts.join(' · ')}）· 双击打开`}
                       onClick={() => setSelected({ kind: 'branch', id: item.node.id, node: item.node })}
                       onDoubleClick={() => {
-                        if (!item.node.isCurrent) openSession(item.node.id)
+                        openSession(item.node)
                       }}
                     >
-                      <span className="dswb-fft-branch-title">{item.node.title}</span>
-                      {item.node.isCurrent && <span className="dswb-fft-cur-tag">当前</span>}
+                      <span className="dswb-fft-branch-top">
+                        {item.siblingCount > 1 && (
+                          <span className="dswb-fft-branch-idx">#{item.siblingIndex}</span>
+                        )}
+                        <span className="dswb-fft-branch-title">{item.node.title}</span>
+                        {item.node.isCurrent && <span className="dswb-fft-cur-tag">当前</span>}
+                      </span>
+                      <span className="dswb-fft-branch-meta">{metaParts.join(' · ')}</span>
                     </button>
                   </div>
                 )
@@ -651,19 +833,41 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                 const isSel = selected?.kind === 'turn' && selected.id === item.id
                 return (
                   <div key={item.id} className="dswb-fft-node" style={styleVars}>
-                    {item.fanout > 0 && (
-                      <span className="dswb-fft-fanout-badge">
-                        {item.fanout} 分支
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      className={`dswb-fft-fork-hub${isSel ? ' is-selected' : ''}`}
-                      title={`T${item.seg.turn.turn}（分叉点）：${item.seg.turn.preview}`}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      className={`dswb-fft-fork-card${isSel ? ' is-selected' : ''}`}
+                      title={`T${item.seg.turn.turn}（${item.fanout} 分支分叉点）：${item.seg.turn.preview}`}
                       onClick={() => setSelected({ kind: 'turn', id: item.id, turn: item.seg.turn, node: item.node, fanout: item.fanout })}
+                      onDoubleClick={() => openSession(item.node, item.seg.turn)}
+                      onKeyDown={(ev) => {
+                        if (ev.target !== ev.currentTarget) return
+                        if (ev.key === 'Enter' || ev.key === ' ') {
+                          ev.preventDefault()
+                          setSelected({ kind: 'turn', id: item.id, turn: item.seg.turn, node: item.node, fanout: item.fanout })
+                        }
+                      }}
                     >
-                      T{item.seg.turn.turn}
-                    </button>
+                      <span className="dswb-fft-fork-top">
+                        <span className="dswb-fft-fork-turn">T{item.seg.turn.turn}</span>
+                        {item.fanout > 0 && (
+                          <button
+                            type="button"
+                            className="dswb-fft-fork-pill"
+                            onDoubleClick={ev => ev.stopPropagation()}
+                            aria-expanded={!item.collapsed}
+                            title={item.collapsed ? `展开 T${item.seg.turn.turn} 的 ${item.fanout} 个分支` : `折叠 T${item.seg.turn.turn} 的 ${item.fanout} 个分支`}
+                            onClick={(ev) => {
+                              ev.stopPropagation()
+                              toggleForkGroup(item.id)
+                            }}
+                          >
+                            {item.collapsed ? '▸' : '▾'} {item.fanout} 分支
+                          </button>
+                        )}
+                      </span>
+                      <span className="dswb-fft-fork-prev">{item.seg.turn.preview || `第 ${item.seg.turn.turn} 轮分叉`}</span>
+                    </div>
                   </div>
                 )
               }
@@ -675,6 +879,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                     <button
                       type="button"
                       className={`dswb-fft-turn-card${isSel ? ' is-selected' : ''}`}
+                      onDoubleClick={() => openSession(item.node, item.seg.turn)}
                       title={`T${item.seg.turn.turn}：${item.seg.turn.preview}`}
                       onClick={() => setSelected({ kind: 'turn', id: item.id, turn: item.seg.turn, node: item.node })}
                     >
@@ -701,7 +906,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                       <span className="dswb-fft-stack-top">
                         <span className="dswb-fft-stack-top-row">
                           <span className="dswb-fft-stack-range">T{item.seg.firstTurn}–T{item.seg.lastTurn}</span>
-                          <span className="dswb-fft-stack-count">{item.seg.turns.length} 轮 ⤢</span>
+                          <span className="dswb-fft-stack-count">{item.seg.turns.length} 轮 ＋</span>
                         </span>
                         <span className="dswb-fft-stack-prev">{firstPreview}</span>
                       </span>
@@ -711,20 +916,31 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
               }
 
               if (item.kind === 'expanded') {
+                const total = item.seg.turns.length
+                const page = pages[item.id] || 0
+                const start = page * PAGE_SIZE
+                const changePage = next => setPages(prev => ({ ...prev, [item.id]: next }))
                 return (
                   <div key={item.id} className="dswb-fft-node" style={styleVars}>
                     <div className="dswb-fft-expanded">
                       <div className="dswb-fft-expanded-hdr">
-                        <span>T{item.seg.firstTurn}–T{item.seg.lastTurn}（已展开 {item.seg.turns.length} 轮）</span>
+                        <span>T{item.seg.firstTurn}–T{item.seg.lastTurn} · {total} 轮</span>
+                        {total > PAGE_SIZE && (
+                          <span className="dswb-fft-jump">
+                            <button type="button" className="dswb-fft-collapse-btn" disabled={!page} onClick={() => changePage(page - 1)}>上一页</button>
+                            {page + 1} / {Math.ceil(total / PAGE_SIZE)}
+                            <button type="button" className="dswb-fft-collapse-btn" disabled={start + PAGE_SIZE >= total} onClick={() => changePage(page + 1)}>下一页</button>
+                          </span>
+                        )}
                         <button
                           type="button"
                           className="dswb-fft-collapse-btn"
                           onClick={() => toggleFold(item.id)}
                         >
-                          收起 ⤡
+                          收起
                         </button>
                       </div>
-                      {item.seg.turns.map((t, idx) => {
+                      {item.seg.turns.slice(start, start + PAGE_SIZE).map((t, idx) => {
                         const cardId = `${item.id}:t${t.turn}`
                         const isSel = selected?.kind === 'turn' && selected.id === cardId
                         return (
@@ -736,6 +952,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                             <button
                               type="button"
                               className={`dswb-fft-turn-card${isSel ? ' is-selected' : ''}`}
+                              onDoubleClick={() => openSession(item.node, t)}
                               title={`T${t.turn}：${t.preview}`}
                               onClick={() => setSelected({ kind: 'turn', id: cardId, turn: t, node: item.node })}
                             >
@@ -774,17 +991,25 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
               {selected.turn.preview}
             </>
           ) : (
-            <span>点击叠卡展开无分支轮次 · 点击任意节点查看完整提问 · 双击分支卡片切换会话</span>
+            <span>选择会话可按轮次跳转，双击轮次可直接查看对话</span>
           )}
         </div>
-        {selected?.node && !selected.node.isCurrent && (
-          <button
-            type="button"
-            className="dswb-fft-btn primary"
-            onClick={() => openSession(selected.node.id)}
-          >
-            打开此会话 →
-          </button>
+        {selected?.node && !selected.node.virtual && (
+          <form className="dswb-fft-jump" key={selected.id} onSubmit={event => {
+            event.preventDefault()
+            const number = event.currentTarget.elements.turn?.valueAsNumber
+            const turn = number && (selected.node.ownTurns.find(t => t.turn === number) || { turn: number })
+            openSession(selected.node, turn)
+          }}>
+            {selected.node.totalTurnCount > 0 && (
+              <>
+                <label>第 <input name="turn" aria-label="目标轮次" type="number" min="1" max={selected.node.totalTurnCount} required
+                  defaultValue={selected.turn?.turn ?? selected.node.ownTurns[0]?.turn ?? 1} /> 轮</label>
+                <button className="dswb-fft-btn primary" type="submit">跳转</button>
+              </>
+            )}
+            <button type="button" className="dswb-fft-btn" onClick={() => openSession(selected.node)}>打开会话</button>
+          </form>
         )}
       </div>
     </>
@@ -798,7 +1023,6 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
  *   switches away, then unmounts it completely to free memory, DOM & styles.
  */
 function createForkFamilyTreeShell(ctx, deps = {}) {
-  const openSessionById = typeof deps.openSessionById === 'function' ? deps.openSessionById : null
   return function ForkFamilyTreeShell(props) {
     const resolveSid = () => {
       if (props && props.sessionId != null && String(props.sessionId)) return String(props.sessionId)
@@ -816,26 +1040,22 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
     }
     const sid = resolveSid()
 
-    const openSession = useCallback(async (targetId) => {
-      if (!targetId) return
-      try {
-        if (openSessionById) {
-          const res = await openSessionById(targetId, sid)
-          if (res && res.ok) return
-        }
-        const ui = ctx.get?.('uiSession')
-        if (ui && typeof ui.openSession === 'function') {
-          ui.openSession(targetId)
-        }
-      } catch { /* best-effort */ }
-    }, [sid])
+    useEffect(() => {
+      if (deps.pendingFor?.(sid)) props.openView?.('chat', '')
+    }, [sid, props.openView])
+
+    const openSession = (node, turn) => {
+      if (node.virtual) return
+      deps.openBranch(node, turn)
+      props.openView?.('chat', '')
+    }
 
     // DSH's `conversation.view` slot mounts only the active view (`{ only: viewId }`),
     // so rendering the canvas directly when `sid` is present guarantees zero idle
     // overhead while hidden AND avoids the 0px height deadlock before styles mount.
     return (
       <div className="dswb-fft-host" style={{ width: '100%', height: '100%', minHeight: 240 }}>
-        {sid ? <ForkFamilyTreeCanvas sessionId={sid} openSession={openSession} /> : null}
+        {sid ? <ForkFamilyTreeCanvas key={sid} sessionId={sid} openSession={openSession} /> : null}
       </div>
     )
   }

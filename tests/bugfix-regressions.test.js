@@ -292,7 +292,9 @@ test('search parseSessionTools skips null/injected user messages in legacy logs 
 test('manager perf routes serve summary (default limit), sample, report, log, and clear', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-mgr-perf-routes-'))
   const prevTrash = process.env.DSH_SESSIONS_MANAGER_TRASH_DIR
+  const prevState = process.env.DSH_SESSIONS_MANAGER_STAR_DIR
   process.env.DSH_SESSIONS_MANAGER_TRASH_DIR = dir
+  process.env.DSH_SESSIONS_MANAGER_STAR_DIR = join(dir, 'state')
   try {
     const { apply: applyManager } = await import(`../src/manager/index.js?perf=${Date.now()}`)
     const routes = new Map()
@@ -352,6 +354,8 @@ test('manager perf routes serve summary (default limit), sample, report, log, an
   } finally {
     if (prevTrash === undefined) delete process.env.DSH_SESSIONS_MANAGER_TRASH_DIR
     else process.env.DSH_SESSIONS_MANAGER_TRASH_DIR = prevTrash
+    if (prevState === undefined) delete process.env.DSH_SESSIONS_MANAGER_STAR_DIR
+    else process.env.DSH_SESSIONS_MANAGER_STAR_DIR = prevState
     await rm(dir, { recursive: true, force: true })
   }
 })

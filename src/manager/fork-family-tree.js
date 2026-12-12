@@ -14,7 +14,7 @@ function isInjectedUserMessage(msg) {
   const src = msg && typeof msg === 'object' ? msg.source : null
   if (!src || typeof src !== 'object') return false
   if (src.form === 'instructions') return true
-  return typeof src.kind === 'string' && src.kind.startsWith('plugin:')
+  return typeof src.kind === 'string' && src.kind !== 'user'
 }
 
 function extractTextFromContent(content) {
@@ -48,6 +48,7 @@ export function extractSessionTurns(events) {
   const turns = []
   let current = null
   let pendingUserText = ''
+  let pendingUserMessageId = null
   let pendingUserSeq = null
   let pendingUserTs = null
   let autoTurn = 0
@@ -65,19 +66,22 @@ export function extractSessionTurns(events) {
     const ev = events[i]
     if (!ev || typeof ev !== 'object') continue
     const seq = Number.isSafeInteger(ev.seq) ? ev.seq : i
-    const ts = Number.isFinite(ev.timestamp) ? ev.timestamp : (Number.isFinite(ev.ts) ? ev.ts : null)
+    const ts = Number.isFinite(ev.time) ? ev.time : (Number.isFinite(ev.timestamp) ? ev.timestamp : (Number.isFinite(ev.ts) ? ev.ts : null))
 
     if (ev.type === 'user/message') {
       if (!isInjectedUserMessage(ev.data)) {
         const text = compactPreview(extractTextFromContent(ev.data?.content))
-        if (text) {
-          if (current && !current.preview) {
-            current.preview = text
-          } else {
-            pendingUserText = text
-            pendingUserSeq = seq
-            pendingUserTs = ts
-          }
+        const messageId = typeof ev.data?.id === 'string' && ev.data.id ? ev.data.id : null
+        // The inbox claim and its user/message describe the same prompt.
+        // Further steering messages belong to this turn, never the next one.
+        if (current) {
+          if (!current.preview) current.preview = text
+          if (!current.messageId) current.messageId = messageId
+        } else if (text || messageId) {
+          pendingUserText = text
+          pendingUserMessageId = messageId
+          pendingUserSeq = seq
+          pendingUserTs = ts
         }
       }
       if (current) current.endSeq = Math.max(current.endSeq, seq)
@@ -88,8 +92,10 @@ export function extractSessionTurns(events) {
       for (const msg of ev.data.inserted) {
         if (!msg || isInjectedUserMessage(msg)) continue
         const text = compactPreview(extractTextFromContent(msg.content))
+        const messageId = typeof msg.id === 'string' && msg.id ? msg.id : null
         if (text) {
           pendingUserText = text
+          pendingUserMessageId = messageId
           pendingUserSeq = seq
           pendingUserTs = ts
           break
@@ -108,9 +114,11 @@ export function extractSessionTurns(events) {
         startSeq: pendingUserSeq !== null ? Math.min(pendingUserSeq, seq) : seq,
         endSeq: seq,
         preview: pendingUserText || '',
+        messageId: pendingUserMessageId,
         timestamp: pendingUserTs ?? ts,
       }
       pendingUserText = ''
+      pendingUserMessageId = null
       pendingUserSeq = null
       pendingUserTs = null
       continue
@@ -130,13 +138,14 @@ export function extractSessionTurns(events) {
 
   if (current) {
     flushCurrent(current.endSeq)
-  } else if (pendingUserText) {
+  } else if (pendingUserText || pendingUserMessageId) {
     autoTurn += 1
     turns.push({
       turn: autoTurn,
       startSeq: pendingUserSeq ?? 0,
       endSeq: pendingUserSeq ?? 0,
       preview: pendingUserText,
+      messageId: pendingUserMessageId,
       timestamp: pendingUserTs,
     })
   }
@@ -225,10 +234,9 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
       if (firstMessage > count || count < s.inheritedEventCount) continue
       const candCut = Number.isSafeInteger(cand.inheritedEventCount) ? cand.inheritedEventCount : 0
       // Avoid cycles: candidate should have a strictly smaller inherited prefix or earlier creation time.
-      if (candCut > s.inheritedEventCount) continue
-      if (candCut === s.inheritedEventCount && cand.createdAt !== null && s.createdAt !== null && cand.createdAt > s.createdAt) {
-        continue
-      }
+      // A native fork at the same cut is a sibling, not evidence of ancestry.
+      // Only a strictly earlier cut can identify an ancestor from shared prefix.
+      if (candCut >= s.inheritedEventCount) continue
       // Deepest compatible ancestor wins; tie-break by earlier createdAt then id.
       const score = candCut * 1e6 + (cand.createdAt !== null && s.createdAt !== null && cand.createdAt <= s.createdAt ? 1000 : 0)
       if (
@@ -265,6 +273,40 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
     childrenMap.get(p).push(s.id)
   }
 
+  // Preserve sibling groups whose explicit parent log was deleted. The virtual
+  // node is part of the returned tree contract and is never an openable session.
+  const virtualNodes = new Map()
+  for (const s of byId.values()) {
+    const missingParent = s.parentSession
+    if (!missingParent || byId.has(missingParent) || parentOf.has(s.id)) continue
+    const virtualId = `__dsm_missing_parent__:${encodeURIComponent(missingParent)}`
+    if (!virtualNodes.has(virtualId)) {
+      virtualNodes.set(virtualId, {
+        id: virtualId,
+        title: '已删除的父会话',
+        cwd: null,
+        workspaceId: null,
+        createdAt: null,
+        parentSession: null,
+        inheritedEventCount: null,
+        events: [],
+        turns: [],
+        virtual: true,
+        missingSessionId: missingParent,
+      })
+    }
+    const virtual = virtualNodes.get(virtualId)
+    const cut = Number.isSafeInteger(s.inheritedEventCount) ? s.inheritedEventCount : 0
+    if (cut > virtual.events.length && s.events.length) {
+      virtual.events = s.events.slice(0, cut)
+      virtual.turns = extractSessionTurns(virtual.events)
+    }
+    parentOf.set(s.id, virtualId)
+    if (!childrenMap.has(virtualId)) childrenMap.set(virtualId, [])
+    childrenMap.get(virtualId).push(s.id)
+  }
+  const nodeById = new Map([...byId, ...virtualNodes])
+
   // Find root containing `currentSessionId`, or earliest root in the family.
   let rootId = null
   if (curId && byId.has(curId)) {
@@ -287,9 +329,9 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
   let maxFanout = 0
 
   const buildNode = (id, parentNode, depth) => {
-    const s = byId.get(id)
+    const s = nodeById.get(id)
     if (!s) return null
-    sessionCount += 1
+    if (!s.virtual) sessionCount += 1
 
     const forkTurn = parentNode
       ? resolveForkTurn(parentNode.turns, s.inheritedEventCount)
@@ -333,6 +375,9 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
 
     return {
       id: s.id,
+      virtual: s.virtual === true,
+      virtualReason: s.virtualReason ?? (s.virtual ? 'deleted-parent' : null),
+      missingSessionId: s.missingSessionId ?? null,
       title: s.title,
       cwd: s.cwd,
       workspaceId: s.workspaceId,
@@ -347,6 +392,7 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
         startSeq: t.startSeq,
         endSeq: t.endSeq,
         preview: t.preview || `第 ${t.turn} 轮`,
+        messageId: t.messageId ?? null,
         timestamp: t.timestamp,
       })),
       children: rawKids,

@@ -38,7 +38,7 @@ function reasoningFromBlocks(blocks) {
 }
 
 function eventTimestamp(ev) {
-  const candidates = [ev?.timestamp, ev?.ts, ev?.createdAt, ev?.data?.timestamp]
+  const candidates = [ev?.time, ev?.timestamp, ev?.ts, ev?.createdAt, ev?.data?.timestamp]
   for (const c of candidates) {
     if (typeof c === 'number' && Number.isFinite(c) && c > 0) return c
   }
@@ -90,6 +90,7 @@ function createExportFold(items, header) {
         }
 
         if (type === 'user/message') {
+          if (data.source?.kind && data.source.kind !== 'user') continue
           const blocks = blocksOf(data.content)
           const text = textFromBlocks(blocks)
           const imageCount = imageCountOf(blocks)

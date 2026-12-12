@@ -431,3 +431,25 @@ test('serializeSelectionRangeToMarkdown preserves code blocks, inline code, tabl
     restoreDom()
   }
 })
+
+test('image export matches DSH heading, list and paragraph rhythm and consumes malformed fences', () => {
+  const selectionText = '## 第一节\n正文\n\n### 第二节\n正文\n\n#### 总结\n- 甲\n- 乙\n\n# \n```js`oops'
+  const html = renderSessionExportHtml({}, { selectionText })
+  assert.match(html, /font:14px\/24px/)
+  assert.match(html, /padding-top:0px;[^>]+><div style="font:700 19px\/28px/)
+  assert.match(html, /padding-top:32px;[^>]+><div style="font:700 18px\/26px/)
+  assert.match(html, /padding-top:16px;[^>]+><p /)
+  assert.match(html, /padding-top:8px;[^>]+><ul /)
+  assert.match(html, /margin:6px 0 0;/)
+  assert.ok(html.includes('```js`oops'))
+})
+
+test('chat exports distinguish soft breaks from manual breaks and omit hidden context', () => {
+  const events = ['user', 'runtime-context', 'compact-checkpoint'].map(kind => ({
+    type: 'user/message', data: { source: { kind }, content: [{ type: 'text', text: kind }] },
+  }))
+  const data = buildSessionExportData({}, events)
+  assert.deepEqual(data.items.map(item => item.text), ['user'])
+  const html = renderSessionExportHtml({}, { selectionText: 'first\nsecond  \nthird' })
+  assert.match(html, /first\nsecond<br\/>\nthird/)
+})

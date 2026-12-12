@@ -1957,6 +1957,7 @@ export function installHeaderActionsIntegration(ctx, {
         const res = await postJSON('/archived-sessions/refresh-title', { sessionId: sid })
         if (!mountedRef.current) return
         if (res && res.ok && res.title) {
+          setAuthoritativeTitle?.(sid, String(res.title))
           setTitleDraft(String(res.title))
           notifyUser(copy.refreshTitleSuccess, 'ok')
         } else {

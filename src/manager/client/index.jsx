@@ -177,6 +177,8 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 .mv-segbtn:disabled{opacity:.55;cursor:default}
 .mv-segbtn-on{background:var(--dsw-alias-bg-layer-1);border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);box-shadow:0 1px 3px rgb(0 0 0/.1)}
 .mv-field{display:flex;flex-direction:column;gap:6px}
+.mv-field input[type=file]{font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.mv-field input[type=file]::file-selector-button{font:inherit;padding:7px 10px;margin-right:10px;cursor:pointer;border-radius:var(--dsm-radius-ctl);border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}
 .mv-field label.mv-field-label{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}
 .mv-field select,.mv-field input[type=text],.mv-field input[type=search]{box-sizing:border-box;appearance:none;width:100%;min-height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-size:12px;font-family:inherit}
 .mv-field select:focus-visible,.mv-field input[type=text]:focus-visible,.mv-field input[type=search]:focus-visible,.mv-sheet-close:focus-visible,.mv-ws-opt:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
@@ -981,7 +983,7 @@ function MoveDestinationSheet({
   )
 }
 
-function SessionPanel({ workspacesSvc }) {
+function SessionPanel({ workspacesSvc, close }) {
   const updater = useWorkbenchUpdater()
   const [sessions, setSessions] = useState(null)
   const [workspaces, setWorkspaces] = useState([])
@@ -1103,7 +1105,11 @@ function SessionPanel({ workspacesSvc }) {
   const detailsAt = useRef({})
   const [openDetails, setOpenDetails] = useState(null)
   const [detailsLoading, setDetailsLoading] = useState(null)
-  const [mdBusy, setMdBusy] = useState(null)
+  const [exportBusy, setExportBusy] = useState(null)
+  const [importPath, setImportPath] = useState(null)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importError, setImportError] = useState('')
+  const [imported, setImported] = useState(null)
   const [zipOk, setZipOk] = useState(true)
   const [storage, setStorage] = useState(null)
   const [storageBusy, setStorageBusy] = useState(false)
@@ -1637,27 +1643,52 @@ function SessionPanel({ workspacesSvc }) {
     }
   }
 
-  // Markdown 导出：自有路由（/archived-sessions/export-md），blob 触发下载。
-  const exportMarkdown = async (it) => {
-    if (mdBusy) return
-    setMdBusy(it.sessionId)
+  const importSession = async (event) => {
+    event.preventDefault()
+    const file = event.currentTarget.elements.archive.files[0]
+    if (!file || !importPath || importBusy) return
+    setImportBusy(true)
+    setImportError('')
     try {
-      const res = await fetch('/archived-sessions/export-md?sessionId=' + encodeURIComponent(it.sessionId))
-      if (!res.ok) throw new Error('HTTP ' + res.status)
+      if (file.size > 128 * 1024 * 1024) throw new Error('会话文件超过 128 MiB')
+      const archive = JSON.parse(await file.text())
+      const result = await postJSON('/archived-sessions/import-session', { archive, workspacePath: importPath })
+      setImported(result.sessionId)
+      dsmRefreshClientWorkspaces()
+      try {
+        await dsmClientCtx.get('sessions')?.refresh?.()
+      } catch {
+        setImportError('会话已导入，列表刷新失败。请刷新页面后打开。')
+      }
+      refresh({ keepSelection: true })
+    } catch (e) {
+      setImportError(e instanceof SyntaxError ? '无法读取 JSON，请选择工作台导出的会话文件。' : String(e.message || e))
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const exportSession = async (it, format) => {
+    if (exportBusy) return
+    setExportBusy({ id: it.sessionId, format })
+    try {
+      const route = format === 'json' ? 'export-session' : 'export-md'
+      const res = await fetch('/archived-sessions/' + route + '?sessionId=' + encodeURIComponent(it.sessionId))
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || 'HTTP ' + res.status)
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = 'dsh-session-' + it.sessionId + '.md'
+      a.download = 'dsh-session-' + it.sessionId + '.' + format
       document.body.appendChild(a)
       a.click()
       a.remove()
-      URL.revokeObjectURL(url)
-      showToast('已导出 Markdown')
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      showToast(format === 'json' ? '已导出会话' : '已导出 Markdown')
     } catch (e) {
       showToast('导出失败：' + String((e && e.message) || e))
     } finally {
-      setMdBusy(null)
+      setExportBusy(null)
     }
   }
 
@@ -2554,6 +2585,11 @@ function SessionPanel({ workspacesSvc }) {
 
           {/* 维护栏是面板级工具，与当前查看哪一组会话无关，故所有视图都显示。 */}
           <div className="maint-bar">
+              <button type="button" className="archv-btn" disabled={importBusy} aria-expanded={importPath !== null} onClick={() => {
+                setImportError('')
+                setImported(null)
+                setImportPath(importPath !== null ? null : workspaces.find(w => w.path === workspaceFilter)?.path || (workspaces.length === 1 ? workspaces[0].path : ''))
+              }}>导入会话</button>
               <button type="button" className="archv-btn" aria-expanded={storageOpen} onClick={() => { const next = !storageOpen; setStorageOpen(next); if (next && (!storage || storageDirty.current) && !storageBusy) loadStorage() }}>
                 存储占用{storage ? ` · ${fmtBytes(storage.totalBytes) || '0 B'}` : ''}
               </button>
@@ -2602,6 +2638,42 @@ function SessionPanel({ workspacesSvc }) {
               {aa.lastRunAt ? <span className="maint-note">上次检查 {fmtDate(aa.lastRunAt)}，归档 {aa.lastArchivedCount} 个</span> : <span className="maint-note">尚未检查</span>}
           </div>
 
+          {importPath !== null && (
+            <form className="mv-sheet" aria-label="导入会话" onSubmit={importSession} onKeyDown={e => {
+              if (e.key === 'Escape' && !importBusy) { e.stopPropagation(); setImportPath(null) }
+            }}>
+              <div className="mv-sheet-head">
+                <h3 className="mv-sheet-title">{imported ? '已导入新会话' : '导入会话'}</h3>
+                <button type="button" className="mv-sheet-close" aria-label="关闭导入" disabled={importBusy} onClick={() => setImportPath(null)}>×</button>
+              </div>
+              {imported ? (
+                <div className="mv-foot">
+                  <span role="status" className="mv-foot-sel">{workspaces.find(w => w.path === importPath)?.title || importPath}</span>
+                  <button type="button" className="archv-btn archv-go" disabled={importBusy} onClick={async () => {
+                    if (await dsmOpenSessionById(imported) === 'ok') close?.()
+                    else setImportError('会话已导入，请从工作区打开。')
+                  }}>打开会话</button>
+                </div>
+              ) : (
+                <>
+                  <div className="dtl-note">请选择可信的工作台 JSON 文件。导入会保留压缩前后的记录，并在目标工作区创建新会话。</div>
+                  <label className="mv-field">会话文件
+                    <input type="file" name="archive" accept=".json,application/json" required disabled={importBusy} onChange={() => setImportError('')} style={{ maxWidth: '100%' }} />
+                  </label>
+                  <label className="mv-field">目标工作区
+                    <select required disabled={importBusy} value={importPath} onChange={e => setImportPath(e.target.value)}>
+                      <option value="">{workspaces.length ? '选择工作区' : '请先创建工作区'}</option>
+                      {workspaces.map(w => <option key={w.workspaceId} value={w.path}>{w.title} · {w.path}</option>)}
+                    </select>
+                  </label>
+                  <div className="mv-foot-acts">
+                    <button type="submit" className="archv-btn archv-go" disabled={importBusy || !importPath}>{importBusy ? '正在导入…' : '导入为新会话'}</button>
+                  </div>
+                </>
+              )}
+              {importError && <div role="alert" className="archv-err">{importError}</div>}
+            </form>
+          )}
           {/* T4 标签管理 sheet：照自动归档/待移动队列的 mv-sheet 先例。
               每行 = 名字 / 用量 / 重命名（内联输入）/ 并入 select + 确认 / 删除。
               删除确认文案含「只删标签，不会删除会话」红线（logic.tagDeleteConfirm）。 */}
@@ -3281,10 +3353,14 @@ function SessionPanel({ workspacesSvc }) {
                                     style={zipOk ? undefined : { pointerEvents: 'none', opacity: 0.45 }}
                                     title={zipOk ? '含子会话与附件，由 DSH 提供' : '当前持久化后端不支持原始日志导出'}
                                   >下载原始日志 (ZIP)</a>
-                                  <button type="button" className="archv-btn" disabled={mdBusy === it.sessionId} onClick={() => exportMarkdown(it)}>{mdBusy === it.sessionId ? '生成中…' : '导出 Markdown'}</button>
+                                  {['json', 'md'].map(format => (
+                                    <button key={format} type="button" className="archv-btn" disabled={!!exportBusy} onClick={() => exportSession(it, format)}>
+                                      {exportBusy?.id === it.sessionId && exportBusy.format === format ? '生成中…' : format === 'json' ? '导出会话 (JSON)' : '导出 Markdown'}
+                                    </button>
+                                  ))}
                                   <button type="button" className="archv-btn" onClick={() => openSessionImageExport(it.sessionId)}>导出为图片</button>
                                 </div>
-                                <div className="dtl-note">ZIP 含子会话与附件，由 DSH 提供 · Markdown 与图片为本插件生成的可读对话记录</div>
+                                <div className="dtl-note">JSON 可重新导入，包含当前会话的完整事件和压缩记录。子会话与附件文件请另存 ZIP。</div>
                               </div>
                             </div>
                           )
@@ -6198,7 +6274,7 @@ export function apply(ctx) {
   // 注释里说的死锁）。
   const disposeDragAutoScroll = installSidebarDragAutoScroll()
   if (disposeDragAutoScroll) ctx.effect(() => disposeDragAutoScroll)
-  installBranchPointsIntegration(ctx, {
+  const branchNavigation = installBranchPointsIntegration(ctx, {
     postJSON,
     openSessionById: dsmOpenSessionById,
     notify: dsmNotify,
@@ -6206,9 +6282,7 @@ export function apply(ctx) {
     getAuthoritativeTitle: (id) => dsmAuthoritativeTitles.get(String(id)) || null,
     getSessionCwd: dsmGetSessionCwd,
   })
-  installForkFamilyTreeIntegration(ctx, {
-    openSessionById: dsmOpenSessionById,
-  })
+  installForkFamilyTreeIntegration(ctx, branchNavigation)
   installHeaderActionsIntegration(ctx, {
     postJSON,
     notify: dsmShowFloatingToast,

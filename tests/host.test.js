@@ -54,7 +54,13 @@ before(async () => {
     },
     storageDomain: { get: () => ({ global: { get: () => domainState, set: async (next) => Object.assign(domainState, next) } }) },
     webServer: { register: (route) => { routes.set(route.path, route.handler); return () => {} } },
-    get: (name) => name === 'sessions' ? sessions : null,
+    get sessions() { throw new Error('cannot get property "sessions" without inject') },
+    get agents() { throw new Error('cannot get property "agents" without inject') },
+    get: (name) => {
+      if (name === 'sessions') return sessions
+      if (name === 'sessionTitle') return { refresh: async (session) => ({ title: '刷新 ' + session.id, eventSeq: 3 }) }
+      return null
+    },
     effect: (fn) => fn(),
   }
   apply(ctx)
@@ -206,6 +212,14 @@ test('serves latest log-folded titles to the cold sidebar', async () => {
 })
 
 // ---- 回收站状态机回归（0.1.3 兼容加固）-------------------------------------
+
+test('refresh-title uses the live session through the optional service lookup (issue #3)', async () => {
+  const result = await call('/archived-sessions/refresh-title', { sessionId: 'known-1' })
+  assert.equal(result.status, 200)
+  assert.equal(result.body.title, '刷新 known-1')
+  assert.equal(result.body.seq, 3)
+  assert.equal((await call('/archived-sessions/refresh-title', { sessionId: 'unknown' })).status, 404)
+})
 
 test('duplicate soft delete keeps exactly one recoverable entry', async () => {
   await call('/archived-sessions/delete', { sessionId: 'known-1' })
