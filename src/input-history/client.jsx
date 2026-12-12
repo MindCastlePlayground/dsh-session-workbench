@@ -39,6 +39,7 @@ export { DRAFT_SORT_MODES }
 const STYLE_ATTR = 'data-dswb-input-history-style'
 const INPUT_SLOT = 'conversation.input.left'
 const INPUT_SLOT_ID = 'dswb-input-history-btn'
+const COMPOSER_SELECTOR = '[data-composer-input], [data-composer-card] [data-lexical-editor="true"]'
 const SNAPSHOT_DEBOUNCE_MS = 1200
 const QUEUE_RECALL_ATTR = 'data-dswb-queue-recall'
 
@@ -81,6 +82,7 @@ let applyingProgrammatic = false
 const draftListeners = new Set()
 const historyListeners = new Set()
 const modeListeners = new Set()
+const composerBindings = new WeakMap()
 
 function emitDrafts() {
   activeDraftMap = buildActiveDraftMap(historyState, cachedNativeDrafts)
@@ -179,10 +181,8 @@ export function recordSessionDraftText(sessionId, text, options = {}) {
 function findActiveComposerElement() {
   if (typeof document === 'undefined') return null
   const active = document.activeElement
-  if (active && active.getAttribute && active.getAttribute('contenteditable') === 'true') {
-    return active
-  }
-  const candidates = document.querySelectorAll('[contenteditable="true"][role="textbox"], [data-lexical-editor="true"]')
+  if (active?.matches?.(COMPOSER_SELECTOR)) return active
+  const candidates = document.querySelectorAll(COMPOSER_SELECTOR)
   for (const el of candidates) {
     const rect = el.getBoundingClientRect?.()
     if (rect && rect.width > 0 && rect.height > 0) return el
@@ -198,6 +198,13 @@ function readComposerText(el) {
 
 function writeComposerText(el, nextText) {
   if (!el || typeof document === 'undefined') return false
+  const binding = composerBindings.get(el.closest('[data-composer-card]'))
+  if (binding?.inputActions?.setDraft) {
+    // Updating only the DOM leaves Lexical free to restore its previous draft.
+    binding.inputActions.setDraft(nextText)
+    el.focus()
+    return true
+  }
   applyingProgrammatic = true
   try {
     el.focus()
@@ -288,13 +295,20 @@ function findQueueRowRemoveButton(liEl) {
 
 const RECALL_ARROW_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.8v9.4M4.2 8.7L8 12.5l3.8-3.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 
-function InputHistoryButton({ sessionId }) {
+function InputHistoryButton({ sessionId, inputActions }) {
   const sid = sessionId ? String(sessionId) : ''
   const [open, setOpen] = useState(false)
   const [, setTick] = useState(0)
   const btnRef = useRef(null)
   const popRef = useRef(null)
   const [pos, setPos] = useState({ left: 16, bottom: 80 })
+
+  useEffect(() => {
+    const card = btnRef.current?.closest('[data-composer-card]')
+    if (!card || !sid) return
+    composerBindings.set(card, { sid, inputActions })
+    return () => composerBindings.delete(card)
+  }, [sid, inputActions])
 
   useEffect(() => {
     const fn = () => setTick((n) => n + 1)
@@ -335,39 +349,22 @@ function InputHistoryButton({ sessionId }) {
   const canUndo = rec.cursor > 0
   const canRedo = rec.cursor >= 0 && rec.cursor < entries.length - 1
 
-  const applyUndo = useCallback(() => {
-    if (!sid) return
-    const res = undoInputSnapshot(historyState, sid)
+  const restore = useCallback((res) => {
     if (!res.changed) return
+    const editor = btnRef.current?.closest('[data-composer-card]')?.querySelector(COMPOSER_SELECTOR)
+      ?? findActiveComposerElement()
+    if (!writeComposerText(editor, res.text)) return
     if (res.text.trim()) cachedNativeDrafts.set(sid, res.text)
     else cachedNativeDrafts.delete(sid)
     commitHistoryState(res.state, { persist: true, notifyDrafts: true })
-    const el = findActiveComposerElement()
-    if (el) writeComposerText(el, res.text)
+    return true
   }, [sid])
 
-  const applyRedo = useCallback(() => {
-    if (!sid) return
-    const res = redoInputSnapshot(historyState, sid)
-    if (!res.changed) return
-    if (res.text.trim()) cachedNativeDrafts.set(sid, res.text)
-    else cachedNativeDrafts.delete(sid)
-    commitHistoryState(res.state, { persist: true, notifyDrafts: true })
-    const el = findActiveComposerElement()
-    if (el) writeComposerText(el, res.text)
-  }, [sid])
-
-  const applyJump = useCallback((idx) => {
-    if (!sid) return
-    const res = jumpInputSnapshot(historyState, sid, idx)
-    if (!res.changed) return
-    if (res.text.trim()) cachedNativeDrafts.set(sid, res.text)
-    else cachedNativeDrafts.delete(sid)
-    commitHistoryState(res.state, { persist: true, notifyDrafts: true })
-    const el = findActiveComposerElement()
-    if (el) writeComposerText(el, res.text)
-    setOpen(false)
-  }, [sid])
+  const applyUndo = () => restore(undoInputSnapshot(historyState, sid))
+  const applyRedo = () => restore(redoInputSnapshot(historyState, sid))
+  const applyJump = (idx) => {
+    if (restore(jumpInputSnapshot(historyState, sid, idx))) setOpen(false)
+  }
 
   if (!sid) return null
 
@@ -434,16 +431,19 @@ export const inject = ['slots']
 export function apply(ctx) {
   if (typeof document === 'undefined') return
 
-  const resolveCurrentSessionId = () => {
+  // Workspace owns the main selection. Older hosts exposed it on uiSession
+  // or as sessions.list.current. Read and subscribe to the same source.
+  const getSelection = () => ctx.get?.('uiWorkspace')?.selection ?? ctx.get?.('uiSession')?.selection
+  const resolveCurrentSessionId = (editor) => {
     try {
-      const ui = ctx.get?.('uiSession')
-      const sid = ui?.selection?.getSnapshot?.()?.sessionId
-      if (sid) return String(sid)
-    } catch { /* ignore */ }
-    try {
-      const sessions = ctx.get?.('sessions')
-      const cur = sessions?.list?.getSnapshot?.()?.current
-      if (cur) return String(cur)
+      const selection = getSelection()
+      const sid = selection?.getSnapshot
+        ? selection.getSnapshot()?.sessionId
+        : ctx.get?.('sessions')?.list?.getSnapshot?.()?.current
+      // A closing editor can emit focusout after selection has already moved.
+      const binding = editor && composerBindings.get(editor.closest('[data-composer-card]'))
+      if (binding && binding.sid !== sid) return ''
+      return sid ? String(sid) : ''
     } catch { /* ignore */ }
     return ''
   }
@@ -488,7 +488,7 @@ export function apply(ctx) {
       postEditCheckTimer = setTimeout(() => {
         postEditCheckTimer = null
         if (applyingProgrammatic || !editor.isConnected) return
-        if (resolveCurrentSessionId() !== sid) return
+        if (resolveCurrentSessionId(editor) !== sid) return
         const after = readComposerText(editor)
         if (after === lastObservedText) return
         lastObservedText = after
@@ -500,9 +500,9 @@ export function apply(ctx) {
 
     const flushCurrentComposer = (sidOverride, { persist = true, forceNotifyDrafts = true } = {}) => {
       if (applyingProgrammatic) return
-      const sid = sidOverride || resolveCurrentSessionId()
-      if (!sid) return
       const el = findActiveComposerElement()
+      const sid = resolveCurrentSessionId(el)
+      if (!sid || (sidOverride && sidOverride !== sid)) return
       const text = el ? readComposerText(el) : lastObservedText
       recordSessionDraftText(sid, text, { persist, forceNotifyDrafts })
     }
@@ -512,9 +512,9 @@ export function apply(ctx) {
       if (applyingProgrammatic) return
       const target = e.target
       if (!target || !target.closest) return
-      const editor = target.closest('[contenteditable="true"][role="textbox"], [data-lexical-editor="true"]')
+      const editor = target.closest(COMPOSER_SELECTOR)
       if (!editor) return
-      const sid = resolveCurrentSessionId()
+      const sid = resolveCurrentSessionId(editor)
       if (!sid) return
       const text = readComposerText(editor)
       lastObservedText = text
@@ -540,11 +540,11 @@ export function apply(ctx) {
       if (applyingProgrammatic) return
       const target = e.target
       if (!target || !target.closest) return
-      const editor = target.closest('[contenteditable="true"][role="textbox"], [data-lexical-editor="true"]')
+      const editor = target.closest(COMPOSER_SELECTOR)
       if (!editor) return
-      if (snapshotTimer) { clearTimeout(snapshotTimer); snapshotTimer = null }
-      const sid = resolveCurrentSessionId()
+      const sid = resolveCurrentSessionId(editor)
       if (!sid) return
+      if (snapshotTimer) { clearTimeout(snapshotTimer); snapshotTimer = null }
       const text = readComposerText(editor)
       lastObservedText = text
       composerTouchedInSession = true
@@ -555,7 +555,7 @@ export function apply(ctx) {
         postBlurCheckTimer = setTimeout(() => {
           postBlurCheckTimer = null
           if (applyingProgrammatic || !editor.isConnected) return
-          if (resolveCurrentSessionId() !== sid) return
+          if (resolveCurrentSessionId(editor) !== sid) return
           const after = readComposerText(editor)
           if (after.trim().length === 0) {
             lastObservedText = ''
@@ -565,27 +565,36 @@ export function apply(ctx) {
       }
     }
 
+    // DSH can clear the editor before the debounce expires. Its send button
+    // keeps focus in the editor, so clicking it need not produce focusout.
+    const captureSubmission = (editor) => {
+      if (!editor || applyingProgrammatic) return
+      const sid = resolveCurrentSessionId(editor)
+      if (!sid) return
+      const text = readComposerText(editor)
+      if (!text.trim()) return
+      if (snapshotTimer) { clearTimeout(snapshotTimer); snapshotTimer = null }
+      lastObservedText = text
+      composerTouchedInSession = true
+      recordSessionDraftText(sid, text)
+      syncComposerSoon(editor, sid, 120)
+    }
+
+    const onClick = (e) => {
+      // The model picker also advertises aria-busy but opens a menu.
+      const primary = e.target?.closest?.('[data-composer-card] button[aria-busy]:not([aria-haspopup])')
+      if (primary) captureSubmission(primary.closest('[data-composer-card]')?.querySelector(COMPOSER_SELECTOR))
+    }
+
     // 3. Persistent Ctrl+Z / Ctrl+Shift+Z fallback + Enter submit & delete/cut detection
     const onKeyDown = (e) => {
       const target = e.target
       if (!target || !target.closest) return
-      const editor = target.closest('[contenteditable="true"][role="textbox"], [data-lexical-editor="true"]')
+      const editor = target.closest(COMPOSER_SELECTOR)
       if (!editor) return
 
-      // After Enter submit, check on next tick if composer cleared -> sync draft state immediately
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-        const sid = resolveCurrentSessionId()
-        if (sid) {
-          setTimeout(() => {
-            if (applyingProgrammatic) return
-            const after = readComposerText(editor)
-            if (after.trim().length === 0) {
-              lastObservedText = ''
-              composerTouchedInSession = true
-              recordSessionDraftText(sid, '', { persist: true, forceNotifyDrafts: true })
-            }
-          }, 120)
-        }
+        captureSubmission(editor)
         return
       }
 
@@ -595,7 +604,7 @@ export function apply(ctx) {
       // Lexical may preventDefault() on beforeinput for Backspace/Delete/Cut (especially Ctrl+A + Backspace)
       // and clear the DOM programmatically without firing a native `input` event.
       if (e.key === 'Backspace' || e.key === 'Delete' || (mod && !e.altKey && key === 'x')) {
-        const sid = resolveCurrentSessionId()
+        const sid = resolveCurrentSessionId(editor)
         if (sid) syncComposerSoon(editor, sid, 30)
         return
       }
@@ -605,11 +614,11 @@ export function apply(ctx) {
       const isRedo = (key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)
       if (!isUndo && !isRedo) return
 
-      const sid = resolveCurrentSessionId()
+      const sid = resolveCurrentSessionId(editor)
       if (!sid) return
       const beforeText = readComposerText(editor)
       setTimeout(() => {
-        if (applyingProgrammatic) return
+        if (applyingProgrammatic || !editor.isConnected || resolveCurrentSessionId(editor) !== sid) return
         const afterText = readComposerText(editor)
         if (afterText !== beforeText) {
           lastObservedText = afterText
@@ -635,33 +644,33 @@ export function apply(ctx) {
       if (applyingProgrammatic) return
       const target = e.target
       if (!target || !target.closest) return
-      const editor = target.closest('[contenteditable="true"][role="textbox"], [data-lexical-editor="true"]')
+      const editor = target.closest(COMPOSER_SELECTOR)
       if (!editor) return
-      const sid = resolveCurrentSessionId()
+      const sid = resolveCurrentSessionId(editor)
       if (sid) syncComposerSoon(editor, sid, 30)
     }
 
     // 4. Session switch event: flush outgoing session's draft & lastInputAt cleanly
     const handleSessionSwitch = () => {
       const nextSid = resolveCurrentSessionId()
-      if (!nextSid || nextSid === lastActiveSid) return
+      if (nextSid === lastActiveSid) return
       const prevSid = lastActiveSid
+      const pendingInput = snapshotTimer !== null
       lastActiveSid = nextSid
       if (snapshotTimer) { clearTimeout(snapshotTimer); snapshotTimer = null }
       if (postEditCheckTimer) { clearTimeout(postEditCheckTimer); postEditCheckTimer = null }
       if (postBlurCheckTimer) { clearTimeout(postBlurCheckTimer); postBlurCheckTimer = null }
       if (prevSid) {
-        if (composerTouchedInSession && lastObservedText.trim().length === 0) {
-          recordSessionDraftText(prevSid, '', { persist: true, forceNotifyDrafts: true })
+        // Native draft persistence can lag behind the final keystroke or deletion.
+        if (pendingInput || (composerTouchedInSession && !lastObservedText.trim())) {
+          recordSessionDraftText(prevSid, lastObservedText)
         } else {
-          // Reconcile outgoing session from DSH's native persisted draft key
           const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`dsh.conversation.${prevSid}`) : null
-          const nativeText = raw !== null ? parseDshConversationDraft(raw) : lastObservedText
-          recordSessionDraftText(prevSid, nativeText, { persist: true, forceNotifyDrafts: true })
+          recordSessionDraftText(prevSid, raw !== null ? parseDshConversationDraft(raw) : lastObservedText)
         }
       }
       composerTouchedInSession = false
-      const nextRaw = typeof localStorage !== 'undefined' ? localStorage.getItem(`dsh.conversation.${nextSid}`) : null
+      const nextRaw = nextSid && typeof localStorage !== 'undefined' ? localStorage.getItem(`dsh.conversation.${nextSid}`) : null
       lastObservedText = nextRaw !== null ? parseDshConversationDraft(nextRaw) : ''
     }
 
@@ -728,7 +737,7 @@ export function apply(ctx) {
             ev.preventDefault()
             const text = extractQueueRowText(li)
             const editor = findActiveComposerElement()
-            const sid = resolveCurrentSessionId()
+            const sid = resolveCurrentSessionId(editor)
             if (text && editor) {
               const curText = readComposerText(editor)
               const merged = prependQueueTextToDraft(curText, text)
@@ -760,23 +769,17 @@ export function apply(ctx) {
     }
 
     // Subscribe to DSH's native session selection / list changes for zero-polling session switch sync
-    const unsubs = []
+    let unsubscribe
     try {
-      const ui = ctx.get?.('uiSession')
-      if (ui?.selection && typeof ui.selection.subscribe === 'function') {
-        unsubs.push(ui.selection.subscribe(handleSessionSwitch))
-      }
-    } catch { /* ignore */ }
-    try {
-      const sessions = ctx.get?.('sessions')
-      if (sessions?.list && typeof sessions.list.subscribe === 'function') {
-        unsubs.push(sessions.list.subscribe(handleSessionSwitch))
-      }
+      const selection = getSelection()
+      const source = selection?.subscribe ? selection : ctx.get?.('sessions')?.list
+      unsubscribe = source?.subscribe?.(handleSessionSwitch)
     } catch { /* ignore */ }
 
     document.addEventListener('input', onInput, true)
     document.addEventListener('focusout', onFocusOut, true)
     document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('click', onClick, true)
     document.addEventListener('cut', onCut, true)
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', onPageHide)
@@ -788,10 +791,11 @@ export function apply(ctx) {
       if (postBlurCheckTimer) clearTimeout(postBlurCheckTimer)
       if (queueRaf !== null) cancelAnimationFrame(queueRaf)
       if (queueObserver) queueObserver.disconnect()
-      for (const u of unsubs) { try { u() } catch { /* ignore */ } }
+      unsubscribe?.()
       document.removeEventListener('input', onInput, true)
       document.removeEventListener('focusout', onFocusOut, true)
       document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('click', onClick, true)
       document.removeEventListener('cut', onCut, true)
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', onPageHide)

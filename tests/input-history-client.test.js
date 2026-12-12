@@ -1,0 +1,122 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { collectVNodes, createFakeDomEnv, createMockDshClientCtx, createReactHarness } from './helpers/dsh-ui-harness.mjs'
+import { INPUT_HISTORY_STORAGE_KEY } from '../src/input-history/store.js'
+
+const react = createReactHarness()
+react.installGlobals()
+
+async function setup(t, legacy = false) {
+  const dom = createFakeDomEnv()
+  const restore = dom.install()
+  const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const data = new Map()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) },
+  })
+  const ctx = createMockDshClientCtx()
+  const listeners = new Set()
+  t.after(() => {
+    ctx.dispose()
+    restore()
+    if (savedStorage) Object.defineProperty(globalThis, 'localStorage', savedStorage)
+    else delete globalThis.localStorage
+    assert.equal(listeners.size, 0)
+    assert.equal(dom.document.listenerCount('click'), 0)
+  })
+  let current = 'a'
+  const subscribe = fn => {
+    listeners.add(fn)
+    return () => listeners.delete(fn)
+  }
+  if (!legacy) ctx.uiWorkspace.selection = { getSnapshot: () => ({ sessionId: current }), subscribe }
+  ctx.sessions = { list: { getSnapshot: () => legacy ? { current } : { ids: ['a', 'b'] }, subscribe } }
+  ctx.get = key => ctx[key]
+  const client = await import(`../src/input-history/client.jsx?${t.name}`)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  client.apply(ctx)
+  const editor = dom.document.createElement('div')
+  editor.setAttribute('data-composer-input', '')
+  editor.isConnected = true
+  dom.document.body.appendChild(editor)
+  const sendEvent = (type, props) => dom.document.dispatchEvent({ type, target: editor, ...props })
+  return {
+    ctx, editor, sendEvent,
+    input(text) { editor.innerText = text; sendEvent('input') },
+    select(sid) { current = sid; for (const fn of listeners) fn() },
+    history: sid => client.getSessionInputHistory(sid),
+    stored: sid => JSON.parse(data.get(INPUT_HISTORY_STORAGE_KEY) || '{}').sessions?.[sid],
+  }
+}
+
+test('workspace selection routes composer history even when the session catalog has no current field', async t => {
+  const { input, select, stored, sendEvent, history } = await setup(t)
+  input('first')
+  input('first complete')
+  select('b')
+  assert.equal(stored('a').entries.at(-1).text, 'first complete')
+  input('second')
+  sendEvent('focusout')
+  assert.deepEqual(stored('b').entries.map(e => e.text), ['second'])
+  select(undefined)
+  input('no selected session')
+  t.mock.timers.tick(1500)
+  assert.equal(history('b').currentText, 'second')
+})
+
+test('Enter preserves the entire pending draft before DSH clears the editor', async t => {
+  const { input, editor, sendEvent, stored, history } = await setup(t)
+  input('part')
+  input('complete message')
+  sendEvent('keydown', { key: 'Enter', isComposing: true })
+  assert.equal(stored('a'), undefined)
+  sendEvent('keydown', { key: 'Enter' })
+  assert.equal(stored('a').entries.at(-1).text, 'complete message')
+  editor.innerText = ''
+  t.mock.timers.tick(1500)
+  assert.equal(history('a').hasDraft, false)
+  assert.deepEqual(stored('a').entries.map(e => e.text), ['part', 'complete message', ''])
+})
+
+test('repeated restores update the session editor and ignore blur from a previous session', async t => {
+  const { ctx, editor, input, select, sendEvent, history } = await setup(t)
+  const card = document.createElement('div')
+  card.setAttribute('data-composer-card', '')
+  document.body.appendChild(card)
+  card.appendChild(editor)
+  const button = document.createElement('button')
+  card.appendChild(button)
+  input('start')
+  input('full message')
+  sendEvent('focusout')
+
+  const [entry] = ctx.slots.getAll('conversation.input.left')
+  const view = react.mount(entry.component, { sessionId: 'a' })
+  t.after(() => view.unmount())
+  const toggle = collectVNodes(view.tree, n => n.props?.['data-dswb-input-history-btn'])[0]
+  toggle.props.ref.current = button
+  const writes = []
+  view.rerender({ sessionId: 'a', inputActions: { setDraft: text => writes.push(text) } })
+  for (const text of ['start', 'full message']) {
+    toggle.props.onClick()
+    const item = collectVNodes(view.tree, n => n.props?.className?.startsWith('dswb-ih-item ')
+      || n.props?.className === 'dswb-ih-item').find(n => n.props.children[0].props.children === text)
+    item.props.onClick()
+  }
+  assert.deepEqual(writes, ['start', 'full message'])
+  select('b')
+  sendEvent('focusout')
+  assert.equal(history('b').entries.length, 0)
+})
+
+test('legacy session list still tracks drafts and ignores a late send check after switching sessions', async t => {
+  const { input, sendEvent, select, history } = await setup(t, true)
+  input('original')
+  sendEvent('keydown', { key: 'Enter' })
+  select('b')
+  input('other session')
+  t.mock.timers.tick(1500)
+  assert.equal(history('a').currentText, 'original')
+  assert.equal(history('b').currentText, 'other session')
+})

@@ -1,0 +1,121 @@
+import { useEffect, useRef, useState } from 'react'
+
+export const readingModes = [
+  ['full', '全部展开'], ['fold', '全部折叠'], ['questions', '只看提问'], ['answers', '只看最终回复'],
+]
+
+// Only completed turns participate. In particular, leave pending approvals and running tools alone.
+export function useReadingTools(root, sessionId, show) {
+  const [mode, setMode] = useState('full')
+  const controller = useRef(null)
+  const open = useRef(show)
+  open.current = show
+  useEffect(() => {
+    const scope = root.current?.closest('[data-conversation-session]') ??
+      Array.from(document.querySelectorAll('[data-conversation-session]')).find(e => e.dataset.conversationSession === sessionId)
+    if (!scope || scope.dataset.conversationSession !== sessionId) return
+    const overrides = new Map()
+    let current = 'full'
+    let scheduled = 0
+    const buttons = new Set()
+    function button(row, kind, click) {
+      let el = row.querySelector(':scope > .dswb-read-' + kind)
+      if (!el) {
+        el = document.createElement('button')
+        el.type = 'button'
+        el.className = 'dswb-read-' + kind
+        el.addEventListener('click', click)
+        buttons.add(el)
+        row.appendChild(el)
+      }
+      return el
+    }
+    function refresh() {
+      scheduled = 0
+      for (const el of buttons) if (!el.isConnected) buttons.delete(el)
+      const groups = new Map()
+      for (const row of scope.querySelectorAll('[data-chat-flow-key]')) {
+        const { chatFlowKind: kind, chatTurn: turn, chatNodeKey: key } = row.dataset
+        if (kind === 'compaction' || kind === 'manual-compaction') {
+          const el = button(row, 'checkpoint', () => open.current('history', { key }))
+          if (!el.textContent) el.textContent = '查看压缩节点 ›'
+          continue
+        }
+        if (!turn || row.parentElement.closest('[data-chat-flow-key]')) continue
+        if (!groups.has(turn)) groups.set(turn, [])
+        groups.get(turn).push(row)
+      }
+      for (const [turn, rows] of groups) {
+        const question = rows.find(r => r.dataset.chatFlowKind === 'user')
+        const answer = rows.findLast(r => r.dataset.chatFlowKind === 'assistant-step' && r.dataset.chatGroupPart !== 'reasoning')
+        const complete = question && answer && rows.some(r => r.dataset.chatFlowKind === 'turn-tail')
+        if (!complete) {
+          for (const r of rows) {
+            r.removeAttribute('data-dswb-reading')
+            r.querySelector(':scope > .dswb-read-turn')?.remove()
+          }
+          continue
+        }
+        const key = question.dataset.chatNodeKey
+        const view = overrides.get(key) ?? current
+        const el = button(question, 'turn', () => {
+          const y = question.getBoundingClientRect().top
+          const old = overrides.get(key) ?? current
+          overrides.set(key, old === 'full' ? (current === 'full' ? 'fold' : current) : 'full')
+          refresh()
+          const scroller = question.closest('[data-conversation-scroll]')
+          if (scroller) scroller.scrollTop += question.getBoundingClientRect().top - y
+        })
+        const preview = view === 'fold' ? question.querySelector('[data-message-bubble]')?.textContent.trim().slice(0, 120) : ''
+        const label = `第 ${turn} 轮${preview ? '　' + preview : ''}`
+        if (el.textContent !== label) el.textContent = label
+        el.setAttribute('aria-expanded', String(view === 'full'))
+        el.setAttribute('aria-label', (view === 'full' ? '折叠' : '展开') + '第 ' + turn + ' 轮')
+        for (const row of rows) {
+          let state = ''
+          if (row === question) state = view
+          else if (view !== 'full' && !(view === 'answers' && row === answer) &&
+            !(view === 'questions' && ['steering', 'user'].includes(row.dataset.chatFlowKind))) state = 'hidden'
+          if (state) row.dataset.dswbReading = state
+          else row.removeAttribute('data-dswb-reading')
+        }
+      }
+    }
+    const observer = new MutationObserver(records => {
+      if (scheduled || !records.some(r => Array.from([...r.addedNodes, ...r.removedNodes]).some(node =>
+        node.nodeType === 1 && (node.matches('[data-chat-flow-key]') || node.querySelector('[data-chat-flow-key]'))))) return
+      scheduled = requestAnimationFrame(refresh)
+    })
+    observer.observe(scope, { childList: true, subtree: true })
+    refresh()
+    controller.current = value => {
+      current = value
+      overrides.clear()
+      setMode(value)
+      refresh()
+    }
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(scheduled)
+      for (const el of buttons) el.remove()
+      for (const row of scope.querySelectorAll('[data-dswb-reading]')) row.removeAttribute('data-dswb-reading')
+      controller.current = null
+    }
+  }, [root, sessionId])
+  return [mode, value => controller.current?.(value)]
+}
+
+export const readingStyles = `
+[data-dswb-reading=hidden],[data-dswb-reading=fold]>:not(.dswb-read-turn),[data-dswb-reading=answers]>:not(.dswb-read-turn){display:none!important}
+[data-dswb-reading]:not([data-dswb-reading=hidden]){position:relative}
+.dswb-read-turn,.dswb-read-checkpoint{appearance:none;display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--dsw-alias-label-secondary,#778194);font-size:12px;line-height:1.5;cursor:pointer;border-radius:7px;padding:4px 7px}
+.dswb-read-turn{position:absolute;left:0;bottom:1px;max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;z-index:1}
+.dswb-read-turn:before{content:"";flex:none;width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin-right:2px}
+.dswb-read-turn[aria-expanded=true]:before{transform:rotate(45deg) translateY(-2px)}
+.dswb-read-turn:hover,.dswb-read-checkpoint:hover{color:var(--dsw-alias-state-business-primary,#506bda);background:var(--dsw-alias-interactive-bg-hover,#8882)}
+.dswb-read-checkpoint{margin:2px auto;color:var(--dsw-alias-state-business-primary,#506bda)}
+[data-dswb-reading=fold]>.dswb-read-turn,[data-dswb-reading=answers]>.dswb-read-turn{position:relative;bottom:auto;margin:10px 0 5px}
+[data-dswb-reading=fold]>.dswb-read-turn{display:block;text-align:left;width:100%;max-width:100%;padding:11px 14px;border:1px solid var(--dsw-alias-border-l2,#8883);border-radius:12px;color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-layer-1,Canvas);box-shadow:0 4px 0 -1px var(--dsw-alias-bg-layer-2,Canvas),0 5px 0 -1px #8996ad4d,0 8px 0 -2px var(--dsw-alias-bg-layer-2,Canvas),0 9px 0 -2px #8996ad33;font-size:13px}
+[data-dswb-reading=fold]>.dswb-read-turn:before{display:inline-block;margin:0 12px 1px 0;color:var(--dsw-alias-state-business-primary,#506bda)}
+[data-dswb-reading=fold]>.dswb-read-turn:hover{border-color:var(--dsw-alias-state-business-primary,#506bda)}
+`

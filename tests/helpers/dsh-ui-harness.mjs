@@ -422,6 +422,9 @@ export function createFakeDomEnv() {
       set.add(fn)
     },
     removeEventListener(ev, fn) { docListeners.get(ev)?.delete(fn) },
+    dispatchEvent(event) {
+      for (const fn of docListeners.get(event.type) ?? []) fn(event)
+    },
     listenerCount(ev) { return docListeners.get(ev)?.size || 0 },
   }
 

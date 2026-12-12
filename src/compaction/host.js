@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { registerRecall } from './recall.js'
 import { summarize } from './summary.js'
+import { contextPins, registerContextTools } from './context.js'
 
 export const compactionServices = ['agents', 'webServer', 'sessions', 'tools', 'llm', 'tokenMeter']
 const modes = new Set(['native', 'focus', 'anchored', 'extract'])
@@ -24,6 +25,7 @@ export function preferences(path) {
   )
   const save = db.prepare('INSERT INTO choices(sid,changed,algorithm,recall) VALUES(?,?,?,?)')
   return {
+    pins: contextPins(db),
     get(header) {
       if (!header || header.origin === 'subagent') return native
       const row = own.get(header.id) ?? initial.get(header.createdAt ?? 0)
@@ -130,6 +132,7 @@ export function applyCompaction(ctx) {
     'workbench: compaction hooks',
   )
   registerRecall(ctx, store.get)
+  registerContextTools(ctx, store.pins)
   async function handler(req, res) {
     const send = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })

@@ -1140,6 +1140,7 @@ export function apply(ctx) {
       purged = true
     })
     if (!purged) throw new Error('彻底删除失败')
+    ctx.emit?.('dswb/session-purged', sid)
     // 星标清理必须 await。原先这里是浮动写入（`stars.removeIds([sid]).catch(...)`）：
     // 删除结果先返回、星标文件随后才落地，正好会撞上调用方（或测试 teardown）已开始的
     // 状态目录清理 → `ENOTEMPTY: rmdir .../state`（全量测试里约 1/4 概率偶发失败）。

@@ -1,5 +1,7 @@
 import React, { useRef, useState, useEffect, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
+import { readingModes, readingStyles, useReadingTools } from './reading.js'
+import { ContextPanel, contextStyles } from './context-panel.jsx'
 
 const choices = [
   ['native', '原生压缩', '使用 DSH 默认策略，适合常规会话'],
@@ -39,11 +41,11 @@ async function settings(id, choice, signal) {
   const data = await res.json().catch(() => {
     throw new Error('压缩服务未就绪，请重新读取')
   })
-  if (!res.ok) throw new Error(data.error || '无法读取压缩设置')
+  if (!res.ok) throw Object.assign(new Error(data.error || '无法读取压缩设置'), { status: res.status })
   return data
 }
 
-function Picker({ sessionId, run }) {
+function Picker({ sessionId, run, ctx }) {
   const [choice, setChoice] = useState(null)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -52,14 +54,29 @@ function Picker({ sessionId, run }) {
     panel = useRef(null),
     trigger = useRef(null)
   const label = choices.find(([key]) => choice?.algorithm === key)?.[1]
+  const [dialog, setDialog] = useState(null)
+  function show(tab, target) {
+    setOpen(false)
+    setDialog({ tab, target })
+  }
+  const [view, changeView] = useReadingTools(root, sessionId, show)
   useEffect(() => {
     const controller = new AbortController()
-    settings(sessionId, null, controller.signal)
-      .then(setChoice)
-      .catch((e) => {
-        if (!controller.signal.aborted) setError(e.message)
-      })
-    return () => controller.abort()
+    let timer
+    // The input slot can mount before DSH has resumed the agent for a cold session.
+    async function read(attempt = 0) {
+      try {
+        const value = await settings(sessionId, null, controller.signal)
+        if (!controller.signal.aborted) setChoice(value)
+      } catch (e) {
+        if (controller.signal.aborted) return
+        if ((e.status === 404 || e.status === 409) && attempt < 4) {
+          timer = setTimeout(() => read(attempt + 1), 200 * 2 ** attempt)
+        } else setError(e.message)
+      }
+    }
+    read()
+    return () => { clearTimeout(timer); controller.abort() }
   }, [sessionId])
 
   function close() {
@@ -231,9 +248,21 @@ function Picker({ sessionId, run }) {
                 </button>
               </>
             )}
+            <hr />
+            <button role="menuitem" onClick={() => show('pins')}><span>固定上下文</span><span aria-hidden="true">›</span></button>
+            <button role="menuitem" onClick={() => show('history')}><span>压缩历史</span><span aria-hidden="true">›</span></button>
+            <button role="menuitem" onClick={() => show('trim')}><span>裁剪上下文</span><span aria-hidden="true">›</span></button>
+            <hr />
+            <div className="dswb-cp-note">消息显示</div>
+            <div className="dswb-cp-modes">
+              {readingModes.map(([value, title]) => <button key={value} role="menuitemradio"
+                aria-checked={view === value} onClick={() => { changeView(value); close() }}>{title}</button>)}
+            </div>
           </div>,
           document.body,
         )}
+      {dialog && createPortal(<ContextPanel ctx={ctx} sessionId={sessionId} initial={dialog}
+        onClose={() => { setDialog(null); trigger.current?.focus() }} />, document.body)}
     </span>
   )
 }
@@ -248,7 +277,7 @@ export function applyCompactionClient(ctx) {
   }
   ctx.effect(() => {
     const style = document.createElement('style')
-    style.textContent = styles
+    style.textContent = styles + readingStyles + contextStyles
     document.head.appendChild(style)
     return () => style.remove()
   }, 'workbench: compression menu')
@@ -266,7 +295,7 @@ export function applyCompactionClient(ctx) {
             }),
           },
           ({ sessionId, available }) =>
-            available ? <Picker key={sessionId} sessionId={sessionId} run={run} /> : null,
+            available ? <Picker key={sessionId} sessionId={sessionId} run={run} ctx={ctx} /> : null,
         ),
       ),
     'workbench: compression picker',

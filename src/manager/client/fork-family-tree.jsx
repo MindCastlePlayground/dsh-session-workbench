@@ -89,7 +89,17 @@ const FORK_TREE_CSS = `
 .dswb-fft-btn.primary{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 14%,transparent);color:var(--dsw-alias-state-business-primary,#7ea0ff);font-weight:500}
 .dswb-fft-viewport{position:relative;flex:1;overflow:auto;cursor:grab;background-image:radial-gradient(color-mix(in srgb,var(--dsw-alias-label-tertiary,#888) 18%,transparent) 1px,transparent 1px);background-size:18px 18px}
 .dswb-fft-viewport:active{cursor:grabbing}
-.dswb-fft-stage{position:relative;transform-origin:0 0;transition:transform .16s ease}
+.dswb-fft-body{position:relative;display:flex;flex:1;min-height:0}
+.dswb-fft-size{position:relative;overflow:clip}
+.dswb-fft-stage{position:relative;transform-origin:0 0}
+.dswb-fft-map{position:absolute;right:16px;bottom:16px;display:grid;justify-items:end;gap:6px}
+.dswb-fft-map-box{position:relative;width:clamp(136px,17vw,226px);height:clamp(72px,12vh,124px);background:var(--dsw-alias-bg-layer-1,Canvas);border:1px solid var(--dsw-alias-border-l2,#8884);border-radius:10px;box-shadow:0 3px 16px #0002;overflow:hidden;touch-action:none;cursor:crosshair}
+.dswb-fft-map canvas{display:block;width:100%;height:100%}
+.dswb-fft-map-window{position:absolute;top:0;left:0;box-sizing:border-box;border:1.5px solid var(--dsw-alias-state-business-primary,#506bda);border-radius:4px;background:#5878ed1c;box-shadow:0 0 0 240px #79859a16;cursor:grab}
+.dswb-fft-map-box:active .dswb-fft-map-window{cursor:grabbing}
+.dswb-fft-map button{width:28px;height:28px;padding:0;justify-content:center;background:var(--dsw-alias-bg-layer-1,Canvas);box-shadow:0 1px 6px #0001}
+.dswb-fft-map :focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#506bda);outline-offset:2px}
+@media(max-width:640px){.dswb-fft-map{right:9px;bottom:9px}}
 .dswb-fft-svg{position:absolute;inset:0;pointer-events:none;overflow:visible}
 .dswb-fft-host *{box-sizing:border-box}
 .dswb-fft-host :focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#5b7cfa);outline-offset:2px}
@@ -598,6 +608,109 @@ function TurnJumpMenu({ menu, onClose, openSession }) {
   )
 }
 
+function BranchMap({ layout, viewportRef, zoom }) {
+  const canvas = useRef(null)
+  const frame = useRef(null)
+  const drag = useRef(null)
+  const scale = useRef(1)
+  const [visible, setVisible] = useState(true)
+
+  useLayoutEffect(() => {
+    const vp = viewportRef.current
+    const el = canvas.current
+    if (!vp || !el) return
+    let left, top, ratio
+    function sync() {
+      const rect = frame.current.style
+      rect.width = Math.min(layout.width * ratio, vp.clientWidth * scale.current) + 'px'
+      rect.height = Math.min(layout.height * ratio, vp.clientHeight * scale.current) + 'px'
+      rect.transform = `translate(${left + vp.scrollLeft * scale.current}px,${top + vp.scrollTop * scale.current}px)`
+    }
+    function draw() {
+      const w = el.clientWidth, h = el.clientHeight
+      if (!w || !h) return
+      const dpr = window.devicePixelRatio || 1
+      el.width = Math.round(w * dpr)
+      el.height = Math.round(h * dpr)
+      const ctx = el.getContext('2d')
+      ratio = Math.min((w - 16) / layout.width, (h - 16) / layout.height)
+      scale.current = ratio / zoom
+      left = (w - layout.width * ratio) / 2
+      top = (h - layout.height * ratio) / 2
+      ctx.scale(dpr, dpr)
+      ctx.translate(left, top)
+      ctx.scale(ratio, ratio)
+      ctx.lineWidth = 1 / ratio
+      for (const e of layout.edges) {
+        ctx.strokeStyle = e.color
+        ctx.beginPath()
+        ctx.moveTo(e.x1 ?? e.x, e.y1)
+        ctx.lineTo(e.x1 ?? e.x, e.y2)
+        ctx.lineTo(e.x2 ?? e.x, e.y2)
+        ctx.stroke()
+      }
+      for (const item of layout.items) {
+        ctx.fillStyle = item.color.stroke
+        ctx.globalAlpha = item.kind === 'branch' ? 1 : .6
+        ctx.fillRect(item.x, item.y, item.w, Math.max(1 / ratio, item.h))
+        if (item.kind === 'branch' && item.node.isCurrent) {
+          ctx.strokeStyle = item.color.stroke
+          const pad = 2 / ratio
+          ctx.strokeRect(item.x - pad, item.y - pad, item.w + 2 * pad, item.h + 2 * pad)
+        }
+      }
+      sync()
+    }
+    draw()
+    const observer = new ResizeObserver(draw)
+    observer.observe(vp)
+    observer.observe(el)
+    vp.addEventListener('scroll', sync, { passive: true })
+    return () => {
+      observer.disconnect()
+      vp.removeEventListener('scroll', sync)
+    }
+  }, [layout, viewportRef, zoom, visible])
+
+  function start(e) {
+    if (e.button !== 0 || !e.isPrimary) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const box = frame.current.getBoundingClientRect()
+    const offsetX = e.target === frame.current ? e.clientX - box.left : box.width / 2
+    const offsetY = e.target === frame.current ? e.clientY - box.top : box.height / 2
+    const vp = viewportRef.current
+    drag.current = { x: box.left + offsetX, y: box.top + offsetY, left: vp.scrollLeft, top: vp.scrollTop }
+    move(e)
+  }
+  function move(e) {
+    const d = drag.current
+    if (!d || !e.currentTarget.hasPointerCapture(e.pointerId)) return
+    viewportRef.current.scrollTo(d.left + (e.clientX - d.x) / scale.current, d.top + (e.clientY - d.y) / scale.current)
+  }
+  function key(e) {
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
+    if (!step) return
+    e.preventDefault()
+    e.stopPropagation()
+    const vp = viewportRef.current
+    vp.scrollBy(vp.clientWidth * step[0] / 2, vp.clientHeight * step[1] / 2)
+  }
+  const label = visible ? '收起小地图' : '展开小地图'
+  return <div className="dswb-fft-map">
+    <button type="button" className="dswb-fft-btn" aria-label={label} title={label}
+      aria-expanded={visible} onClick={() => setVisible(v => !v)}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2 3.5 6 2l4 1.5L14 2v10.5L10 14l-4-1.5L2 14zM6 2v10.5M10 3.5V14" />
+      </svg>
+    </button>
+    {visible && <div className="dswb-fft-map-box" tabIndex={0} role="group" aria-label="分支树小地图，方向键移动视口"
+      onPointerDown={start} onPointerMove={move} onLostPointerCapture={() => { drag.current = null }} onKeyDown={key}>
+      <canvas ref={canvas} />
+      <span className="dswb-fft-map-window" ref={frame} />
+    </div>}
+  </div>
+}
+
 function ForkFamilyTreeCanvas({ sessionId, openSession }) {
   const [data, setData] = useState(() => (warmCache && warmCache.sessionId === sessionId ? warmCache.data : null))
   const [loading, setLoading] = useState(() => !(warmCache && warmCache.sessionId === sessionId))
@@ -821,6 +934,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
       ) : !data?.root ? (
         <div className="dswb-fft-empty">暂未找到当前会话的轮次或分支记录</div>
       ) : (
+        <div className="dswb-fft-body">
         <div
           ref={viewportRef}
           className="dswb-fft-viewport"
@@ -829,6 +943,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
           onMouseUp={handleMouseUp}
           onMouseLeave={handleMouseUp}
         >
+          <div className="dswb-fft-size" style={{ width: layout.width * zoom, height: layout.height * zoom }}>
           <div
             className="dswb-fft-stage"
             style={{
@@ -1093,6 +1208,9 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
               return null
             })}
           </div>
+          </div>
+        </div>
+        <BranchMap layout={layout} viewportRef={viewportRef} zoom={zoom} />
         </div>
       )}
 
