@@ -1,4 +1,4 @@
-// 官方持久投影缓存（`ctx.sessionProjectionCache`）的读取助手 —— 3.8.1 底座换轨。
+// 读取 DSH 的持久投影。0.3.0 通过 sessionProjections 读取，旧版通过 sessionProjectionCache。
 //
 // 背景：0.2.2-rc.3 的 dsh-base 默认挂载 `dsh-session-projection-cache`
 // （`writeEveryEvents: 200` / `writeIntervalMs: 5000`）。它给出一层**只读 header、
@@ -35,40 +35,46 @@ export function hintsFromValues(values, opts) {
 }
 
 /**
- * 没有 `summaryKeys()`（0.2.1 一代）时用的最小键集。
+ * 0.3.0 及没有 `summaryKeys()` 的旧版使用的最小键集。
  *
  * 为什么不用 `undefined`（= 全部键）：`viewCheckpoint` 会把每个注册了 `wire` 的
  * 投影都 parse 一遍，那里面可能有整段消息/工具日志——侧栏每拍对每条会话都读一次
  * 全部键是不可接受的。这两个键都拿不到时也只是「没有提示」，不会出错。
  */
-const FALLBACK_KEYS = Object.freeze(['title', 'sessionListMetadata'])
+const HINT_KEYS = Object.freeze(['title', 'sessionListMetadata'])
 
 /**
  * 读一条会话的冷提示（同步、零 I/O）。
  *
- * 先用 `cachedSnapshot(header, summaryKeys())`：这是当前格式代的完整视图；
- * 拿不到时退 `cachedPredecessorTitle(header)`——格式代际（v3→v4）之间缓存里
- * 只剩前代标题，官方也承认它是「可能过期但绝不超前的真实事实」。
+ * 优先当前格式的缓存。旧格式只有标题语义稳定，不能拿来判空。
  *
  * @param {object|undefined|null} cache `ctx.sessionProjectionCache`
- * @param {object|undefined|null} registry `ctx.sessionProjections`（取其 summaryKeys）
+ * @param {object|undefined|null} registry `ctx.sessionProjections`
  * @param {object|undefined|null} header list 快照里的 SessionHeader
  * @returns {{title: string|null, blank: boolean|null, fromPredecessor: boolean}|null}
  */
 export function readCachedHints(cache, registry, header) {
-  if (!cache || typeof cache !== 'object' || typeof cache.cachedSnapshot !== 'function') return null
   if (!header || typeof header !== 'object') return null
+  if (typeof registry?.getProjectionsFromCache === 'function') {
+    try {
+      const current = registry.getProjectionsFromCache(header, HINT_KEYS)
+      if (current) return hintsFromValues(current.values)
+      const older = registry.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true })
+      return hintsFromValues({ title: older?.values?.title }, { fromPredecessor: true })
+    } catch { return null }
+  }
+  if (typeof cache?.cachedSnapshot !== 'function') return null
   // 键选择只用官方自己给出的 summary 集合：它随注册/注销变化，不能在这里缓存
   // 常量（拿到未注册的键无害，但拿不到新注册的键就会白丢一次命中）。
   let keys
   try {
-    keys = registry && typeof registry.summaryKeys === 'function' ? registry.summaryKeys() : FALLBACK_KEYS
-  } catch (e) { keys = FALLBACK_KEYS }
+    keys = registry && typeof registry.summaryKeys === 'function' ? registry.summaryKeys() : HINT_KEYS
+  } catch (e) { keys = HINT_KEYS }
   let snap = null
   try { snap = cache.cachedSnapshot(header, keys) } catch (e) { snap = null }
   if (!snap && typeof cache.cachedPredecessorTitle === 'function') {
     try { snap = cache.cachedPredecessorTitle(header) } catch (e) { snap = null }
-    return hintsFromValues(snap && snap.values, { fromPredecessor: true })
+    return hintsFromValues({ title: snap?.values?.title }, { fromPredecessor: true })
   }
   return hintsFromValues(snap && snap.values, { fromPredecessor: false })
 }

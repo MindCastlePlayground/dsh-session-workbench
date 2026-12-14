@@ -11,9 +11,13 @@ export const RELEASES = new Map([
     commit: '4b399c39a6d1479cd84ca591b4d7c88e24d38a96',
     patch: 'dsh-session-relocation.patch',
   }],
+  ['0.3.0-rc.1', {
+    commit: 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87',
+    patch: 'dsh-session-relocation-0.3.0-rc.1.patch',
+  }],
 ])
 
-export const DEFAULT_RELEASE = '0.2.3-alpha.2'
+export const DEFAULT_RELEASE = '0.3.0-rc.1'
 
 export const PATCHED_PACKAGES = Object.freeze({
   'dsh-agent': 'packages/core/agent/src/index.ts',

@@ -2544,7 +2544,14 @@ function SessionPanel({ workspacesSvc, close }) {
       <p className="archv-sub">
         统一管理全部会话：归档 / 恢复 / 移动到其他工作区 / 会话详情 / 批量操作，删除会先进入回收站，可在回收站内恢复或彻底清理。
       </p>
-      <UpdaterPanel updater={updater} onCopy={(msg) => showToast(msg, 'ok')} />
+      <UpdaterPanel
+        updater={updater}
+        currentSessionId={dsmActiveSessionId()}
+        onOpenSession={(targetSid) => {
+          if (targetSid) dsmOpenSessionById(targetSid)
+        }}
+        onCopy={(msg) => showToast(msg, 'ok')}
+      />
       {error && (
         <div className="archv-err" role="alert">
           <span>{error}</span>

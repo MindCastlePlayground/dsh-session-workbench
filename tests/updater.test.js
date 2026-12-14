@@ -599,3 +599,60 @@ test('createProxyFetch routes HTTP requests through proxy and follows redirects'
     await new Promise((resolve) => proxyServer.close(resolve))
   }
 })
+
+for (const api of ['create', 'createSession']) {
+  test(`updater submits diagnostics to the new session returned by sessionController.${api}`, async () => {
+    const followedUp = []
+    const fakeCtx = {
+      get(name) {
+        if (name === 'sessionController') {
+          return {
+            async [api]({ cwd }) {
+              assert.equal(cwd, '/workspace/demo')
+              return api === 'create' ? { sessionId: 'diag-sess-1' } : { id: 'diag-sess-1', cwd }
+            },
+            async resolveAgent(id) {
+              return {
+                agent: {
+                  followup(msg) {
+                    followedUp.push({ id, msg })
+                  },
+                },
+              }
+            },
+          }
+        }
+        if (name === 'workspaceRegistry') {
+          return { list: () => [{ path: '/workspace/demo' }] }
+        }
+        return null
+      },
+    }
+
+    const handlers = createUpdaterHandlers(fakeCtx, {
+      currentVersion: '1.16.1',
+      fetchImpl: async () => {
+        throw new Error('simulated proxy failure')
+      },
+    })
+
+    // 1. Check fails and captures debugLog automatically
+    const checkRes = mockRes()
+    await handlers.onCheck(mockReq('POST'), checkRes)
+    const checkJson = checkRes.json()
+    assert.equal(checkJson.state, UPDATER_STATE.ERROR)
+    assert.ok(typeof checkJson.debugLog === 'string' && checkJson.debugLog.includes('simulated proxy failure'))
+
+    // 2. Direct DSH log analysis creates a session and dispatches the diagnostic prompt via agent.followup
+    const analyzeRes = mockRes()
+    await handlers.onAnalyze(mockReq('POST', {}), analyzeRes)
+    const analyzeJson = analyzeRes.json()
+    assert.equal(analyzeJson.ok, true)
+    assert.equal(analyzeJson.dispatched, true)
+    assert.equal(analyzeJson.sessionId, 'diag-sess-1')
+    assert.equal(analyzeJson.mode, 'new-session')
+    assert.equal(followedUp.length, 1)
+    assert.equal(followedUp[0].id, 'diag-sess-1')
+    assert.ok(followedUp[0].msg.content[0].text.includes('simulated proxy failure'))
+  })
+}

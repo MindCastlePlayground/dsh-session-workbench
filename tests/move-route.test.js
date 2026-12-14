@@ -326,6 +326,27 @@ test('a writer that finishes closing during the request can be moved immediately
   }
 })
 
+test('DSH 0.3 tracks native fork handles and restores createFromData on plugin unload', async () => {
+  const { trackAgentHandles } = await import('../src/manager/agent-handles.js')
+  const handles = new WeakMap()
+  const data = { header: { id: 'child' } }
+  const handle = { agent: { id: 'child' }, dispose() {} }
+  class Registry {
+    async createFromData(child, options) {
+      assert.equal(this, registry)
+      assert.equal(child, data)
+      assert.equal(options.mode, 'create')
+      return handle
+    }
+  }
+  const registry = new Registry()
+  const restore = trackAgentHandles(registry, handles)
+  assert.equal(await registry.createFromData(data, { mode: 'create' }), handle)
+  assert.equal(handles.get(handle.agent), handle)
+  restore()
+  assert.equal(registry.createFromData, Registry.prototype.createFromData)
+})
+
 test('getter-based WorkspaceEntity detaches before sessionPaths flips and unpatched held agents can move', async (t) => {
   const isoRoot = await mkdtemp(join(tmpdir(), 'dsm-move-iso-'))
   t.after(() => rm(isoRoot, { recursive: true, force: true }))

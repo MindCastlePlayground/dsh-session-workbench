@@ -11,7 +11,6 @@ function textBlocks(content) {
 
 function messageText(event) {
   if (event?.type === 'user/message') return textBlocks(event.data?.content)
-  if (event?.type === 'assistant/message') return textBlocks(event.data?.message?.content)
   if (event?.type === 'tool/result') {
     const parts = []
     for (const block of event.data?.message?.content ?? []) {
@@ -38,6 +37,31 @@ function toolCallText(data) {
   return rendered ? `${name}\n${rendered}` : name
 }
 
+function assistantOriginals(event) {
+  const content = event.data?.message?.content
+  if (!Array.isArray(content)) return []
+  const originals = []
+  let text = []
+  const flushText = () => {
+    const value = text.join('\n').trim()
+    if (value) originals.push({ seq: event.seq, role: 'assistant', text: value })
+    text = []
+  }
+  for (const block of content) {
+    if (block?.type === 'text' && typeof block.text === 'string') {
+      text.push(block.text)
+    } else if (block?.type === 'tool-call') {
+      flushText()
+      const value = toolCallText(block)
+      if (value) originals.push({ seq: event.seq, role: 'tool-call', text: value })
+    } else if (block?.type !== 'reasoning') {
+      flushText()
+    }
+  }
+  flushText()
+  return originals
+}
+
 function originalFor(event, validCheckpointSeqs, hiddenRanges) {
   if (!event || !Number.isSafeInteger(event.seq) || isSeqHidden(event.seq, hiddenRanges)) return null
   if (event.type === 'user/message') {
@@ -51,12 +75,11 @@ function originalFor(event, validCheckpointSeqs, hiddenRanges) {
   }
   if (event.type === 'assistant/message') {
     if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return null
-    const text = messageText(event)
-    return text ? { seq: event.seq, role: 'assistant', text } : null
+    return assistantOriginals(event)
   }
   if (event.type === 'tool/call') {
     const text = toolCallText(event.data)
-    return text ? { seq: event.seq, role: 'tool', text } : null
+    return text ? { seq: event.seq, role: 'tool-call', text } : null
   }
   if (event.type === 'tool/result') {
     if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return null
@@ -78,9 +101,12 @@ function preview(text, limit = 140) {
 export function compressionHistory(events, detailSeq = null) {
   if (!Array.isArray(events) || events.length === 0) return []
 
+  const hiddenRanges = computeTreeView(rebuildEditTree(events)).hiddenRanges
+
   const summariesById = new Map()
   for (const event of events) {
-    if (event?.type !== 'compaction/summary' || typeof event.data?.compactionId !== 'string') continue
+    if (event?.type !== 'compaction/summary' || isSeqHidden(event.seq, hiddenRanges) ||
+        typeof event.data?.compactionId !== 'string') continue
     const id = event.data.compactionId
     if (!summariesById.has(id)) summariesById.set(id, [])
     summariesById.get(id).push(event)
@@ -89,7 +115,8 @@ export function compressionHistory(events, detailSeq = null) {
   const checkpoints = []
   const validCheckpointSeqs = new Set()
   for (const event of events) {
-    if (event?.type !== 'user/message' || event.data?.source?.kind !== 'compact-checkpoint') continue
+    if (event?.type !== 'user/message' || isSeqHidden(event.seq, hiddenRanges) ||
+        event.data?.source?.kind !== 'compact-checkpoint') continue
     const source = event.data.source
     if (typeof source.compactionId !== 'string' || event.surfaceOp?.op !== 'replace') continue
     const sourceSeqs = Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : []
@@ -132,7 +159,6 @@ export function compressionHistory(events, detailSeq = null) {
     for (const event of events) {
       if (Number.isSafeInteger(event?.seq) && !bySeq.has(event.seq)) bySeq.set(event.seq, event)
     }
-    const hiddenRanges = computeTreeView(rebuildEditTree(events)).hiddenRanges
     const originals = []
     let missing = 0
     let beforeChars = 0
@@ -147,8 +173,11 @@ export function compressionHistory(events, detailSeq = null) {
       if (!original) {
         continue
       }
-      beforeChars += original.text.length
-      originals.push(original)
+      const entries = Array.isArray(original) ? original : [original]
+      for (const entry of entries) {
+        beforeChars += entry.text.length
+        originals.push(entry)
+      }
     }
     const { detail, ...item } = checkpoint
     return [{

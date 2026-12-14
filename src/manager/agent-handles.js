@@ -4,7 +4,8 @@ export function trackAgentHandles(registry, handles) {
   if (typeof registry.withSessionRelocation === 'function') return
 
   const restore = []
-  for (const method of ['create', 'resume']) {
+  // DSH 0.3 creates native forks from the child's SessionData.
+  for (const method of ['create', 'resume', 'createFromData']) {
     // Read the original descriptor so Cordis can still bind the wrapped
     // method to each caller's context when the host invokes it.
     const own = Object.getOwnPropertyDescriptor(registry, method)

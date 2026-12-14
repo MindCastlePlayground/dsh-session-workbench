@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import { preferences } from '../src/compaction/host.js'
 import { registerContextTools } from '../src/compaction/context.js'
+import { planBranchRecord, planSwitchRecord, rebuildEditTree } from '../src/message-edit/tree.js'
 
 test('fixed excerpts survive reopening and compaction, stay session-local and can be withdrawn', t => {
   const dir = mkdtempSync(join(tmpdir(), 'dswb-pins-'))
@@ -78,6 +79,17 @@ test('multiple sessions share one prompt provider and only accept visible messag
   assert.match(render('first'), /user text/)
   assert.doesNotMatch(render('first'), /external text|runtime-context/)
   assert.equal(render('second'), '')
+  const edit = planBranchRecord(events, rebuildEditTree(events), 1, 'replacement', events.length)
+  events.push({ seq: events.length, time: events.length, type: 'hook/invoked', data: edit })
+  assert.equal(render('first'), '')
+  const hidden = (await send('first', 'list')).body
+  assert.deepEqual(hidden.pins, [])
+  assert.equal(hidden.inactiveChars, 'user text'.length)
+  assert.equal((await send('first', 'pin', 1)).status, 409)
+  const back = planSwitchRecord(rebuildEditTree(events), edit.branchPointId, edit.existingVersionId, events.length)
+  events.push({ seq: events.length, time: events.length, type: 'hook/invoked', data: back })
+  assert.match(render('first'), /user text/)
+  assert.equal((await send('first', 'pins')).body.pins.length, 1)
   purge('first')
   assert.equal(render('first'), '')
 })

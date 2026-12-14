@@ -57,6 +57,25 @@ test('readCachedHints prefers the current lifecycle, then the predecessor title'
   assert.ok(keyArg.has('sessionListMetadata'))
 })
 
+test('DSH 0.3 reads only the two current hints and only title from an older format', () => {
+  const calls = []
+  const registry = {
+    getProjectionsFromCache(header, keys, options) {
+      calls.push([header.id, keys, options])
+      if (header.id === 'current') return { values: { title: '当前', sessionListMetadata: { blank: false } } }
+      if (options?.acceptLowerFormatVersion) return { values: { title: '旧版', sessionListMetadata: { blank: false } } }
+    },
+  }
+  assert.deepEqual(readCachedHints(null, registry, { id: 'current' }), { title: '当前', blank: false, fromPredecessor: false })
+  assert.deepEqual(readCachedHints(null, registry, HEADER), { title: '旧版', blank: null, fromPredecessor: true })
+  assert.deepEqual(calls, [
+    ['current', ['title', 'sessionListMetadata'], undefined],
+    ['s1', ['title', 'sessionListMetadata'], undefined],
+    ['s1', ['title'], { acceptLowerFormatVersion: true }],
+  ])
+  assert.equal(readCachedHints(null, { getProjectionsFromCache() { throw new Error('invalid view') } }, HEADER), null)
+})
+
 test('readCachedHints degrades to null without the service (0.1.7 / 0.2.0 early)', () => {
   assert.equal(readCachedHints(null, null, HEADER), null)
   assert.equal(readCachedHints(undefined, undefined, HEADER), null)

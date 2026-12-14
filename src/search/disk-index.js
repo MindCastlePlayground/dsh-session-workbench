@@ -78,13 +78,18 @@ function persistedStamp(record) {
   return null
 }
 
-function sessionSignature(header, record, liveStamp) {
+function sessionSignature(header, record, liveStamp, contentVersion = 0, options = { includeTools: false, includeOutputs: false }) {
   const persisted = persistedStamp(record)
+  const versionSuffix = []
+  if (contentVersion !== 0) versionSuffix.push(['contentVersion', contentVersion])
+  if (options.includeTools || options.includeOutputs) {
+    versionSuffix.push(['options', options.includeTools, options.includeOutputs])
+  }
   if (persisted !== null) {
-    return JSON.stringify([SIGNATURE_VERSION, stableHeader(header), persisted])
+    return JSON.stringify([SIGNATURE_VERSION, stableHeader(header), persisted, ...versionSuffix])
   }
   if (liveStamp !== null) {
-    return JSON.stringify([SIGNATURE_VERSION, stableHeader(header), ['live', liveStamp]])
+    return JSON.stringify([SIGNATURE_VERSION, stableHeader(header), ['live', liveStamp], ...versionSuffix])
   }
   return null
 }
@@ -142,7 +147,7 @@ function makeStage(extra = {}) {
   return { status: 'idle', active: false, done: 0, total: 0, completedAt: 0, ...extra }
 }
 
-export function createDiskIndex({ filename, catalog, read, readStage, readLive, reportError }) {
+export function createDiskIndex({ filename, catalog, read, readStage, readLive, reportError, contentVersion = 0 }) {
   let building = null
   let coreBuilding = null
   let revision = 0
@@ -162,12 +167,21 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
   let settings
   let optionsPromise
   let includeTools = false
+  let includeOutputs = false
+  let optionSaving = Promise.resolve()
+  let optionsChanged = false
   let saving
   let inspected = false
   let readable = false
   let coreReady = false
   let ready
   const liveStamps = new Map()
+  const liveRevisionKey = (record, events) => {
+    const last = events?.at(-1)
+    const liveStamp = events ? [events.length, last?.seq, last?.time] : null
+    if (liveStamp === null && record.revision == null) return null
+    return JSON.stringify([liveStamp, record.revision ?? null])
+  }
   const capacityFile = join(dirname(filename), CAPACITY_FILE)
   const optionsFile = join(dirname(filename), OPTIONS_FILE)
 
@@ -175,16 +189,21 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
     optionsPromise ??= readFile(optionsFile, 'utf8').then(text => {
       const parsed = JSON.parse(text)
       includeTools = parsed?.includeTools === true
-      stages.tools.enabled = includeTools
-      return { includeTools }
+      includeOutputs = parsed?.includeOutputs === true
+      stages.tools.enabled = includeTools || includeOutputs
+      return { includeTools, includeOutputs }
     }).catch(err => {
       if (err.code === 'ENOENT') {
         includeTools = false
+        includeOutputs = false
         stages.tools.enabled = false
-        return { includeTools: false }
+        return { includeTools: false, includeOutputs: false }
       }
       optionsPromise = undefined
-      return { includeTools: false }
+      includeTools = false
+      includeOutputs = false
+      stages.tools.enabled = false
+      return { includeTools: false, includeOutputs: false }
     })
     return optionsPromise
   }
@@ -243,7 +262,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
       backfill: { ...stages.backfill },
       core: { ...stages.core },
       extras: { ...stages.extras },
-      tools: { ...stages.tools, enabled: includeTools },
+      tools: { ...stages.tools, enabled: includeTools || includeOutputs },
     }
   }
 
@@ -253,6 +272,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
       stages: snapshotStages(),
       coreReady,
       toolsEnabled: includeTools,
+      outputsEnabled: includeOutputs,
       error,
     }
   }
@@ -308,7 +328,10 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
     let db
     try {
       if (saving) await saving
+      await optionSaving
       await loadOptions()
+      const buildOptions = { includeTools, includeOutputs }
+      optionsChanged = false
       const maxBytes = await capacity()
       const records = await catalog()
       db = await open()
@@ -436,7 +459,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
           const prev = previous.get(record.header.id)
           if (!prev) continue
           const oldMeta = parseSignatureMeta(prev.signature)
-          if (canMigrateLegacyRecord(oldMeta, record)) {
+          if (contentVersion === 0 && !buildOptions.includeTools && !buildOptions.includeOutputs && canMigrateLegacyRecord(oldMeta, record)) {
             legacyTargets.push({ record, oldMeta })
           }
         }
@@ -454,9 +477,8 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
               for (const { record, oldMeta } of batch) {
                 const { header } = record
                 const events = readLive(header.id)
-                const last = events?.at(-1)
-                const liveStamp = events ? [events.length, last?.seq, last?.time] : null
-                const nextSig = sessionSignature(header, record, liveStamp)
+                const liveKey = liveRevisionKey(record, events)
+                const nextSig = sessionSignature(header, record, liveKey, contentVersion, buildOptions)
                 if (nextSig === null) continue
                 // v2 rows already contain core + extras + tools; v1 rows contain core and need backfill.
                 const migratedStage = (!isStaged || oldMeta.version >= 2) ? STAGE_TOOLS : STAGE_CORE
@@ -474,9 +496,9 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
                   updateSig.run(nextSig, migratedStage, header.id)
                 }
                 previous.set(header.id, { signature: nextSig, stage: migratedStage })
-                if (liveStamp !== null) liveStamps.set(header.id, JSON.stringify(liveStamp))
+                if (liveKey !== null) liveStamps.set(header.id, liveKey)
                 migratedCount++
-                if (isStaged && (migratedStage < STAGE_EXTRAS || (includeTools && migratedStage < STAGE_TOOLS))) {
+                if (isStaged && (migratedStage < STAGE_EXTRAS || ((buildOptions.includeTools || buildOptions.includeOutputs) && migratedStage < STAGE_TOOLS))) {
                   backfillTargets.push(record)
                 }
               }
@@ -526,8 +548,8 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
                 nextEntry = res.entry
                 nextStage = STAGE_EXTRAS
               }
-              if (includeTools && nextStage < STAGE_TOOLS) {
-                const res = await readStage(record, events, 'tools', nextEntry)
+              if ((buildOptions.includeTools || buildOptions.includeOutputs) && nextStage < STAGE_TOOLS) {
+                const res = await readStage(record, events, 'tools', nextEntry, undefined, buildOptions)
                 nextEntry = res.entry
                 nextStage = STAGE_TOOLS
               }
@@ -571,10 +593,8 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
         for (const record of activeRecords) {
           const { header } = record
           const events = readLive(header.id)
-          const last = events?.at(-1)
-          const liveStamp = events ? [events.length, last?.seq, last?.time] : null
-          const liveKey = liveStamp ? JSON.stringify(liveStamp) : null
-          const signature = sessionSignature(header, record, liveStamp)
+          const liveKey = liveRevisionKey(record, events)
+          const signature = sessionSignature(header, record, liveKey, contentVersion, buildOptions)
           const prev = previous.get(header.id)
           const sigMatches = signature !== null && prev?.signature === signature
           let liveMatches = true
@@ -671,13 +691,12 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
                 const row = getPayload.get(header.id)
                 const baseEntry = row ? JSON.parse(row.payload) : null
                 const events = readLive(header.id)
-                const last = events?.at(-1)
-                const liveStamp = events ? [events.length, last?.seq, last?.time] : null
-                const signature = prev?.signature ?? sessionSignature(header, record, liveStamp)
+                const liveKey = liveRevisionKey(record, events)
+                const signature = prev?.signature ?? sessionSignature(header, record, liveKey, contentVersion, buildOptions)
                 const cachedExtras = preloadedExtras.get(header.id)
                 preloadedExtras.delete(header.id)
                 const res = await readStage(record, events, 'extras', baseEntry, cachedExtras)
-                return { entry: res.entry, signature, stage: STAGE_EXTRAS, isNew: !prev }
+                return { entry: res.entry, signature, stage: STAGE_EXTRAS, isNew: !prev, liveKey }
               } catch (err) {
                 reportError?.(header.id, err)
                 return null
@@ -690,6 +709,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
               if (committed.length > 0) extrasChanged = true
               for (const item of committed) {
                 previous.set(item.entry.id, { signature: item.signature, stage: item.stage })
+                if (item.liveKey !== null) liveStamps.set(item.entry.id, item.liveKey)
               }
             }
             progress.done = Math.min(extrasTargets.length, offset + batch.length)
@@ -719,7 +739,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
       }
 
       // --- STAGE 3: TOOLS (opt-in, default off) ---
-      if (isStaged && includeTools && !full) {
+      if (isStaged && (buildOptions.includeTools || buildOptions.includeOutputs) && !full) {
         const toolsTargets = activeRecords.filter(record => {
           const prev = previous.get(record.header.id)
           return !prev || prev.stage < STAGE_TOOLS
@@ -730,7 +750,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
           let toolsChanged = false
 
           for (let offset = 0; offset < toolsTargets.length; offset += BATCH_SIZE) {
-            if (full || !includeTools) break
+            if (full) break
             const batch = toolsTargets.slice(offset, offset + BATCH_SIZE)
             const items = await Promise.all(batch.map(async record => {
               const { header } = record
@@ -739,11 +759,10 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
                 const row = getPayload.get(header.id)
                 const baseEntry = row ? JSON.parse(row.payload) : null
                 const events = readLive(header.id)
-                const last = events?.at(-1)
-                const liveStamp = events ? [events.length, last?.seq, last?.time] : null
-                const signature = prev?.signature ?? sessionSignature(header, record, liveStamp)
-                const res = await readStage(record, events, 'tools', baseEntry)
-                return { entry: res.entry, signature, stage: STAGE_TOOLS, isNew: !prev }
+                const liveKey = liveRevisionKey(record, events)
+                const signature = prev?.signature ?? sessionSignature(header, record, liveKey, contentVersion, buildOptions)
+                const res = await readStage(record, events, 'tools', baseEntry, undefined, buildOptions)
+                return { entry: res.entry, signature, stage: STAGE_TOOLS, isNew: !prev, liveKey }
               } catch (err) {
                 reportError?.(header.id, err)
                 return null
@@ -756,6 +775,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
               if (committed.length > 0) toolsChanged = true
               for (const item of committed) {
                 previous.set(item.entry.id, { signature: item.signature, stage: item.stage })
+                if (item.liveKey !== null) liveStamps.set(item.entry.id, item.liveKey)
               }
             }
             progress.done = Math.min(toolsTargets.length, offset + batch.length)
@@ -767,16 +787,16 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
             bumpMetadata(unreadable, full)
           }
           stages.tools = {
-            enabled: includeTools,
-            status: full ? 'error' : (includeTools ? 'done' : 'idle'),
+            enabled: includeTools || includeOutputs,
+            status: full ? 'error' : ((buildOptions.includeTools || buildOptions.includeOutputs) ? 'done' : 'idle'),
             active: false,
             done: stages.tools.done,
             total: toolsTargets.length,
-            completedAt: includeTools ? Date.now() : stages.tools.completedAt,
+            completedAt: (buildOptions.includeTools || buildOptions.includeOutputs) ? Date.now() : stages.tools.completedAt,
           }
         } else {
           stages.tools = {
-            enabled: true,
+            enabled: includeTools || includeOutputs,
             status: 'done',
             active: false,
             done: activeRecords.length,
@@ -784,7 +804,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
             completedAt: stages.tools.completedAt || revision || Date.now(),
           }
         }
-      } else if (isStaged && !includeTools) {
+      } else if (isStaged && !buildOptions.includeTools) {
         stages.tools = { ...stages.tools, enabled: false, active: false }
       }
 
@@ -887,21 +907,56 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
     const coreDone = Promise.withResolvers()
     ready = readiness.promise
     coreBuilding = coreDone.promise
-    building = rebuild(force, readiness.resolve, coreDone.resolve, opts).catch(failure => {
-      error = {
-        code: failure.code === ErrorCode.full ? ErrorCode.full : ErrorCode.failed,
-        message: failure.message || String(failure),
+    // Callers awaiting warm() must see the final options, including a change
+    // saved while a previous pass was reading events.
+    async function run() {
+      try {
+        let result = await rebuild(force, readiness.resolve, coreDone.resolve, opts)
+        while (optionsChanged) {
+          progress = { active: true, done: 0, total: 0, stage: 'core' }
+          result = await rebuild(false, readiness.resolve, coreDone.resolve)
+        }
+        return result
+      } catch (failure) {
+        error = {
+          code: failure.code === ErrorCode.full ? ErrorCode.full : ErrorCode.failed,
+          message: failure.message || String(failure),
+        }
+        inspected = false
+        coreDone.reject(failure)
+        throw failure
+      } finally {
+        building = null
+        coreBuilding = null
       }
-      inspected = false
-      coreDone.reject(failure)
-      throw failure
-    }).finally(() => {
-      building = null
-      coreBuilding = null
-    })
+    }
+    building = run()
     // Prevent unhandled rejection on coreDone when caller only awaits building.
     coreBuilding.catch(() => {})
     return building
+  }
+
+  async function updateIndexOption(name, enabled) {
+    const save = optionSaving.then(async () => {
+      await loadOptions()
+      const options = { includeTools, includeOutputs }
+      if (options[name] === Boolean(enabled)) return false
+      options[name] = Boolean(enabled)
+      await mkdir(dirname(filename), { recursive: true, mode: 0o700 })
+      const pending = optionsFile + '.tmp'
+      await writeFile(pending, JSON.stringify(options), { mode: 0o600 })
+      await rename(pending, optionsFile)
+      includeTools = options.includeTools
+      includeOutputs = options.includeOutputs
+      stages.tools.enabled = includeTools || includeOutputs
+      optionsPromise = Promise.resolve(options)
+      return true
+    })
+    optionSaving = save.catch(() => {})
+    if (!await save) return status()
+    if (building) optionsChanged = true
+    else startBuild().catch(() => {})
+    return status()
   }
 
   return {
@@ -913,30 +968,10 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
       return activity()
     },
     async setIncludeTools(enabled) {
-      const next = Boolean(enabled)
-      await loadOptions()
-      const changed = includeTools !== next
-      includeTools = next
-      stages.tools.enabled = next
-      if (changed) {
-        await mkdir(dirname(filename), { recursive: true, mode: 0o700 })
-        const pending = optionsFile + '.tmp'
-        await writeFile(pending, JSON.stringify({ includeTools: next }), { mode: 0o600 })
-        await rename(pending, optionsFile)
-        optionsPromise = Promise.resolve({ includeTools: next })
-      }
-      if (next && !building && coreReady) {
-        startBuild(false, { toolsOnly: true }).catch(() => {})
-      } else if (next && !building && !coreReady) {
-        startBuild(false, { toolsOnly: false }).catch(() => {})
-      } else if (next && building) {
-        building.finally(() => {
-          if (includeTools && !building && stages.tools.status !== 'done') {
-            startBuild(false, { toolsOnly: coreReady }).catch(() => {})
-          }
-        }).catch(() => {})
-      }
-      return status()
+      return updateIndexOption('includeTools', enabled)
+    },
+    async setIncludeOutputs(enabled) {
+      return updateIndexOption('includeOutputs', enabled)
     },
     async setCapacity(maxBytes) {
       validateCapacity(maxBytes)

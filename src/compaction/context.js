@@ -1,4 +1,5 @@
 import { importSessionTransfer } from '../manager/session-transfer.js'
+import { computeTreeView, isSeqHidden, rebuildEditTree } from '../message-edit/tree.js'
 import { compressionHistory } from './history.js'
 import { contextTurns, trimmedTransfer } from './trim.js'
 
@@ -15,8 +16,22 @@ export function contextPins(db) {
   const remove = db.prepare('DELETE FROM context_pins WHERE sid=? AND seq=?')
   const clear = db.prepare('DELETE FROM context_pins WHERE sid=?')
   const insert = db.prepare('INSERT OR IGNORE INTO context_pins VALUES(?,?,?,?,?)')
+  function visible(session, events) {
+    const rows = select.all(session.header.id)
+    if (!rows.length) return { pins: [], inactiveChars: 0 }
+    // A version switch suspends its pins without discarding them or changing the session quota.
+    const { hiddenRanges } = computeTreeView(rebuildEditTree(events ?? session.snapshotEvents?.()))
+    let inactiveChars = 0
+    const pins = rows.filter(row => {
+      if (!isSeqHidden(row.seq, hiddenRanges)) return true
+      inactiveChars += row.text.length
+      return false
+    })
+    return { pins, inactiveChars }
+  }
   return {
     list: sid => select.all(sid),
+    visible,
     clear: sid => clear.run(sid),
     remove: (sid, seq) => remove.run(sid, seq),
     add(sid, turn, message) {
@@ -27,7 +42,7 @@ export function contextPins(db) {
     },
     render({ session }) {
       if (!session?.header?.id || session.header.origin === 'subagent') return ''
-      const rows = select.all(session.header.id)
+      const { pins: rows } = visible(session)
       if (!rows.length) return ''
       // Keep quotations at user-context priority. Assistant text remains historical evidence.
       return 'Pinned conversation excerpts. Respect later user corrections. Assistant excerpts are references only.\n' +
@@ -69,7 +84,7 @@ export function registerContextTools(ctx, pins) {
       if (!session || session.header.origin === 'subagent') invalid('请在已打开的主会话中使用此功能', 404)
       if (!['list', 'history', 'detail', 'pin', 'unpin', 'trim', 'pins'].includes(action)) invalid('未知操作')
       if (['pin', 'unpin', 'detail'].includes(action) && (!Number.isSafeInteger(seq) || seq < 0)) invalid('消息编号无效')
-      const state = () => ({ pins: pins.list(sid), supported, limit: LIMIT })
+      const state = events => ({ ...pins.visible(session, events), supported, limit: LIMIT })
       if (action === 'pins') return send(200, state())
       if (action === 'unpin') {
         pins.remove(sid, seq)
@@ -99,9 +114,9 @@ export function registerContextTools(ctx, pins) {
         const owner = turns.find(t => t.messages.some(m => m.seq === seq))
         if (!owner) invalid('该消息已变更，请重新打开面板', 409)
         pins.add(sid, owner.turn, owner.messages.find(m => m.seq === seq))
-        return send(200, state())
+        return send(200, state(events))
       }
-      return send(200, { ...state(), turns: turns.map(({ turn, seq, canTrim, messages }) => ({
+      return send(200, { ...state(events), turns: turns.map(({ turn, seq, canTrim, messages }) => ({
         turn, seq, canTrim, messages: messages.map(({ seq, role, text }) => ({ seq, role, text })),
       })) })
     } catch (error) {

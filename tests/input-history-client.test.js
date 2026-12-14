@@ -42,7 +42,7 @@ async function setup(t, legacy = false) {
   dom.document.body.appendChild(editor)
   const sendEvent = (type, props) => dom.document.dispatchEvent({ type, target: editor, ...props })
   return {
-    ctx, editor, sendEvent,
+    ctx, dom, editor, sendEvent,
     input(text) { editor.innerText = text; sendEvent('input') },
     select(sid) { current = sid; for (const fn of listeners) fn() },
     history: sid => client.getSessionInputHistory(sid),
@@ -108,6 +108,65 @@ test('repeated restores update the session editor and ignore blur from a previou
   select('b')
   sendEvent('focusout')
   assert.equal(history('b').entries.length, 0)
+})
+
+test('queue recall only removes a plain text message after a successful same-session insertion', async t => {
+  const { ctx, dom, editor, history, select } = await setup(t)
+  const append = (parent, tag, attr, value = '') => {
+    const el = document.createElement(tag)
+    if (attr) el.setAttribute(attr, value)
+    return parent.appendChild(el)
+  }
+  const conversation = append(document.body, 'div', 'data-conversation-session', 'a')
+  const card = append(conversation, 'div', 'data-composer-card')
+  card.appendChild(editor)
+  editor.innerText = 'existing'
+  const labels = { 'queue.edit': 'Editar mensaje en cola', 'queue.remove': 'Eliminar mensaje en cola' }
+  const queue = [{ id: 'one', content: [{ type: 'text', text: 'line 1\nline 2' }] }]
+  const calls = []
+  let accept = false
+  const inputActions = {
+    captureInsertion: () => ({ draftRev: 8, start: 4, end: 4 }),
+    insertText(text, span) { calls.push([text, span]); return accept },
+  }
+  const [entry] = ctx.slots.getAll('conversation.input.left')
+  const view = react.mount(entry.component, { sessionId: 'a' })
+  t.after(() => view.unmount())
+  const toggle = collectVNodes(view.tree, n => n.props?.['data-dswb-input-history-btn'])[0]
+  toggle.props.ref.current = append(card, 'button')
+  view.rerender({ sessionId: 'a', inputActions, t: key => labels[key], useInput: fn => fn({ queue }) })
+  const dock = append(conversation, 'div', 'data-queue-dock')
+  const li = append(append(dock, 'ul'), 'li')
+  const actions = append(li, 'div')
+  const edit = append(actions, 'button', 'aria-label', labels['queue.edit'])
+  const remove = append(actions, 'button', 'aria-label', labels['queue.remove'])
+  const steer = append(actions, 'button', 'aria-label', 'Enviar ahora')
+  remove.click = () => calls.push('remove')
+  steer.click = () => calls.push('steer')
+  dom.observers.forEach(observer => observer.trigger())
+  const recall = li.querySelector('[data-dswb-queue-recall]')
+  assert.ok(recall)
+  const click = () => recall.listeners.get('click').forEach(fn => fn({ stopPropagation() {}, preventDefault() {} }))
+  edit.disabled = true
+  click()
+  edit.disabled = false
+  queue[0].content.push({ type: 'file' })
+  click()
+  queue[0].content.pop()
+  editor.remove()
+  click()
+  card.appendChild(editor)
+  select('b')
+  click()
+  select('a')
+  assert.deepEqual(calls, [])
+  click()
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0], ['line 1\nline 2\n', { draftRev: 8, start: 0, end: 0 }])
+  accept = true
+  click()
+  assert.deepEqual(calls.slice(1), [calls[0], 'remove'])
+  assert.equal(history('a').currentText, 'line 1\nline 2\nexisting')
 })
 
 test('legacy session list still tracks drafts and ignores a late send check after switching sessions', async t => {

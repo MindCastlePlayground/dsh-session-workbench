@@ -14,7 +14,7 @@
  *   composer text are present) and removing it from the queue.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   buildActiveDraftMap,
@@ -251,64 +251,46 @@ function HistoryClockIcon() {
   )
 }
 
-/**
- * Extract full queued message text from a QueueDock `<li>` row:
- * checks React Fiber props (`row.content` text blocks) first so truncated
- * previews don't lose text, falling back to the visible preview text.
- */
-function extractQueueRowText(liEl) {
-  if (!liEl) return ''
-  try {
-    const fk = Object.keys(liEl).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'))
-    let cur = fk ? liEl[fk] : null
-    for (let depth = 0; cur && depth < 12; depth++, cur = cur.child || cur.sibling) {
-      const text = cur.memoizedProps?.text
-      if (typeof text === 'string' && text.trim()) return text
-    }
-    // Also walk children's fibers for `conversation.user.text` slot props
-    const spans = liEl.querySelectorAll('span')
-    for (const sp of spans) {
-      const sfk = Object.keys(sp).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'))
-      let sc = sfk ? sp[sfk] : null
-      for (let d = 0; sc && d < 6; d++, sc = sc.return) {
-        const t = sc.memoizedProps?.text
-        if (typeof t === 'string' && t.trim()) return t
-      }
-    }
-  } catch { /* fallback to DOM text */ }
-  // Fallback: read preview span text (excluding action buttons)
-  const clone = liEl.cloneNode(true)
-  clone.querySelectorAll('button, [data-dswb-queue-recall]').forEach((b) => b.remove())
-  return String(clone.textContent || '').trim()
-}
-
-/**
- * Find the native remove button inside a QueueDock `<li>` row.
- */
-function findQueueRowRemoveButton(liEl) {
-  if (!liEl) return null
-  const buttons = [...liEl.querySelectorAll('button')].filter((b) => !b.hasAttribute(QUEUE_RECALL_ATTR))
-  if (buttons.length === 0) return null
-  const byLabel = buttons.find((b) => /移除|删除|remove|delete/i.test(b.getAttribute('aria-label') || b.title || ''))
-  return byLabel || buttons[buttons.length - 1]
+// Match the host's localized actions and live queue. Preview text can be
+// shortened or omit attachments, and the last native button sends immediately.
+function queueRecallTarget(li) {
+  const scope = li.closest('[data-conversation-session]')
+  const editor = scope?.querySelector(COMPOSER_SELECTOR)
+  const binding = editor && composerBindings.get(editor.closest('[data-composer-card]'))
+  if (!binding || binding.sid !== scope.getAttribute('data-conversation-session') ||
+      !binding.inputActions?.insertText || !binding.inputActions.captureInsertion || !binding.t ||
+      editor.getAttribute('contenteditable') === 'false' || li.hasAttribute('data-submission-echo')) return null
+  const buttons = [...li.querySelectorAll('button')]
+  const action = key => buttons.find(b => b.getAttribute('aria-label') === binding.t(key))
+  const edit = action('queue.edit')
+  const remove = action('queue.remove')
+  if (!edit || !remove || edit.disabled || remove.disabled) return null
+  // QueueDock may temporarily filter rows while submissions are being admitted.
+  const rows = [...li.parentElement.children].filter(row => !row.hasAttribute('data-submission-echo'))
+  if (rows.length !== binding.queue?.length) return null
+  const content = binding.queue[rows.indexOf(li)]?.content
+  if (!content?.every(block => block.type === 'text')) return null
+  const text = content.map(block => block.text).join('')
+  return text.trim() ? { editor, binding, remove, text } : null
 }
 
 const RECALL_ARROW_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.8v9.4M4.2 8.7L8 12.5l3.8-3.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 
-function InputHistoryButton({ sessionId, inputActions }) {
+function InputHistoryButton({ sessionId, inputActions, useInput, t }) {
   const sid = sessionId ? String(sessionId) : ''
+  const queue = useInput?.(input => input.queue)
   const [open, setOpen] = useState(false)
   const [, setTick] = useState(0)
   const btnRef = useRef(null)
   const popRef = useRef(null)
   const [pos, setPos] = useState({ left: 16, bottom: 80 })
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const card = btnRef.current?.closest('[data-composer-card]')
     if (!card || !sid) return
-    composerBindings.set(card, { sid, inputActions })
+    composerBindings.set(card, { sid, inputActions, queue, t })
     return () => composerBindings.delete(card)
-  }, [sid, inputActions])
+  }, [sid, inputActions, queue, t])
 
   useEffect(() => {
     const fn = () => setTick((n) => n + 1)
@@ -347,7 +329,7 @@ function InputHistoryButton({ sessionId, inputActions }) {
   const rec = getSessionInputHistory(sid)
   const entries = rec.entries || []
   const canUndo = rec.cursor > 0
-  const canRedo = rec.cursor >= 0 && rec.cursor < entries.length - 1
+  const canRedo = rec.cursor < entries.length - 1
 
   const restore = useCallback((res) => {
     if (!res.changed) return
@@ -464,6 +446,7 @@ export function apply(ctx) {
             name: INPUT_SLOT,
             id: INPUT_SLOT_ID,
             order: 85,
+            locale: 'conversation',
             inject: (sessionId) => ({ sessionId }),
           },
           InputHistoryButton,
@@ -710,21 +693,14 @@ export function apply(ctx) {
     const augmentQueueDocks = () => {
       const docks = document.querySelectorAll('[data-queue-dock]')
       for (const dock of docks) {
-        const rows = dock.querySelectorAll('ul > li')
-        for (const li of rows) {
-          // Find the actions container (sibling div containing native edit/remove buttons)
-          const removeBtn = findQueueRowRemoveButton(li)
-          if (!removeBtn || !removeBtn.parentElement) continue
-          const actionsEl = removeBtn.parentElement
-          // Skip while inline-editing a queue item (save/cancel buttons active)
-          const isEditingRow = Boolean(li.querySelector('textarea, input[type="text"]'))
-          const existing = actionsEl.querySelector(`[${QUEUE_RECALL_ATTR}="1"]`)
-          if (isEditingRow) {
-            if (existing) existing.remove()
+        for (const li of dock.querySelectorAll('li')) {
+          const existing = li.querySelector(`[${QUEUE_RECALL_ATTR}]`)
+          const target = queueRecallTarget(li)
+          if (!target) {
+            existing?.remove()
             continue
           }
           if (existing) continue
-
           const btn = document.createElement('button')
           btn.type = 'button'
           btn.setAttribute(QUEUE_RECALL_ATTR, '1')
@@ -735,20 +711,22 @@ export function apply(ctx) {
           btn.addEventListener('click', (ev) => {
             ev.stopPropagation()
             ev.preventDefault()
-            const text = extractQueueRowText(li)
-            const editor = findActiveComposerElement()
-            const sid = resolveCurrentSessionId(editor)
-            if (text && editor) {
-              const curText = readComposerText(editor)
-              const merged = prependQueueTextToDraft(curText, text)
-              writeComposerText(editor, merged)
-              lastObservedText = merged
-              if (sid) recordSessionDraftText(sid, merged, { persist: true, forceNotifyDrafts: true })
-            }
-            const rm = findQueueRowRemoveButton(li)
-            if (rm && !rm.disabled) rm.click()
+            const current = queueRecallTarget(li)
+            if (!current) return
+            const { editor, binding: { sid, inputActions }, remove, text } = current
+            if (resolveCurrentSessionId(editor) !== sid) return
+            const draft = readComposerText(editor)
+            const incoming = prependQueueTextToDraft('', text)
+            const prefix = draft.trim() ? incoming + '\n' : incoming
+            const span = { ...inputActions.captureInsertion(), start: 0, end: 0 }
+            if (!inputActions.insertText(prefix, span)) return
+            lastObservedText = prefix + draft
+            recordSessionDraftText(sid, lastObservedText, { persist: true, forceNotifyDrafts: true })
+            remove.click()
+            editor.focus()
           })
-          actionsEl.insertBefore(btn, actionsEl.firstChild)
+          const actions = target.remove.parentElement
+          actions.insertBefore(btn, actions.firstChild)
         }
       }
     }
@@ -764,7 +742,7 @@ export function apply(ctx) {
           augmentQueueDocks()
         })
       })
-      queueObserver.observe(document.body, { childList: true, subtree: true })
+      queueObserver.observe(document.body, { childList: true, subtree: true, attributeFilter: ['disabled'] })
       augmentQueueDocks()
     }
 

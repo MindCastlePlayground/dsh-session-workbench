@@ -34,7 +34,7 @@ import { detectCapabilities, requireCapability } from './compat/capabilities.js'
 import { pathOwnsSession } from './path-guard.js'
 import { purgeSessionArtifacts, moveSessionToCwd } from './handle-era-ops.js'
 import { canonicalForkCut, classifyLineage, collectFamilyBranchPoints, emptyScanCandidate, groupBranchPoints, isEmptyEventTypes, mergeBranchPoints, nativeForkCut, nativeForkCuts, sharedForkPrefix, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
-import { cachedTitleOf, readCachedHints } from './projection-hints.js'
+import { readCachedHints } from './projection-hints.js'
 import { trackAgentHandles } from './agent-handles.js'
 import { createPerfCollector } from '../perf/host.js'
 
@@ -278,48 +278,34 @@ export function apply(ctx) {
     return result
   }
 
-  // —— 0.2.0+ 官方 title 投影快路径（2026-09-29 审计 P2）————————————————
-  // dsh-session-title（0.2.0 起 dsh-base 默认组合挂载）把标题折叠官方化为
-  // O(1) 投影（key='title'，state 为 string|null），注册表对已 materialize 的
-  // cell 提供 cachedSnapshot——只读 watermark 缓存，**零折叠、零磁盘 I/O**
-  // （对比 readTitleSnapshots 每条整本解码，issue #8）。命中即免预热。
-  // 红线：
-  //   1. 只信 cachedSnapshot（绝不调 stateOf——那会对内存日志做同步折叠，
-  //      违反「请求路径零重活」纪律）；
-  //   2. 服务不存在（0.1.7）/会话未实例化/任何异常 → 静默返回 null，行为与
-  //      3.7.4 完全一致；
-  //   3. cachedSnapshot 的 title=null 只说明「该 cell 还没有非空标题」（可能
-  //      会话从未打开、cell 未折叠）——一律当**未知**交回预热队列，绝不冒充
-  //      「会话真的无标题」（empty 三态纪律，v3.7.0 T1）。
+  // 活跃会话只读取已注册的标题。0.3.0 的投影停止更新时仍返回最后一次的值，
+  // 因此出错的标题不能写入列表缓存，留给后台预热。
   function projectionTitleOf(liveStore, id) {
     try {
-      const reg = ctx.get('sessionProjections')
-      if (!reg || typeof reg.cachedSnapshot !== 'function') return null
-      const session = liveStore && liveStore.get && liveStore.get(id)
+      const session = liveStore?.get?.(id)
       if (!session) return null
-      const snap = reg.cachedSnapshot(session, ['title'])
-      const title = snap && snap.values ? snap.values.title : null
+      const reg = ctx.get('sessionProjections')
+      const snap = typeof reg?.getProjections === 'function'
+        ? reg.getProjections(session, ['title'])
+        : reg?.cachedSnapshot?.(session, ['title'])
+      if (snap?.meta?.title?.error) return null
+      const title = snap?.values?.title
       return typeof title === 'string' && title.length > 0 ? title : null
-    } catch (e) { return null }
+    } catch { return null }
   }
 
-  // —— 0.2.2+ 官方持久投影缓存（3.8.1 底座换轨）——————————————————————————
-  // 上面的 projectionTitleOf 只覆盖**已实例化**的 live 会话；历史会话（冷会话）
-  // 以前只能等 readTitleSnapshots 把整本日志解码（issue #8）。0.2.2-rc.3 默认
-  // 挂载的 sessionProjectionCache 补上了这一层：cachedSnapshot(header, keys)
-  // 只读 header、零 I/O，冷会话也能直接拿到标题与 sessionListMetadata.blank。
-  //
-  // 红线：
-  //   1. 服务不存在（0.1.7 / 0.2.0 早期）→ null，行为与 3.8.0 完全一致；
-  //   2. 只当提示用（缓存可能过期但永不超前），title 为空仍是「未知」→ 交预热；
-  //   3. blank 只做单向预筛（见 projection-hints.js 的说明）。
+  // 只用 header 查持久投影，避免为列表逐条解码历史日志。
   function cachedHintsOf(header) {
-    if (!header || typeof header !== 'object') return null
-    try { return readCachedHints(ctx.get('sessionProjectionCache'), ctx.get('sessionProjections'), header) } catch (e) { return null }
+    if (!header) return null
+    try {
+      const registry = ctx.get('sessionProjections')
+      const cache = typeof registry?.getProjectionsFromCache === 'function' ? null : ctx.get('sessionProjectionCache')
+      return readCachedHints(cache, registry, header)
+    } catch { return null }
   }
 
   function cachedTitleOfHeader(header) {
-    try { return cachedTitleOf(ctx.get('sessionProjectionCache'), ctx.get('sessionProjections'), header) } catch (e) { return null }
+    return cachedHintsOf(header)?.title ?? null
   }
 
   // 持久缓存只服务**冷会话**：live 会话的标题以注册表投影为准（上游也这么分：
@@ -330,6 +316,8 @@ export function apply(ctx) {
   }
 
   async function archivedState() {
+    const archivedSessionIds = w?.archivedSessionIds
+    if (Array.isArray(archivedSessionIds)) return { archivedSessionIds }
     const d = dom()
     if (!d) throw new Error('workspace domain is not open')
     return d.global.get()
@@ -634,9 +622,18 @@ export function apply(ctx) {
   // Restore (unarchive) one session; throws on failure.
   async function restoreOne(sid) {
     requireSessionId(sid)
-    return mutateArchived((list) => list.includes(sid)
-      ? { next: list.filter((x) => x !== sid), value: { ok: true, restored: true } }
-      : { next: null, value: { ok: true, restored: false } })
+    return mutateArchived(async (list) => {
+      if (!list.includes(sid)) return { next: null, value: { ok: true, restored: false } }
+      if (typeof w?.unarchiveSession === 'function') {
+        // Let DSH update its archive state and publish the registry event. A
+        // rejection is authoritative: do not mask it with a direct state edit.
+        await w.unarchiveSession(sid)
+        return { next: null, value: { ok: true, restored: true } }
+      }
+      // Older hosts expose no unarchive API. Preserve the historical storage
+      // fallback for those hosts only.
+      return { next: list.filter((x) => x !== sid), value: { ok: true, restored: true } }
+    })
   }
 
   // ---- Recycle bin (回收站) helpers ----------------------------------------
@@ -1709,8 +1706,8 @@ export function apply(ctx) {
     ]))
     const { cached, missing } = metaCache.partition(visibleIds, statsById)
     // 命中顺序（3.8.1 换轨后）：零 I/O 的官方投影排在磁盘索引之前。
-    //   ① live 会话：注册表 cachedSnapshot（内存 cell，最新）
-    //   ② 冷会话：官方持久投影缓存 cachedSnapshot / cachedPredecessorTitle
+    //   ① 活跃会话：内存中的标题投影
+    //   ② 历史会话：当前格式的持久投影，或旧格式的标题
     //   ③ 本地持久标题索引（磁盘，await——只在①②都没命中时才付这个成本）
     //   ④ 后台预热（整本解码，只兜最后一批）
     // ①② 都是同步的，且命中即从「需要补齐」里摘掉：大库冷启动不再把每条历史

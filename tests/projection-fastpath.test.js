@@ -24,7 +24,7 @@ const TITLE_FROM_PROJECTION = '投影标题'
 const TITLE_FROM_CACHE = '持久缓存标题'
 const TITLE_FROM_PREDECESSOR = '前代标题'
 
-async function boot({ withProjection, withCache = false }) {
+async function boot({ withProjection, withCache = false, registry }) {
   const root = await mkdtemp(join(tmpdir(), 'dsm-fastpath-'))
   process.env.DSH_SESSIONS_MANAGER_TRASH_DIR = join(root, 'trash')
   process.env.DSH_SESSIONS_MANAGER_PENDING_DIR = join(root, 'pending')
@@ -78,6 +78,7 @@ async function boot({ withProjection, withCache = false }) {
     webServer: { register: (route) => { routes.set(route.path, route.handler); return () => {} } },
     get: (name) => {
       if (name === 'sessions') return sessions
+      if (name === 'sessionProjections' && registry) return registry
       if (name === 'sessionProjections' && withProjection) {
         return {
           cachedSnapshot: (session, keys) => {
@@ -143,6 +144,28 @@ test('projection fast path: hit skips the warm queue and answers immediately', a
     // 3) 冷会话标题是占位 null（预热是后台的，响应不等它）。
     assert.equal(byId.get('fp-miss').title, null)
   } finally { await h.cleanup() }
+})
+
+test('DSH 0.3 lists live and cached titles without warming them, excluding stopped views', async () => {
+  for (const stopped of [false, true]) {
+    const h = await boot({ registry: {
+      getProjections(session, keys) {
+        if (session.id !== 'fp-hit' || keys.join() !== 'title') return undefined
+        return { values: { title: TITLE_FROM_PROJECTION }, meta: { title: { error: stopped } } }
+      },
+      getProjectionsFromCache(header) {
+        if (header.id !== 'fp-miss') return { values: { title: TITLE_FROM_CACHE } }
+      },
+    } })
+    try {
+      const { body } = await h.call('/archived-sessions/sessions')
+      const titles = new Map(body.items.map(item => [item.sessionId, item.title]))
+      assert.equal(titles.get('fp-hit'), stopped ? null : TITLE_FROM_PROJECTION)
+      assert.equal(titles.get('fp-cold'), TITLE_FROM_CACHE)
+      await waitForWarm(h.warmCalls)
+      assert.deepEqual(h.warmCalls.flat().sort(), stopped ? ['fp-hit', 'fp-miss'] : ['fp-miss'])
+    } finally { await h.cleanup() }
+  }
 })
 
 test('without sessionProjections (0.1.7): behaviour identical to 3.7.4', async () => {

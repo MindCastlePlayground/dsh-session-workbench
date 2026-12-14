@@ -65,6 +65,21 @@ test('all checked-in relocation patches pass structural and contract integrity c
   }
 })
 
+test('0.3.0-rc.1 relocates forked agents and flushes their inbox via the session store', () => {
+  const patchText = readFileSync(new URL('../patches/dsh-session-relocation-0.3.0-rc.1.patch', import.meta.url), 'utf8')
+  const parsed = parseUnifiedDiff(patchText)
+  const changed = new Map(parsed.map(file => [file.newPath, file]))
+  assert.ok(changed.get('packages/api/session-controller/src/commands.ts')?.hunks
+    .some(hunk => hunk.addedLines.includes('        allowSessionRelocation: true,')))
+  assert.ok(changed.get('packages/core/agent/src/index.ts')?.hunks
+    .some(hunk => hunk.addedLines.includes('  readonly allowSessionRelocation?: boolean')))
+  assert.ok(changed.get('packages/core/agent/src/index.ts')?.hunks
+    .some(hunk => hunk.addedLines.some(line => line.includes('this.openForSession(data.header.id, options.allowSessionRelocation'))))
+  assert.ok(changed.get('packages/core/agent-loop/src/agent.ts')?.hunks
+    .some(hunk => hunk.addedLines.some(line => line.includes('await this.loopCtx.sessions.flush(this.session)'))))
+  assert.doesNotMatch(patchText, /stored\.handle\.flush/)
+})
+
 test('parseUnifiedDiff detects hunk line-count mismatches', () => {
   const badDiff = [
     'diff --git a/foo.ts b/foo.ts',

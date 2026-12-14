@@ -11,7 +11,7 @@ export function failure(code, message) {
 }
 
 export function register(ctx, name, description, properties, required, run, options = {}, activation = {}) {
-  const dispose = ctx.tools.register({
+  const tool = {
     name: `workbench_${name}`,
     description,
     parameters: { type: 'object', properties, required, additionalProperties: false },
@@ -30,7 +30,19 @@ export function register(ctx, name, description, properties, required, run, opti
       validate(args, properties, required)
       return run(args, caller, signal, runtime)
     },
-  }, activation)
+  }
+  // DSH 0.3 queries included registries for each Agent instead of calling register({ when }).
+  // Keep the name discoverable in the unscoped catalog, including before any Agent exists.
+  let dispose
+  if (activation.when && typeof ctx.tools.include === 'function') {
+    const visible = scope => scope === undefined || (!!scope?.session?.header && activation.when({ agent: scope }))
+    dispose = ctx.tools.include({
+      get: (name, scope) => name === tool.name && visible(scope) ? tool : undefined,
+      getAll: scope => visible(scope) ? [tool] : [],
+    })
+  } else {
+    dispose = ctx.tools.register(tool, activation)
+  }
   if (typeof dispose === 'function' && typeof ctx.effect === 'function') {
     ctx.effect(() => dispose, `session-workbench: tool workbench_${name}`)
   }
@@ -56,7 +68,8 @@ function isValidArgument(value, spec) {
     case 'null':
       return value === null
     case 'string':
-      return typeof value === 'string' && value.trim().length >= spec.minLength && value.length <= spec.maxLength
+      return typeof value === 'string' && value.trim().length >= (spec.minLength ?? 0) && value.length <= (spec.maxLength ?? Infinity)
+        && (!spec.enum || spec.enum.includes(value))
     case 'boolean':
       return typeof value === 'boolean'
     case 'integer':

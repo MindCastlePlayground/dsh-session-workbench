@@ -63,6 +63,25 @@ test('input history persists undo/redo snapshots and prunes entries older than 2
   assert.equal(pruneHistoryState(j0.state, now + INPUT_HISTORY_TTL_MS + 1000).sessions.s1, undefined)
 })
 
+test('expiring older drafts preserves the selected snapshot and the redo tail across reloads', () => {
+  const storage = makeMemoryStorage()
+  const now = 1_700_000_000_000
+  let state = loadHistoryState(storage, now)
+  state = recordInputSnapshot(state, 's', 'old', now - INPUT_HISTORY_TTL_MS - 1).state
+  state = recordInputSnapshot(state, 's', 'selected', now - 1000).state
+  state = recordInputSnapshot(state, 's', 'newer', now).state
+  state = undoInputSnapshot(state, 's').state
+  saveHistoryState(state, storage, now)
+  const reloaded = loadHistoryState(storage, now)
+  const rec = reloaded.sessions.s
+  assert.equal(rec.entries[rec.cursor].text, 'selected')
+  assert.equal(redoInputSnapshot(reloaded, 's').text, 'newer')
+
+  const expired = pruneHistoryState(reloaded, now + INPUT_HISTORY_TTL_MS - 500)
+  assert.equal(expired.sessions.s.cursor, -1)
+  assert.equal(redoInputSnapshot(expired, 's').text, 'newer')
+})
+
 test('isWorkspaceManualSort detects DSH manual orderBy mode cleanly', () => {
   const storage = makeMemoryStorage()
   assert.equal(isWorkspaceManualSort(storage), false)

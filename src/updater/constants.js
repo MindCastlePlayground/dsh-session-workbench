@@ -10,6 +10,8 @@ export const UPDATER_ROUTES = Object.freeze({
   DOWNLOAD: `${UPDATER_API_BASE}/download`,
   INSTALL: `${UPDATER_API_BASE}/install`,
   CANCEL: `${UPDATER_API_BASE}/cancel`,
+  DIAGNOSE: `${UPDATER_API_BASE}/diagnose`,
+  ANALYZE: `${UPDATER_API_BASE}/analyze`,
 })
 
 export const UPDATER_STATE = Object.freeze({

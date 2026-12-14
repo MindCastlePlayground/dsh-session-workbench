@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { compressionHistory } from '../src/compaction/history.js'
+import { planBranchRecord, planSwitchRecord, rebuildEditTree } from '../src/message-edit/tree.js'
 
 const text = (value) => ({ type: 'text', text: value })
 const event = (seq, type, data, extra = {}) => ({ seq, time: 1700000000000 + seq, type, data, ...extra })
@@ -8,19 +9,19 @@ const event = (seq, type, data, extra = {}) => ({ seq, time: 1700000000000 + seq
 function fixture() {
   return [
     event(0, 'user/message', { source: { kind: 'user' }, content: [text('Question one')] }, { surfaceOp: 'append' }),
-    event(1, 'assistant/message', { message: { content: [{ type: 'reasoning', text: 'private thought' }, text('Answer one')] } }, { surfaceOp: 'append' }),
-    event(2, 'tool/call', { name: 'read_file', arguments: '{"path":"a.txt"}' }),
+    event(1, 'assistant/message', { message: { content: [{ type: 'reasoning', text: 'private thought' }, text('Answer one'), { type: 'tool-call', id: 'call-1', name: 'read_file', arguments: '{"path":"a.txt"}' }] } }, { surfaceOp: 'append' }),
+    event(2, 'tool/call', { name: 'log_only_tool', arguments: '{"path":"not-the-surface-call"}' }),
     event(3, 'tool/result', { message: { content: [{ type: 'tool-result', content: [text('File contents')] }] } }, { surfaceOp: 'append' }),
     event(4, 'user/message', { source: { kind: 'instructions' }, content: [text('Injected secret')] }, { surfaceOp: 'append' }),
     event(5, 'compaction/start', { compactionId: 'c1', sourceCommandId: 'cmd-1' }),
     event(6, 'compaction/summary', {
       compactionId: 'c1', sourceCommandId: 'cmd-1', summary: [text('Summary one.')],
-      shadowedSeqs: [0, 1, 2, 3, 4], shadowedTokenCount: 42, provider: 'p', model: 'm',
+      shadowedSeqs: [0, 1, 3, 4], shadowedTokenCount: 42, provider: 'p', model: 'm',
     }),
     event(7, 'user/message', {
       source: { kind: 'compact-checkpoint', compactionId: 'c1', sourceCommandId: 'cmd-1' },
       content: [text('Summary one.')],
-    }, { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 4 }, sourceEventSeqs: [5, 6, 0, 1, 2, 3, 4] }),
+    }, { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 4 }, sourceEventSeqs: [5, 6, 0, 1, 3, 4] }),
     event(8, 'user/message', { source: { kind: 'user' }, content: [text('Question two')] }, { surfaceOp: 'append' }),
     event(9, 'compaction/start', { compactionId: 'c2' }),
     event(10, 'compaction/summary', {
@@ -60,12 +61,13 @@ test('details resolve exact originals, nested checkpoint links, and safe visible
   assert.deepEqual(first.originals, [
     { seq: 0, role: 'user', text: 'Question one' },
     { seq: 1, role: 'assistant', text: 'Answer one' },
-    { seq: 2, role: 'tool', text: 'read_file\n{"path":"a.txt"}' },
+    { seq: 1, role: 'tool-call', text: 'read_file\n{"path":"a.txt"}' },
     { seq: 3, role: 'tool', text: 'File contents' },
   ])
   assert.equal(first.missing, 0)
   const serialized = JSON.stringify(first)
   assert.doesNotMatch(serialized, /private thought|Injected secret/)
+  assert.doesNotMatch(serialized, /log_only_tool|not-the-surface-call/)
 })
 
 test('rejects uncorrelated, malformed, and non-replacement checkpoint events', () => {
@@ -97,4 +99,18 @@ test('details omit hidden edit versions without marking them as missing', () => 
   const detail = compressionHistory(events, 5)[0]
   assert.deepEqual(detail.originals, [{ seq: 3, role: 'user', text: 'active prompt' }])
   assert.equal(detail.missing, 0)
+})
+
+test('history hides compaction summaries and checkpoints inside an inactive edit version', () => {
+  const events = fixture()
+  const branch = planBranchRecord(events, rebuildEditTree(events), 8, 'Edited question two', events.length)
+  events.push(event(events.length, 'hook/invoked', branch))
+
+  assert.deepEqual(compressionHistory(events).map(({ seq }) => seq), [7])
+  assert.deepEqual(compressionHistory(events, 11), [])
+
+  const switchBack = planSwitchRecord(rebuildEditTree(events), branch.branchPointId, branch.existingVersionId, events.length)
+  events.push(event(events.length, 'hook/invoked', switchBack))
+  assert.deepEqual(compressionHistory(events).map(({ seq }) => seq), [11, 7])
+  assert.equal(compressionHistory(events, 11)[0].summary, 'Summary two.')
 })

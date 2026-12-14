@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 
 const tabs = { pins: '固定上下文', history: '压缩历史', trim: '裁剪上下文' }
-const roles = { user: '提问', assistant: '回复', tool: '工具结果', checkpoint: '上次压缩' }
+const roles = { user: '提问', assistant: '回复', 'tool-call': '工具调用', tool: '工具结果', checkpoint: '上次压缩' }
 const date = time => new Date(time).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 async function request(sessionId, action, args, signal) {
@@ -30,7 +30,7 @@ function History({ history, node, load, back }) {
         {ratio !== null && !node.missing && (ratio > 0 && ratio < 0.1
           ? '，不足原文的 0.1%' : '，约为原文的 ' + Number(ratio.toFixed(1)) + '%')}</p>
       {node.missing > 0 && <p role="alert">有 {node.missing} 个来源节点无法读取</p>}
-      {node.originals.map(item => <details key={item.seq} className="wc-original">
+      {node.originals.map((item, i) => <details key={`${node.seq}:${item.seq}:${i}`} className="wc-original">
         <summary><span>{roles[item.role]}</span><span>{item.text.slice(0, 140)}</span></summary>
         <div className="wc-text">{item.text}</div>
         {item.role === 'checkpoint' && <button className="wc-link" onClick={() => load(item.seq)}>查看上次压缩 ›</button>}
@@ -163,7 +163,8 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
           </div> : <>
             {pinMode ? <>
               <p className="wc-muted">{data.supported ? '固定原文随本会话后续请求发送给模型，压缩后仍保留。取消固定不会删除已发送的历史。' : '当前 DSH 未提供运行时上下文接口。'}</p>
-              <h4>已固定 · {pins.length}<small>{pins.reduce((n, m) => n + m.text.length, 0)} / {data.limit} 字符</small></h4>
+              <h4>已固定 · {pins.length}<small>{pins.reduce((n, m) => n + m.text.length, data.inactiveChars || 0)} / {data.limit} 字符</small></h4>
+              {data.inactiveChars > 0 && <p className="wc-muted">其他编辑版本的固定内容占用 {data.inactiveChars} 字符，已暂停发送。切回对应版本可管理。</p>}
               {pins.map(m => <div key={m.seq} className="wc-pinned">
                 <span>第 {m.turn} 轮 · {roles[m.role]}</span>
                 <button disabled={busy} onClick={() => act('unpin', { seq: m.seq })}>取消固定</button>

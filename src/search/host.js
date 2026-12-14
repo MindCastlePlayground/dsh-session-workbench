@@ -41,11 +41,13 @@ const SCOPES = {
   paragraph: { session: false, question: false, paragraph: true, file: true, error: true },
   file: { session: false, question: false, paragraph: false, file: true, error: false },
   error: { session: false, question: false, paragraph: false, file: false, error: true },
+  summary: { summary: true },
+  output: { output: true },
   note: { note: true },
   tag: { tag: true },
 }
 
-const VALID_FIELDS = new Set(['session', 'question', 'paragraph', 'file', 'error', 'note', 'tag'])
+const VALID_FIELDS = new Set(['session', 'question', 'paragraph', 'file', 'error', 'note', 'tag', 'summary', 'output'])
 
 function normalizeFields(rawFields) {
   if (!Array.isArray(rawFields)) return null
@@ -66,6 +68,8 @@ function resolveScopeSpec(scope, fields) {
       paragraph: set.has('paragraph'),
       file: set.has('file'),
       error: set.has('error'),
+      summary: set.has('summary'),
+      output: set.has('output'),
       note: set.has('note'),
       tag: set.has('tag'),
     }
@@ -119,6 +123,7 @@ export function apply(ctx, { deletedSessionIds, readMetadata } = {}) {
     start: () => index.start(),
     setCapacity: index.setCapacity,
     setIncludeTools: index.setIncludeTools,
+    setIncludeOutputs: index.setIncludeOutputs,
     status: index.status,
   }
 }
@@ -167,7 +172,8 @@ async function handleRequest(ctx, index, recent, filters, search, req, res) {
   const started = Date.now()
   try {
     if (payload.action === 'status') {
-      sendJson(res, 200, { ok: true, value: await index.status() })
+      const supportsSurfaces = typeof ctx.get('sessionQuery')?.listEvents === 'function'
+      sendJson(res, 200, { ok: true, value: { ...await index.status(), supportsSurfaces } })
       return
     }
     if (payload.action === 'activity') {
@@ -182,7 +188,21 @@ async function handleRequest(ctx, index, recent, filters, search, req, res) {
       sendJson(res, 200, { ok: true, value: await index.setCapacity(payload.maxBytes) })
       return
     }
+    if (payload.action === 'sidebar') {
+      const value = await sidebarSearch(ctx.get('sessionQuery'), index, payload.query)
+      sendJson(res, 200, { ok: true, value })
+      return
+    }
+    if (payload.action === 'trace') {
+      const value = await eventTrace(ctx.get('sessionQuery'), payload.sessionId, payload.seq)
+      sendJson(res, 200, { ok: true, value })
+      return
+    }
     if (payload.action === 'options') {
+      if (typeof payload.includeOutputs === 'boolean') {
+        sendJson(res, 200, { ok: true, value: await index.setIncludeOutputs(payload.includeOutputs) })
+        return
+      }
       const value = typeof payload.includeTools === 'boolean'
         ? await index.setIncludeTools(payload.includeTools)
         : await index.status()
@@ -217,12 +237,58 @@ async function handleRequest(ctx, index, recent, filters, search, req, res) {
   }
 }
 
-/** Write one JSON envelope. */
+// This route is used only by the owner UI after the native session/search call.
+// Intersect with the current host catalog, even for retained or stale DB rows.
+async function sidebarSearch(query, index, raw) {
+  const input = typeof raw === 'string' ? raw.trim() : ''
+  if (!input || input.length > 500) return { items: [], hasMore: false }
+  const term = input.toLowerCase()
+  const visible = new Set((await query.listSessions())
+    .filter(({ header }) => header.cwd !== undefined && header.origin !== 'side' && header.origin !== 'subagent')
+    .map(({ header }) => header.id))
+  await refreshIndex(index)
+  const snapshot = await index.snapshot()
+  const items = []
+  for await (const entry of snapshot.scan([term], false)) {
+    if (!entry || !visible.has(entry.id)) continue
+    for (const question of entry.questions) {
+      const match = [...question.parts, ...question.paragraphs].find(row =>
+        row.surface === 'current' && (!row.kind || row.kind === 'text') && row.text.toLowerCase().includes(term))
+      if (!match) continue
+      if (items.length === DEFAULT_RESULT_SESSIONS) return { items, hasMore: true }
+      items.push({ sessionId: entry.id, snippet: snippetOf(match.text, [term], SNIPPET_CHARS) })
+      break
+    }
+  }
+  return { items, hasMore: false }
+}
+
+async function eventTrace(query, sessionId, seq) {
+  if (typeof sessionId !== 'string' || !sessionId || !Number.isSafeInteger(seq) || seq < 0) throw new Error('Invalid event reference')
+  if (typeof query?.traceEvent !== 'function') throw new Error('This host does not support event tracing')
+  const { target, replacementChain, replacedEventSeqs, sourceEventSeqs, derivedEventSeqs } =
+    await query.traceEvent({ sessionId, seq })
+  return { type: target.type, surface: target.surface, seq, replacementChain, replacedEventSeqs, sourceEventSeqs, derivedEventSeqs }
+}
+
+async function refreshIndex(index) {
+  const status = await index.status()
+  if (status.error?.code === 'index-full') return
+  try {
+    await index.warm()
+  } catch (error) {
+    if (error.code !== 'index-full') throw error
+  }
+}
+
 async function executeSearch(index, recent, filters, responseCache, readMetadata, payload, started = Date.now()) {
   const query = typeof payload.query === 'string' ? payload.query : ''
   const scope = typeof payload.scope === 'string' && Object.hasOwn(SCOPES, payload.scope) ? payload.scope : 'all'
   const fields = normalizeFields(payload.fields)
-  const spec = resolveScopeSpec(scope, fields)
+  const spec = { ...resolveScopeSpec(scope, fields) }
+  const surface = ['current', 'shadowed', 'log-only'].includes(payload.surface) ? payload.surface : 'all'
+  const order = payload.order === 'relevance' ? 'relevance' : 'time'
+  if (surface !== 'all') Object.assign(spec, { session: false, tag: false, note: false })
   const active = normalizeFilters(payload.filters)
   if (query.trim() === '') {
     const value = emptyResult(query, scope, started)
@@ -235,23 +301,32 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     ? Math.min(payload.pageSize, MAX_RESULT_SESSIONS)
     : DEFAULT_RESULT_SESSIONS
   const parsed = parseSearchQuery(query)
+  // Explicit syntax can opt into extra fields without changing saved checkboxes.
+  if (scope === 'all') {
+    for (const field of ['summary', 'output']) {
+      if (parsed.clauses.some(c => c.positives.some(term => term.field === field))) spec[field] = true
+    }
+  }
+  if (payload.refresh && !offset && !payload.agent) await refreshIndex(index)
   // Existing Web clients only render title/body matches and a final empty state.
   const showMetadata = scope !== 'all' || payload.agent || payload.includeMetadata === true || parsed.hasSyntax
   const matches = showMetadata ? await metadataMatches(readMetadata, spec, parsed) : new Map()
   const snapshot = await index.snapshot({ partial: !payload.agent && payload.allowPartial === true })
   const { revision, buildMs } = snapshot
-  const { progress, stages, coreReady, toolsEnabled, error: indexError } = await index.status()
+  const { progress, stages, coreReady, toolsEnabled, outputsEnabled, error: indexError } = await index.status()
+  const outputDisabled = !!spec.output && !outputsEnabled
+  if (outputDisabled) spec.output = false
   const partial = (progress.active && !coreReady) || indexError !== null
   /* An identical search inside the TTL reuses the folded result; the index version keys it. */
   const metadataKey = matches.size ? createHash('sha256').update(JSON.stringify([...matches])).digest('hex') : ''
-  const cacheKey = JSON.stringify([revision, progress.active, progress.done, query, scope, fields, active, pageSize, metadataKey])
+  const cacheKey = JSON.stringify([revision, progress.active, progress.done, query, scope, fields, surface, order, outputsEnabled, active, pageSize, metadataKey])
   let cached = responseCache.get(cacheKey)
   const fresh = cached === undefined || Date.now() - cached.at >= RESPONSE_TTL_MS
   if (fresh) {
-    const metadataOnly = !spec.session && !spec.question && !spec.paragraph && !spec.file && !spec.error && (spec.note || spec.tag)
+    const metadataOnly = !spec.session && !spec.question && !spec.paragraph && !spec.file && !spec.error && !spec.summary && !spec.output && (spec.note || spec.tag)
     const scanTerms = ftsClauseWords(parsed)
     const candidates = snapshot.scan(scanTerms, active.includeDeleted, undefined, [...matches.keys()], metadataOnly)
-    cached = { at: Date.now(), snapshot, pending: searchCorpus(candidates, query, scope, spec, parsed, started, active, pageSize, matches) }
+    cached = { at: Date.now(), snapshot, pending: searchCorpus(candidates, query, scope, spec, parsed, started, active, pageSize, matches, surface, order) }
     responseCache.set(cacheKey, cached)
     if (responseCache.size > MAX_RESPONSE_CACHE) {
       responseCache.delete(responseCache.keys().next().value)
@@ -266,14 +341,16 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   }
   const totalMatches = base.ids.length
   let sessions = base.sessions
-  if (offset > 0) {
+  if (offset > 0 || order === 'relevance') {
     const pageIds = base.ids.slice(offset, offset + pageSize)
-    const page = await searchCorpus(cached.snapshot.scan([], active.includeDeleted, pageIds), query, scope, spec, parsed, started, active, pageSize, matches)
-    sessions = page.sessions
+    const page = await searchCorpus(cached.snapshot.scan([], active.includeDeleted, pageIds), query, scope, spec, parsed, started, active, pageSize, matches, surface, 'time')
+    const rows = new Map(page.sessions.map(row => [row.id, row]))
+    sessions = pageIds.map(id => rows.get(id)).filter(Boolean)
   }
   const value = {
     query,
     scope,
+    surface, order,
     ...(fields !== null ? { fields } : {}),
     highlightWords: parsed.highlightWords,
     sessions,
@@ -285,7 +362,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     coverage: {
       ...base.coverage, indexed: snapshot.indexed,
       total: Math.max(snapshot.indexed + snapshot.unreadable, progress.total),
-      unreadable: snapshot.unreadable, partial, progress, stages, coreReady, toolsEnabled, ...(indexError ? { error: indexError } : {}),
+      unreadable: snapshot.unreadable, partial, progress, stages, coreReady, toolsEnabled, outputsEnabled, outputDisabled, ...(indexError ? { error: indexError } : {}),
     },
     stats: {
       ...base.stats,
@@ -308,26 +385,21 @@ const WORKSPACE_PATH = { anyOf: [{ type: 'string', minLength: 0, maxLength: 4096
 
 export function registerSearchTools(ctx, search) {
   register(ctx, 'session_search',
-    'Search titles, notes, tags, user messages and assistant replies. Scope note or tag to search that field only. Set workspace_path to a path from workbench_project_list, or include_deleted to search retained snapshots.',
+    'Search titles, notes, tags, user messages and assistant replies. Scope note, tag, summary or output (requires opt-in output indexing) to search one field. Surface filters apply only to events. Set workspace_path to a path from workbench_project_list, or include_deleted to search retained snapshots.',
     { query: SEARCH_QUERY, scope: { type: 'string', minLength: 1, maxLength: 32 },
+      surface: { type: 'string', enum: ['all', 'current', 'shadowed', 'log-only'] },
+      order: { type: 'string', enum: ['time', 'relevance'] },
       since: DATE, until: DATE, last_turns: { type: 'integer', minimum: 0, maximum: 5000 },
       offset: { type: 'integer', minimum: 0 }, page_size: { type: 'integer', minimum: 1, maximum: 30 },
       include_deleted: { type: 'boolean' }, workspace_path: WORKSPACE_PATH, revision: { type: 'integer', minimum: 1 },
     }, ['query'], async (args, _caller, signal) => {
       if (!args.offset && !args.revision) {
-        const status = await search.status()
-        if (status.error?.code !== 'index-full') {
-          try {
-            await search.warm()
-          } catch (error) {
-            if (error.code !== 'index-full') throw error
-          }
-        }
+        await refreshIndex(search)
       }
       signal.throwIfAborted()
       return search.search({
         agent: true, query: args.query, scope: args.scope, offset: args.offset,
-        pageSize: args.page_size, revision: args.revision,
+        pageSize: args.page_size, revision: args.revision, surface: args.surface, order: args.order,
         filters: { since: args.since, until: args.until, turns: args.last_turns ?? 0, includeDeleted: args.include_deleted, workspacePath: args.workspace_path },
       })
     })
@@ -642,6 +714,7 @@ function createFilterStore(directory) {
 
 function createIndex(ctx, directory, deletedSessionIds) {
   return createDiskIndex({
+    contentVersion: 1,
     filename: path.join(directory, 'sessions-v1.sqlite'),
     async catalog() {
       const persistence = ctx.get('sessionPersistence')
@@ -669,28 +742,30 @@ function createIndex(ctx, directory, deletedSessionIds) {
       const log = events ?? (await query.readSession(header.id)).events
       return parseSession(header.id, header, log)
     },
-    async readStage(record, events, stage, baseEntry, cachedExtras) {
+    async readStage(record, events, stage, baseEntry, cachedExtras, options) {
       const query = ctx.get('sessionQuery')
       const { header } = record
       if (stage === 'core') {
         const log = events ?? (await query.readSession(header.id)).events
-        return parseSessionCoreAndExtras(header.id, header, log)
+        return parseSessionCoreAndExtras(header.id, header, log, await surfaceMap(query, header.id, log))
       }
       if (stage === 'extras') {
         if (baseEntry && cachedExtras) {
           return { entry: mergeExtrasIntoEntry(baseEntry, cachedExtras) }
         }
         const log = events ?? (await query.readSession(header.id)).events
-        const { entry, extras } = parseSessionCoreAndExtras(header.id, header, log)
+        const { entry, extras } = parseSessionCoreAndExtras(header.id, header, log, await surfaceMap(query, header.id, log))
         return { entry: mergeExtrasIntoEntry(baseEntry ?? entry, extras) }
       }
       if (stage === 'tools') {
         const log = events ?? (await query.readSession(header.id)).events
-        const toolRows = parseSessionTools(log)
+        const surfaces = await surfaceMap(query, header.id, log)
+        const toolRows = parseSessionTools(log, surfaces, options)
         if (baseEntry) {
           return { entry: mergeToolsIntoEntry(baseEntry, toolRows) }
         }
-        return { entry: parseSession(header.id, header, log) }
+        const core = parseSessionCoreAndExtras(header.id, header, log, surfaces)
+        return { entry: mergeToolsIntoEntry(mergeExtrasIntoEntry(core.entry, core.extras), toolRows) }
       }
       const log = events ?? (await query.readSession(header.id)).events
       return { entry: parseSession(header.id, header, log) }
@@ -701,13 +776,27 @@ function createIndex(ctx, directory, deletedSessionIds) {
   })
 }
 
+// Project the exact snapshot being indexed. Some plugin layouts expose the
+// service but do not make the host's package resolvable from the bundle.
+let projection
+async function surfaceMap(query, id, log) {
+  if (typeof query?.listEvents !== 'function') return new Map()
+  projection ??= import('@deepseek-ai/dsh-session-query').then(mod => mod.buildSessionEventRecords, error => {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    return undefined
+  })
+  const project = await projection
+  const records = project ? project(id, log) : await query.listEvents(id)
+  return new Map(records.map(({ seq, surface }) => [seq, surface]))
+}
+
 /**
  * Stage 1+2 single-pass parser:
  * - `entry` contains Stage 1 core data only: title, user input text, assistant output text.
  * - `extras` contains lightweight Stage 2 data: input attachments + error events.
  * Tool calls are deliberately skipped here (handled only in opt-in Stage 3).
  */
-function parseSessionCoreAndExtras(id, header, events) {
+function parseSessionCoreAndExtras(id, header, events, surfaces = new Map()) {
   let title = ''
   let chars = 0
   const questions = []
@@ -720,6 +809,8 @@ function parseSessionCoreAndExtras(id, header, events) {
   let ordinal = 0
   const inputAttachments = []
   const errorRows = []
+  const checkpoints = new Set(events.filter(e => e?.type === 'user/message' && e.data?.source?.kind === 'compact-checkpoint')
+    .map(e => e.data.source.compactionId).filter(Boolean))
 
   const questionFor = (turn) => {
     const known = byTurn.get(turn)
@@ -756,6 +847,19 @@ function parseSessionCoreAndExtras(id, header, events) {
       continue
     }
 
+    const surface = surfaces.get(event.seq)
+    const checkpoint = type === 'user/message' && event.data?.source?.kind === 'compact-checkpoint'
+    if (checkpoint || (type === 'compaction/summary' && !checkpoints.has(event.data?.compactionId))) {
+      const value = checkpoint ? event.data.content : event.data?.summary
+      const text = typeof value === 'string' ? value.trim() : textOfBlocks(Array.isArray(value) ? value : [])
+      if (!text) continue
+      const target = current ?? questionFor(++ordinal)
+      stamp(target, event)
+      target.paragraphs.push({ seq: event.seq, surface, kind: 'summary', text, files: [] })
+      chars += text.length
+      continue
+    }
+
     if (type === 'user/message') {
       const part = readQuestion(event)
       if (part === null) continue
@@ -768,11 +872,11 @@ function parseSessionCoreAndExtras(id, header, events) {
       }
       stamp(question, event)
       if (part.files.length > 0) {
-        inputAttachments.push({ turn: question.turn, seq: part.seq, time: part.time, files: part.files })
+        inputAttachments.push({ surface, turn: question.turn, seq: part.seq, time: part.time, files: part.files })
       }
       if (part.text !== '') {
         chars += part.text.length
-        question.parts.push({ seq: part.seq, time: part.time, text: part.text, files: [], paragraphs: [] })
+        question.parts.push({ surface, seq: part.seq, time: part.time, text: part.text, files: [], paragraphs: [] })
       }
       current = question
       continue
@@ -798,7 +902,7 @@ function parseSessionCoreAndExtras(id, header, events) {
       const seq = typeof event.seq === 'number' ? event.seq : current.seq
       const paragraphs = splitParagraphs(text)
       for (let position = 0; position < paragraphs.length; position += 1) {
-        current.paragraphs.push({ seq, kind: 'text', text: paragraphs[position], files: [] })
+        current.paragraphs.push({ seq, surface, kind: 'text', text: paragraphs[position], files: [] })
         chars += paragraphs[position].length
       }
       continue
@@ -813,9 +917,6 @@ function parseSessionCoreAndExtras(id, header, events) {
       || type === 'tool/result'
     ) {
       const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
-      if (type === 'tool/result' && (!data || (data.isError !== true && (data.error === undefined || data.error === null)))) {
-        continue
-      }
       const errText = extractEventErrorText(type, data)
       if (errText === '') continue
       const turn = data !== undefined && typeof data.turn === 'number' ? data.turn : null
@@ -834,7 +935,7 @@ function parseSessionCoreAndExtras(id, header, events) {
       stamp(current, event)
       const seq = typeof event.seq === 'number' ? event.seq : current.seq
       const time = typeof event.time === 'number' ? event.time : current.time
-      errorRows.push({ turn: targetTurn, seq, time, text: errText })
+      errorRows.push({ surface, turn: targetTurn, seq, time, text: errText })
       continue
     }
   }
@@ -892,7 +993,7 @@ function mergeExtrasIntoEntry(baseEntry, extras) {
     const q = ensureQuestionInEntry(entry, byTurn, att.turn, att.seq, att.time)
     let part = q.parts.find((p) => p.seq === att.seq)
     if (!part) {
-      part = { seq: att.seq, time: att.time, text: '', files: [], paragraphs: [] }
+      part = { surface: att.surface, seq: att.seq, time: att.time, text: '', files: [], paragraphs: [] }
       q.parts.push(part)
       added = true
     }
@@ -908,7 +1009,7 @@ function mergeExtrasIntoEntry(baseEntry, extras) {
     const q = ensureQuestionInEntry(entry, byTurn, err.turn, err.seq, err.time)
     const exists = q.paragraphs.some((p) => p.kind === 'error' && p.seq === err.seq && p.text === err.text)
     if (!exists) {
-      q.paragraphs.push({ seq: err.seq, kind: 'error', text: err.text, files: [] })
+      q.paragraphs.push({ surface: err.surface, seq: err.seq, kind: 'error', text: err.text, files: [] })
       entry.chars = (entry.chars || 0) + err.text.length
       added = true
     }
@@ -920,7 +1021,7 @@ function mergeExtrasIntoEntry(baseEntry, extras) {
   return entry
 }
 
-function parseSessionTools(events) {
+function parseSessionTools(events, surfaces = new Map(), { includeTools = true, includeOutputs = false } = {}) {
   const rows = []
   const hasTurnBoundary = events.some(
     (event) => event !== null && typeof event === 'object' && event.type === 'turn/start',
@@ -950,6 +1051,15 @@ function parseSessionTools(events) {
       if (typeof event.time === 'number') currentTime = event.time
       continue
     }
+    const surface = surfaces.get(event.seq)
+    if (type === 'tool/result' && includeOutputs) {
+      const text = toolResultText(event.data)
+      if (text) rows.push({
+        turn: event.data?.turn ?? currentTurn ?? (ordinal || 1), seq: event.seq, time: event.time,
+        surface, kind: 'output', text,
+      })
+      continue
+    }
     if (type === 'assistant/message') {
       const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
       const message = data !== undefined ? data.message : undefined
@@ -957,6 +1067,7 @@ function parseSessionTools(events) {
       if (!Array.isArray(content)) continue
       const turn = data !== undefined && typeof data.turn === 'number' ? data.turn : null
       if (hasTurnBoundary && turn !== null) currentTurn = turn
+      if (!includeTools) continue
       if ((!hasTurnBoundary || currentTurn === null) && ordinal === 0) ordinal = 1
       const targetTurn = hasTurnBoundary && currentTurn !== null ? currentTurn : ordinal
       const text = textOfBlocks(content)
@@ -964,7 +1075,7 @@ function parseSessionTools(events) {
       for (const cid of callIds) seenCallIds.add(cid)
       if (files.length > 0 && (edited || !files.every((name) => text.includes(name)))) {
         rows.push({
-          turn: targetTurn,
+          surface, turn: targetTurn,
           seq: typeof event.seq === 'number' ? event.seq : currentSeq,
           time: typeof event.time === 'number' ? event.time : currentTime,
           files,
@@ -974,7 +1085,7 @@ function parseSessionTools(events) {
       }
       continue
     }
-    if (type === 'tool/call') {
+    if (includeTools && type === 'tool/call') {
       const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
       if (data === undefined) continue
       const callId = typeof data.callId === 'string' ? data.callId : (typeof data.id === 'string' ? data.id : '')
@@ -987,7 +1098,7 @@ function parseSessionTools(events) {
       if ((!hasTurnBoundary || currentTurn === null) && ordinal === 0) ordinal = 1
       const targetTurn = hasTurnBoundary && currentTurn !== null ? currentTurn : ordinal
       rows.push({
-        turn: targetTurn,
+        surface, turn: targetTurn,
         seq: typeof event.seq === 'number' ? event.seq : currentSeq,
         time: typeof event.time === 'number' ? event.time : currentTime,
         files,
@@ -1008,6 +1119,14 @@ function mergeToolsIntoEntry(baseEntry, toolRows) {
 
   for (const row of toolRows) {
     const q = ensureQuestionInEntry(entry, byTurn, row.turn, row.seq, row.time)
+    if (row.kind === 'output') {
+      if (!q.paragraphs.some(p => p.kind === 'output' && p.seq === row.seq)) {
+        q.paragraphs.push({ seq: row.seq, surface: row.surface, kind: 'output', text: row.text, files: [] })
+        entry.chars += row.text.length
+        added = true
+      }
+      continue
+    }
     const filesKey = row.files.join('\0')
     const exists = q.paragraphs.some(
       (p) => p.kind === 'file' && p.seq === row.seq && Array.isArray(p.files) && p.files.join('\0') === filesKey,
@@ -1015,6 +1134,7 @@ function mergeToolsIntoEntry(baseEntry, toolRows) {
     if (!exists) {
       q.paragraphs.push({
         seq: row.seq,
+        surface: row.surface,
         kind: 'file',
         text: '',
         files: row.files,
@@ -1166,23 +1286,21 @@ function formatErrorPayload(err) {
   return parts.join(': ')
 }
 
+function toolResultText(data) {
+  const blocks = data?.message?.content
+  if (!Array.isArray(blocks)) return ''
+  return textOfBlocks(blocks.flatMap(block =>
+    block?.type === 'tool-result' && Array.isArray(block.content) ? block.content : [block]))
+}
+
 function extractEventErrorText(type, data) {
   if (data === undefined || data === null || typeof data !== 'object') return ''
   let raw = ''
   if (type === 'tool/result') {
-    const isErr = data.isError === true || data.error !== undefined && data.error !== null
-    if (!isErr) return ''
-    raw = formatErrorPayload(data.error)
-    if (raw === '' && data.message && typeof data.message === 'object' && Array.isArray(data.message.content)) {
-      for (const block of data.message.content) {
-        if (block && typeof block === 'object' && block.type === 'tool-result' && Array.isArray(block.content)) {
-          const text = textOfBlocks(block.content)
-          if (text) { raw = text; break }
-        }
-      }
-    }
+    if (data.isError !== true && data.message?.isError !== true && data.error == null) return ''
+    raw = [...new Set([formatErrorPayload(data.error), toolResultText(data)].filter(Boolean))].join(' ')
   } else if (type === 'turn/end') {
-    raw = formatErrorPayload(data.error)
+    raw = formatErrorPayload(data.reason?.kind === 'error' ? data.reason.error : null) || formatErrorPayload(data.error)
     if (raw === '' && typeof data.errorMessage === 'string') raw = data.errorMessage.trim()
     const failed = data.failed === true
       || data.status === 'error'
@@ -1416,7 +1534,7 @@ function emptyResult(query, scope, started) {
  * Every returned Session keeps only the questions and paragraphs that matched (plus the
  * containers needed to place them), each flagged with which layer actually hit the keywords.
  */
-async function searchCorpus(corpus, query, scope, spec, parsed, started, filters, pageSize, metadata) {
+async function searchCorpus(corpus, query, scope, spec, parsed, started, filters, pageSize, metadata, surface, order) {
   const matchStarted = Date.now()
   const words = parsed.highlightWords
   const effSince = parsed.since !== '' ? parsed.since : filters.since
@@ -1425,6 +1543,8 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
   const untilMs = dayEndMs(effUntil)
   const turnLimit = filters.turns > 0 ? filters.turns : 0
   const workspace = normalizeWorkspacePath(filters.workspacePath)
+  const scores = new Map()
+  const accepts = row => surface === 'all' || row.surface === surface
   const contentPage = []
   const titlePage = []
   const contentIds = []
@@ -1435,7 +1555,7 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
   let unreadable = 0
   let limited = 0
   let truncated = false
-  const hasTurnScope = Boolean(spec.question || spec.paragraph || spec.file || spec.error)
+  const hasTurnScope = Boolean(spec.question || spec.paragraph || spec.file || spec.error || spec.summary || spec.output)
   const filterOnlyQuery = parsed.clauses.length === 0 && (parsed.workspaceTerms.length > 0 || parsed.negWorkspaceTerms.length > 0 || parsed.since !== '' || parsed.until !== '')
 
   if (!parsed.empty) {
@@ -1458,7 +1578,7 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
         if (!inWindow(question.time, sinceMs, untilMs)) continue
         /* The Turn number DSH itself shows; the panel reads the same number off its Chat nodes. */
         const questionNumber = question.turn
-        const parts = question.parts
+        const parts = question.parts.filter(accepts)
         const partTextHit = spec.question
           ? parts.find((part) => part.text !== '' && matchesTextForField(part.text, parsed, 'question'))
           : undefined
@@ -1485,27 +1605,29 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
         for (let index = 0; index < question.paragraphs.length; index += 1) {
           const paragraph = question.paragraphs[index]
           const isFile = paragraph.kind === 'file'
-          const isError = paragraph.kind === 'error'
-          if (!isFile && !isError) {
+          const isText = paragraph.kind === 'text'
+          if (isText) {
             paragraphIndex += 1
             paragraphTotal += 1
           }
-          const textMatched = spec.paragraph && !isFile && !isError && matchesTextForField(paragraph.text, parsed, 'paragraph')
-          const errorMatched = spec.error && isError && matchesTextForField(paragraph.text, parsed, 'error')
+          if (!accepts(paragraph)) continue
+          const field = isText ? 'paragraph' : paragraph.kind
+          const textMatched = !isFile && spec[field] && matchesTextForField(paragraph.text, parsed, field)
           const fileHits = spec.file && isFile ? matchesFiles(paragraph.files, parsed, paragraph.filePaths) : []
-          if (!textMatched && !errorMatched && fileHits.length === 0) continue
+          if (!textMatched && fileHits.length === 0) continue
           paragraphCount += 1
           paragraphs.push({
             seq: paragraph.seq,
-            index: isFile || isError ? 0 : paragraphIndex,
+            index: isText ? paragraphIndex : 0,
+            surface: paragraph.surface,
             turn: questionNumber,
-            kind: isFile ? 'file' : isError ? 'error' : 'text',
+            kind: paragraph.kind,
             ...(isFile && paragraph.edited ? { edited: true } : {}),
             text: isFile ? '' : snippetOf(paragraph.text, words, SNIPPET_CHARS),
             anchor: isFile ? paragraph.files[0] || '' : paragraph.text.slice(0, ANCHOR_CHARS),
-            hits: ((textMatched || errorMatched) ? countHits(paragraph.text, words) : 0) + fileHits.length,
+            hits: (textMatched ? countHits(paragraph.text, words) : 0) + fileHits.length,
             matched: true,
-            textMatched: textMatched || errorMatched,
+            textMatched: !!textMatched,
             outputFiles: paragraph.files,
             ...(Array.isArray(paragraph.filePaths) && paragraph.filePaths.length > 0 ? { outputFilePaths: paragraph.filePaths } : {}),
             matchedFiles: fileHits,
@@ -1515,6 +1637,7 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
         if (paragraphs.length > MAX_RESULT_PARAGRAPHS) truncated = true
         questions.push({
           seq: questionSeq,
+          surface: anchorPart?.surface,
           number: questionNumber,
           anchor,
           text: anchorText === '' ? '' : snippetOf(anchorText, words, QUESTION_CHARS),
@@ -1533,6 +1656,16 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
       const page = hasContent ? contentPage : titlePage
       ids.push(entry.id)
       if (questions.length > MAX_RESULT_QUESTIONS) truncated = true
+      if (order === 'relevance') {
+        // Keep scores, not unbounded result payloads. Ties retain the normal order.
+        let score = (titleMatched ? 6 : 0) + (fieldsMatched ? 3 : 0)
+        for (const q of questions) {
+          if (q.matched) score += 3
+          for (const p of q.paragraphs) score += Math.min(5, p.hits || 1)
+        }
+        scores.set(entry.id, score)
+        continue
+      }
       if (page.length >= pageSize) continue
       page.push({
         id: entry.id,
@@ -1551,6 +1684,7 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
   }
 
   const ids = [...contentIds, ...titleIds]
+  if (order === 'relevance') ids.sort((a, b) => scores.get(b) - scores.get(a))
   return {
     query,
     scope,

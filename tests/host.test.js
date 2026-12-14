@@ -11,6 +11,9 @@ let routes
 let domainState
 let sessionPath
 let liveSessions
+let unarchiveCalls = 0
+let unarchiveError = null
+let workspaceRegistry
 // 模拟「后端索引仍记录会话，但日志文件已被外部移走」的退化场景。
 let indexStale = false
 
@@ -36,11 +39,17 @@ before(async () => {
     get: (id) => liveSessions.get(id), list: () => [...liveSessions.values()], flush: async () => true,
     store: new Map([['known-1', { detach: () => liveSessions.delete('known-1') }]]),
   }
-  const ctx = {
-    workspaceRegistry: {
+  workspaceRegistry = {
       list: () => [], state: domainState,
       archiveSession: async (sid) => { if (!domainState.archivedSessionIds.includes(sid)) domainState.archivedSessionIds.push(sid) },
-    },
+      unarchiveSession: async (sid) => {
+        unarchiveCalls++
+        if (unarchiveError) throw unarchiveError
+        domainState.archivedSessionIds = domainState.archivedSessionIds.filter((id) => id !== sid)
+      },
+    }
+  const ctx = {
+    workspaceRegistry,
     sessionPersistence: {
       // 真实后端的 list 读磁盘：日志被 unlink 后不再返回该会话。indexStale
       // 刻意让索引「记得」一个已消失的会话，用于恢复校验的错误分支。
@@ -81,6 +90,8 @@ function resetSessionFixture() {
   indexStale = false
   liveSessions.set('known-1', { id: 'known-1', header: { id: 'known-1', cwd: root, title: 'Known session', createdAt: Date.now() }, events: [] })
   domainState.archivedSessionIds = []
+  unarchiveCalls = 0
+  unarchiveError = null
   if (!existsSync(sessionPath)) {
     // 动态 list mock 依赖磁盘现状：先落一个最小日志文件再继续。
     writeFileSync(sessionPath, 'test')
@@ -184,6 +195,59 @@ test('serializes concurrent archive and restore operations without duplicate ids
     call('/archived-sessions/restore', { sessionId: 'known-1' }),
     call('/archived-sessions/restore', { sessionId: 'known-1' }),
   ])
+  assert.deepEqual(domainState.archivedSessionIds, [])
+})
+
+test('restore follows the native registry even when the storage snapshot is stale', async () => {
+  resetSessionFixture()
+  workspaceRegistry.archivedSessionIds = ['known-1']
+  try {
+    const result = await call('/archived-sessions/restore', { sessionId: 'known-1' })
+    assert.equal(result.body.restored, true)
+    assert.equal(unarchiveCalls, 1)
+  } finally {
+    delete workspaceRegistry.archivedSessionIds
+  }
+})
+
+test('restore route uses DSH unarchiveSession and does not fall back when it rejects', async () => {
+  resetSessionFixture()
+  domainState.archivedSessionIds = ['known-1']
+  const restored = await call('/archived-sessions/restore', { sessionId: 'known-1' })
+  assert.equal(restored.status, 200)
+  assert.equal(restored.body.restored, true)
+  assert.equal(unarchiveCalls, 1)
+  assert.deepEqual(domainState.archivedSessionIds, [])
+
+  domainState.archivedSessionIds = ['known-1']
+  unarchiveError = new Error('native event dispatch failed')
+  const failed = await call('/archived-sessions/restore', { sessionId: 'known-1' })
+  assert.equal(failed.status, 500)
+  assert.match(failed.body.error, /native event dispatch failed/)
+  assert.deepEqual(domainState.archivedSessionIds, ['known-1'], 'a rejected native call must not be masked by direct state mutation')
+  unarchiveError = null
+})
+
+test('restore route retains storage fallback when host has no unarchiveSession API', async () => {
+  resetSessionFixture()
+  domainState.archivedSessionIds = ['known-1']
+  const native = workspaceRegistry.unarchiveSession
+  delete workspaceRegistry.unarchiveSession
+  const restored = await call('/archived-sessions/restore', { sessionId: 'known-1' })
+  workspaceRegistry.unarchiveSession = native
+  assert.equal(restored.status, 200)
+  assert.equal(restored.body.restored, true)
+  assert.deepEqual(domainState.archivedSessionIds, [])
+})
+
+test('restore-many route preserves per-session results through the native API', async () => {
+  resetSessionFixture()
+  domainState.archivedSessionIds = ['known-1']
+  const restored = await call('/archived-sessions/restore-many', { sessionIds: ['known-1', 'known-1'] })
+  assert.equal(restored.status, 200)
+  assert.equal(restored.body.restored, 2)
+  assert.deepEqual(restored.body.results.map((row) => row.restored), [true, false])
+  assert.equal(unarchiveCalls, 1)
   assert.deepEqual(domainState.archivedSessionIds, [])
 })
 

@@ -374,7 +374,7 @@ const ctx = {
     return typeof dispose === 'function' ? dispose : () => {}
   },
   inject(deps, callback) {
-    callback({ get: (name) => services[name] })
+    callback({ get: (name) => services[name], effect: ctx.effect })
     return { dispose() {} }
   },
   get: (name) => services[name],
@@ -711,7 +711,8 @@ check('global input enables autoFocus', pageInput !== null && pageInput.props.au
 const submitBtn = findNode(pageTree, 'dsh-cg-submit')
 check('clickable search button rendered', submitBtn !== null && typeof submitBtn.props.onClick === 'function')
 const globalScopeChecks = findAll(pageTree, 'dsh-cg-scope-check')
-check('all five scope checkboxes rendered with tooltips', globalScopeChecks.length === 5 && globalScopeChecks.every((n) => typeof n.props.title === 'string' && n.props.title.length > 0), String(globalScopeChecks.length))
+check('extra search fields default off', globalScopeChecks.filter(n => n.props['data-checked'] === 'true').length === 5)
+check('all seven scope checkboxes rendered with tooltips', globalScopeChecks.length === 7 && globalScopeChecks.every((n) => typeof n.props.title === 'string' && n.props.title.length > 0), String(globalScopeChecks.length))
 const globalScopeActs = findAll(pageTree, 'dsh-cg-scope-act')
 check('select-all and invert scope buttons rendered with tooltips', globalScopeActs.length === 2 && globalScopeActs.every((n) => typeof n.props.title === 'string' && n.props.title.length > 0), String(globalScopeActs.length))
 check('storage space summary bar renders index and actual session storage (collapsed by default)', findNode(pageTree, 'dsh-cg-storage-bar') !== null && findNode(pageTree, 'dsh-cg-storage-panel') === null && flatten(pageTree).join('|').includes('2.0 MiB'))

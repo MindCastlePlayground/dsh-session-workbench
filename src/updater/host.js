@@ -8,6 +8,7 @@
  * - POST /dswb-updater/install
  * - POST /dswb-updater/cancel
  */
+import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -27,9 +28,11 @@ import {
   hashFileSha256,
   inspectPartialDownload,
   resolveRepo,
+  runNetworkDiagnostics,
   UpdaterError,
   verifyGzipFile,
 } from './github.js'
+import { collectProxyEnvironmentSnapshot } from './proxy-fetch.js'
 import { detectProfileEnvironment, installDownloadedTarball } from './installer.js'
 import { isNewerVersion, normalizeVersion } from './semver.js'
 
@@ -142,10 +145,28 @@ export function createUpdaterController(ctx, options = {}) {
   let installedVersion = null
   let restartRequired = false
   let installLog = ''
+  let debugLog = ''
   let checkedAt = null
   let lastError = null
   let activeAbort = null
   let activeTask = null
+
+  function createTraceRecorder(actionLabel) {
+    const startedAt = Date.now()
+    const lines = [`[${new Date(startedAt).toISOString()}] === ${actionLabel} ===`]
+    const append = (msg) => {
+      lines.push(`[+${Date.now() - startedAt}ms] ${msg}`)
+      let joined = lines.join('\n')
+      if (joined.length > UPDATER_LIMITS.MAX_LOG_BYTES) {
+        joined = joined.slice(joined.length - UPDATER_LIMITS.MAX_LOG_BYTES)
+      }
+      debugLog = joined
+    }
+    return {
+      trace: append,
+      getText: () => lines.join('\n'),
+    }
+  }
 
   function snapshot() {
     return {
@@ -168,6 +189,7 @@ export function createUpdaterController(ctx, options = {}) {
       installedVersion,
       restartRequired,
       installLog,
+      debugLog,
       checkedAt,
       error: lastError,
     }
@@ -194,9 +216,15 @@ export function createUpdaterController(ctx, options = {}) {
     state = UPDATER_STATE.CHECKING
     lastError = null
     progress = null
+    const recorder = createTraceRecorder(`check ${repo}`)
     const ac = new AbortController()
     activeAbort = ac
     try {
+      const envSnap = await collectProxyEnvironmentSnapshot({ env: options.env })
+      recorder.trace(`runtime: node=${envSnap.nodeVersion} platform=${envSnap.platform} current=v${currentVersion}`)
+      recorder.trace(`env: ${JSON.stringify(envSnap.env)}`)
+      if (envSnap.wininet) recorder.trace(`wininet: ${JSON.stringify(envSnap.wininet)}`)
+
       const release = await fetchLatestRelease({
         repo,
         apiBase: options.apiBase,
@@ -204,7 +232,9 @@ export function createUpdaterController(ctx, options = {}) {
         fetchImpl: options.fetchImpl,
         timeoutMs: options.checkTimeoutMs,
         signal: ac.signal,
+        onTrace: recorder.trace,
       })
+      recorder.trace(`resolved latest release: ${release.tagName} (v${release.version}) asset=${release.assetName || '(none)'}`)
       latestRelease = release
       checkedAt = new Date().toISOString()
       hasUpdate = isNewerVersion(release.version, currentVersion)
@@ -234,6 +264,7 @@ export function createUpdaterController(ctx, options = {}) {
       }
       return snapshot()
     } catch (err) {
+      recorder.trace(`check failed: ${String((err && err.message) || err)}`)
       lastError = formatError(err)
       state = UPDATER_STATE.ERROR
       return snapshot()
@@ -302,6 +333,7 @@ export function createUpdaterController(ctx, options = {}) {
             return snapshot()
           }
         }
+        const dlRecorder = createTraceRecorder(`download ${latestRelease.assetName}`)
         const file = await downloadReleaseAsset(latestRelease, updateDir, {
           fetchImpl: options.fetchImpl,
           token: options.token,
@@ -309,10 +341,12 @@ export function createUpdaterController(ctx, options = {}) {
           maxBytes: options.maxDownloadBytes,
           force,
           signal: ac.signal,
+          onTrace: dlRecorder.trace,
           onProgress: (p) => {
             progress = p
           },
         })
+        dlRecorder.trace(`download complete: ${file.assetName} (${file.size} bytes, resumed=${Boolean(file.resumed)})`)
         downloaded = file
         partial = null
         progress = { downloadedBytes: file.size, totalBytes: file.size, percent: 100 }
@@ -379,9 +413,129 @@ export function createUpdaterController(ctx, options = {}) {
     }
   }
 
+  async function diagnose() {
+    const diag = await runNetworkDiagnostics({
+      repo,
+      apiBase: options.apiBase,
+      token: options.token,
+      fetchImpl: options.fetchImpl,
+      env: options.env,
+      timeoutMs: options.checkTimeoutMs,
+    })
+    debugLog = diag.log.length > UPDATER_LIMITS.MAX_LOG_BYTES
+      ? diag.log.slice(diag.log.length - UPDATER_LIMITS.MAX_LOG_BYTES)
+      : diag.log
+    return {
+      ...snapshot(),
+      diagnostic: {
+        ok: diag.ok,
+        apiOk: diag.apiOk,
+        webOk: diag.webOk,
+        summary: diag.summary,
+        checkedAt: diag.checkedAt,
+      },
+    }
+  }
+
+  function buildDiagnosticPrompt() {
+    const snap = snapshot()
+    const sections = [
+      '请帮我分析以下「DSH 会话工作台」GitHub 更新失败的诊断日志，定位具体根因（代理配置、TLS/证书、DNS、防火墙/GFW、GitHub API 限流或安装环境等），并给出可直接执行的修复步骤：',
+      '',
+      `- 当前版本：v${snap.currentVersion} (${snap.buildStamp})`,
+      `- 仓库：${snap.repo}`,
+      `- 状态：${snap.state}`,
+      `- Profile：${snap.profileName || '(unknown)'} (${snap.profileDir || 'n/a'})`,
+      `- 错误信息：${snap.error ? `[${snap.error.code}] ${snap.error.message}` : '(无)'}`,
+    ]
+    if (snap.debugLog) {
+      sections.push('', '### 网络与代理诊断日志', '```text', snap.debugLog, '```')
+    }
+    if (snap.installLog) {
+      sections.push('', '### 安装输出日志', '```text', snap.installLog, '```')
+    }
+    return sections.join('\n')
+  }
+
+  async function analyzeWithDsh({ sessionId = null } = {}) {
+    if (!debugLog) {
+      await diagnose().catch(() => {})
+    }
+    const prompt = buildDiagnosticPrompt()
+    const getSvc = (name) => {
+      try {
+        if (ctx && typeof ctx.get === 'function') return ctx.get(name) || null
+        return (ctx && ctx[name]) || null
+      } catch {
+        return null
+      }
+    }
+    const sessionController = getSvc('sessionController')
+    const sessionsSvc = getSvc('sessions')
+    const agentsSvc = getSvc('agents')
+    const workspaceRegistry = getSvc('workspaceRegistry')
+
+    const dispatchToSession = async (targetSid, mode) => {
+      if (!targetSid) return null
+      let agent = null
+      if (sessionController && typeof sessionController.resolveAgent === 'function') {
+        const found = await sessionController.resolveAgent(targetSid)
+        if (found && !('error' in found) && found.agent) agent = found.agent
+      }
+      if (!agent && agentsSvc && typeof agentsSvc.get === 'function') {
+        agent = agentsSvc.get(targetSid) || null
+      }
+      if (!agent || typeof agent.followup !== 'function') return null
+      agent.followup({
+        id: randomUUID(),
+        role: 'user',
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: prompt }],
+      })
+      return { ok: true, dispatched: true, sessionId: String(targetSid), mode, prompt }
+    }
+
+    // 1. Prefer creating a fresh diagnostic session if host supports it
+    try {
+      const wsList = workspaceRegistry && typeof workspaceRegistry.list === 'function' ? workspaceRegistry.list() : []
+      const defaultCwd = (Array.isArray(wsList) && wsList[0] && wsList[0].path) || profileEnv.profileDir || process.cwd()
+      const createFn = (typeof sessionController?.create === 'function' && ((o) => sessionController.create(o)))
+        || (sessionController && typeof sessionController.createSession === 'function' && ((o) => sessionController.createSession(o)))
+        || (sessionsSvc && typeof sessionsSvc.create === 'function' && ((o) => sessionsSvc.create(o)))
+        || null
+      if (createFn) {
+        const created = await createFn({ cwd: defaultCwd })
+        const newSid = created?.sessionId || created?.id || created?.session?.id || created?.header?.id
+        if (newSid) {
+          const sent = await dispatchToSession(newSid, 'new-session')
+          if (sent) return sent
+        }
+      }
+    } catch { /* fall through to active session dispatch */ }
+
+    // 2. Fallback: dispatch into caller's active session
+    if (sessionId) {
+      try {
+        const sent = await dispatchToSession(sessionId, 'current-session')
+        if (sent) return sent
+      } catch { /* fall through */ }
+    }
+
+    return {
+      ok: true,
+      dispatched: false,
+      sessionId: null,
+      mode: 'prompt-only',
+      prompt,
+      reason: '当前宿主未暴露直接创建/发送会话接口，已返回完整诊断提示词',
+    }
+  }
+
   return {
     snapshot,
     check,
+    diagnose,
+    analyzeWithDsh,
     startDownload,
     startInstall,
     cancel,
@@ -398,6 +552,32 @@ export function createUpdaterHandlers(ctx, options = {}) {
       return writeJson(res, 405, { ok: false, error: 'method not allowed' })
     }
     return writeJson(res, 200, controller.snapshot())
+  }
+
+  async function onDiagnose(req, res) {
+    if (req.method !== 'POST') {
+      return writeJson(res, 405, { ok: false, error: 'method not allowed' })
+    }
+    try {
+      const data = await controller.diagnose()
+      return writeJson(res, 200, data)
+    } catch (err) {
+      return writeJson(res, 400, { ok: false, code: err.code || UPDATER_ERROR_CODE.NETWORK_ERROR, error: String(err.message || err) })
+    }
+  }
+
+  async function onAnalyze(req, res) {
+    if (req.method !== 'POST') {
+      return writeJson(res, 405, { ok: false, error: 'method not allowed' })
+    }
+    const body = await readJsonBody(req)
+    const sessionId = body && typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null
+    try {
+      const result = await controller.analyzeWithDsh({ sessionId })
+      return writeJson(res, 200, result)
+    } catch (err) {
+      return writeJson(res, 400, { ok: false, error: String(err.message || err) })
+    }
   }
 
   async function onCheck(req, res) {
@@ -460,7 +640,7 @@ export function createUpdaterHandlers(ctx, options = {}) {
     return writeJson(res, 200, controller.cancel())
   }
 
-  return { controller, onStatus, onCheck, onDownload, onInstall, onCancel }
+  return { controller, onStatus, onCheck, onDownload, onInstall, onCancel, onDiagnose, onAnalyze }
 }
 
 export function applyUpdater(ctx, options = {}) {
@@ -485,6 +665,8 @@ export function applyUpdater(ctx, options = {}) {
       [UPDATER_ROUTES.DOWNLOAD, handlers.onDownload],
       [UPDATER_ROUTES.INSTALL, handlers.onInstall],
       [UPDATER_ROUTES.CANCEL, handlers.onCancel],
+      [UPDATER_ROUTES.DIAGNOSE, handlers.onDiagnose],
+      [UPDATER_ROUTES.ANALYZE, handlers.onAnalyze],
     ]
     for (const [path, handler] of routes) {
       ctx.effect(() => webServer.register({

@@ -92,6 +92,27 @@ test('corrections affect only referenced sentences, even after checkpoint replay
   assert.throws(() => extract([a, b], 5), /超出预算/)
 })
 
+test('DSH 0.3 includes recall only in enabled agent scopes and reflects changes immediately', async () => {
+  let source
+  const enabled = new Set(['a'])
+  registerRecall({ tools: { include(registry) { source = registry } } }, header => ({ recall: enabled.has(header.id) }))
+  const a = { session: { header: { id: 'a' } } }
+  const b = { session: { header: { id: 'b' } } }
+  const tool = source.get('workbench_recall')
+  assert.equal(tool.name, 'workbench_recall')
+  assert.deepEqual(source.getAll(), [tool])
+  assert.deepEqual(source.getAll(a), [tool])
+  assert.equal(source.get(tool.name, a), tool)
+  assert.equal(source.get('other', a), undefined)
+  assert.deepEqual(source.getAll({}), [])
+  assert.equal(source.get(tool.name, b), undefined)
+  enabled.delete('a')
+  enabled.add('b')
+  assert.deepEqual(source.getAll(a), [])
+  assert.deepEqual(source.getAll(b), [tool])
+  await assert.rejects(tool.execute({ seq: 0 }, { agent: a, signal: new AbortController().signal }), /未启用/)
+})
+
 test('recall activation, scope, hidden blocks, nested compaction, paged tool evidence and revocation', async () => {
   let tool,
     options,

@@ -12,6 +12,8 @@
  *       reply:/a:/p:/回复:/段落:  assistant reply paragraph
  *       file:/文件:           input/output/edited file paths
  *       error:/err:/报错:/错误:   turn-end & tool error messages
+ *       summary:/摘要:         compaction summary text
+ *       output:/工具输出:      tool result text (opt-in indexing)
  *       note:/备注:           session notes
  *       tag:/标签:            session tags
  *       in:/ws:/project:/工作区:  workspace path/name filter
@@ -38,6 +40,10 @@ const FIELD_ALIASES = new Map([
   ['file', 'file'],
   ['files', 'file'],
   ['文件', 'file'],
+  ['summary', 'summary'],
+  ['摘要', 'summary'],
+  ['output', 'output'],
+  ['工具输出', 'output'],
   ['error', 'error'],
   ['err', 'error'],
   ['报错', 'error'],
@@ -246,7 +252,7 @@ export function extractHighlightWords(rawQuery) {
 
 /**
  * Check whether a text string matches a parsed query for a specific field
- * (e.g. `'title'`, `'question'`, `'paragraph'`, `'file'`, `'error'`, `'note'`, `'tag'`).
+ * (e.g. `'title'`, `'question'`, `'paragraph'`, `'file'`, `'error'`, `'summary'`, `'output'`, `'note'`, `'tag'`).
  *
  * A clause matches a field item when:
  *   - All positive terms applicable to this field (i.e. `term.field === null || term.field === field`)

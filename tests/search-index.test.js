@@ -204,6 +204,78 @@ test('persistent signature prefers cross-process sizeBytes/eventCount over volat
   assert.equal(reads.get('s1'), 2)
 })
 
+test('content version rebuilds active staged content and preserves deleted snapshots', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-content-version-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filename = path.join(directory, 'index.sqlite')
+  const records = [
+    { header: { id: 'active', createdAt: 10, cwd: '/ws' }, sizeBytes: 100, eventCount: 2, deleted: false },
+    { header: { id: 'deleted', createdAt: 9, cwd: '/ws' }, sizeBytes: 80, eventCount: 1, deleted: false },
+  ]
+  const stages = []
+  const makeIndex = contentVersion => createDiskIndex({
+    filename,
+    catalog: async () => records,
+    readLive: () => undefined,
+    async readStage(record, _events, stage, baseEntry) {
+      stages.push(`${stage}:${record.header.id}`)
+      if (stage === 'core') {
+        return { entry: { id: record.header.id, createdAt: record.header.createdAt, title: `core-v${contentVersion}`, questions: [] } }
+      }
+      const entry = structuredClone(baseEntry)
+      entry.questions.push({ turn: 1, parts: [], paragraphs: [{ kind: 'error', text: `extras-v${contentVersion}`, files: [] }] })
+      return { entry }
+    },
+    contentVersion,
+  })
+
+  await makeIndex(0).warm()
+  records[1].deleted = true
+  stages.length = 0
+  await makeIndex(1).warm()
+  assert.deepEqual(stages, ['core:active', 'extras:active'])
+  const snapshot = await makeIndex(1).snapshot()
+  assert.equal((await collect(snapshot.scan(['extras-v1'], false))).length, 1)
+  const deleted = await collect(snapshot.scan(['core-v0'], true))
+  assert.equal(deleted.length, 1)
+  assert.equal(deleted[0].id, 'deleted')
+  stages.length = 0
+  await makeIndex(1).warm()
+  assert.deepEqual(stages, [])
+})
+
+test('in-process session revision refreshes once when persisted size and event count stay fixed', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-live-revision-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filename = path.join(directory, 'index.sqlite')
+  const record = { header: { id: 'live', createdAt: 10, cwd: '/ws' }, sizeBytes: 100, eventCount: 2, revision: 'r1' }
+  let reads = 0
+  const makeIndex = () => createDiskIndex({
+    filename,
+    catalog: async () => [record],
+    readLive: () => undefined,
+    async readStage(_record, _events, stage, baseEntry) {
+      if (stage === 'core') {
+        reads++
+        return { entry: { id: 'live', createdAt: 10, title: `revision-${record.revision}`, questions: [] } }
+      }
+      return { entry: baseEntry }
+    },
+  })
+
+  const index = makeIndex()
+  await index.warm()
+  record.revision = 'r2'
+  await index.warm()
+  assert.equal(reads, 2)
+  await index.warm()
+  assert.equal(reads, 2)
+  // A short-lived revision from a later process is seeded against the persisted signature.
+  record.revision = 'restart-r1'
+  await makeIndex().warm()
+  assert.equal(reads, 2)
+})
+
 test('staged index opens search after stage 1, runs stage 2 asynchronously, and keeps stage 3 opt-in', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-stages-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
@@ -254,6 +326,7 @@ test('staged index opens search after stage 1, runs stage 2 asynchronously, and 
   assert.equal(midStatus.stages.core.status, 'done')
   assert.equal(midStatus.stages.extras.active, true)
   assert.equal(midStatus.toolsEnabled, false)
+  assert.equal(midStatus.outputsEnabled, false)
 
   const snap1 = await index.snapshot()
   const coreHits = await collect(snap1.scan(['assistant-output'], false))
@@ -271,9 +344,128 @@ test('staged index opens search after stage 1, runs stage 2 asynchronously, and 
   // Opt-in Stage 3 runs independently and indexes tool files.
   await index.setIncludeTools(true)
   await index.warm()
-  assert.deepEqual(stageCalls, ['core', 'extras', 'tools'])
+  assert.deepEqual(stageCalls, ['core', 'extras', 'core', 'extras', 'tools'])
   const snap3 = await index.snapshot()
   assert.equal((await collect(snap3.scan(['edited.js'], false))).length, 1)
+})
+
+test('failed opt-in does not enable output indexing or block subsequent saves', async (t) => {
+  const { directory, index } = fixture([], new Map())
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const pending = path.join(directory, 'index-options.json.tmp')
+  fs.mkdirSync(pending)
+  await assert.rejects(index.setIncludeOutputs(true))
+  assert.equal((await index.status()).outputsEnabled, false)
+  fs.rmdirSync(pending)
+  await index.setIncludeOutputs(true)
+  await index.warm()
+  assert.equal((await index.status()).outputsEnabled, true)
+})
+
+test('tool outputs have an independent opt-in and disabling either option removes stale rows', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-outputs-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filename = path.join(directory, 'index.sqlite')
+  const optionsSeen = []
+  const index = createDiskIndex({
+    filename,
+    catalog: async () => [{ header: { id: 's1', createdAt: 10, cwd: '/ws' }, sizeBytes: 100, eventCount: 2 }],
+    readLive: () => undefined,
+    async readStage(record, _events, stage, baseEntry, _cachedExtras, options) {
+      if (stage === 'core') {
+        return { entry: { id: record.header.id, createdAt: 10, title: 'core', questions: [] } }
+      }
+      if (stage === 'extras') return { entry: baseEntry }
+      optionsSeen.push(options)
+      const entry = structuredClone(baseEntry)
+      entry.questions.push({
+        turn: 1,
+        parts: [],
+        paragraphs: [
+          ...(options.includeTools ? [{ kind: 'file', text: '', files: ['changed.js'], filePaths: ['src/changed.js'] }] : []),
+          ...(options.includeOutputs ? [{ kind: 'tool-output', text: 'full tool output payload', files: [] }] : []),
+        ],
+      })
+      return { entry }
+    },
+  })
+
+  await index.warm()
+  assert.equal((await index.status()).outputsEnabled, false)
+  await index.setIncludeOutputs(true)
+  await index.warm()
+  let snapshot = await index.snapshot()
+  assert.equal((await collect(snapshot.scan(['full tool output'], false))).length, 1)
+  assert.equal((await collect(snapshot.scan(['changed.js'], false))).length, 0)
+  assert.deepEqual(optionsSeen.at(-1), { includeTools: false, includeOutputs: true })
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'index-options.json'), 'utf8')), { includeTools: false, includeOutputs: true })
+
+  await index.setIncludeTools(true)
+  await index.warm()
+  snapshot = await index.snapshot()
+  assert.equal((await collect(snapshot.scan(['changed.js'], false))).length, 1)
+  assert.equal((await collect(snapshot.scan(['full tool output'], false))).length, 1)
+  assert.deepEqual(optionsSeen.at(-1), { includeTools: true, includeOutputs: true })
+
+  await index.setIncludeOutputs(false)
+  await index.warm()
+  snapshot = await index.snapshot()
+  assert.deepEqual(await collect(snapshot.scan(['full tool output'], false)), [])
+  assert.equal((await collect(snapshot.scan(['changed.js'], false))).length, 1)
+  assert.deepEqual(optionsSeen.at(-1), { includeTools: true, includeOutputs: false })
+
+  await index.setIncludeTools(false)
+  await index.warm()
+  snapshot = await index.snapshot()
+  assert.deepEqual(await collect(snapshot.scan(['changed.js'], false)), [])
+  assert.deepEqual(await collect(snapshot.scan(['full tool output'], false)), [])
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'index-options.json'), 'utf8')), { includeTools: false, includeOutputs: false })
+})
+
+test('an output option changed during indexing is reconciled after the active build', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-output-race-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filename = path.join(directory, 'index.sqlite')
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const secondCore = Promise.withResolvers()
+  let coreCalls = 0
+  let optionsSeen
+  const index = createDiskIndex({
+    filename,
+    catalog: async () => [{ header: { id: 's1', createdAt: 10, cwd: '/ws' }, sizeBytes: 100, eventCount: 2 }],
+    readLive: () => undefined,
+    async readStage(record, _events, stage, baseEntry, _cachedExtras, options) {
+      if (stage === 'core') {
+        coreCalls++
+        if (coreCalls === 1) {
+          entered.resolve()
+          await release.promise
+        } else if (coreCalls === 2) {
+          secondCore.resolve()
+        }
+        return { entry: { id: record.header.id, createdAt: 10, title: 'core', questions: [] } }
+      }
+      if (stage === 'extras') return { entry: baseEntry }
+      optionsSeen = options
+      const entry = structuredClone(baseEntry)
+      if (options.includeOutputs) {
+        entry.questions.push({ turn: 1, parts: [], paragraphs: [{ kind: 'tool-output', text: 'late enabled output', files: [] }] })
+      }
+      return { entry }
+    },
+  })
+
+  const initial = index.warm()
+  await entered.promise
+  await index.setIncludeOutputs(true)
+  release.resolve()
+  await initial
+  await secondCore.promise
+  await index.warm()
+  assert.deepEqual(optionsSeen, { includeTools: false, includeOutputs: true })
+  const snapshot = await index.snapshot()
+  assert.equal((await collect(snapshot.scan(['late enabled output'], false))).length, 1)
 })
 
 test('upgrade pipeline runs migrate -> backfill -> normal update in strict order', async (t) => {

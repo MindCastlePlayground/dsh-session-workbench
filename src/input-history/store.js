@@ -123,16 +123,18 @@ export function pruneHistoryState(state, now = Date.now(), ttlMs = INPUT_HISTORY
   for (const [sid, rec] of Object.entries(src)) {
     if (!sid || !rec || typeof rec !== 'object') continue
     const rawEntries = Array.isArray(rec.entries) ? rec.entries : []
-    const entries = rawEntries
+    const kept = rawEntries
       .filter((e) => e && typeof e.text === 'string' && Number.isFinite(e.ts) && e.ts >= cutoff)
       .slice(-MAX_ENTRIES_PER_SESSION)
-      .map((e) => ({
-        text: e.text.length > MAX_TEXT_LENGTH ? e.text.slice(0, MAX_TEXT_LENGTH) : e.text,
-        ts: Number(e.ts),
-      }))
-    const cursor = entries.length === 0
-      ? -1
-      : Math.max(0, Math.min(entries.length - 1, Number.isInteger(rec.cursor) ? rec.cursor : entries.length - 1))
+    // Preserve the selected entry across pruning. If it expired, the first
+    // remaining entry is still a redo target, not the current draft.
+    const cursor = Number.isInteger(rec.cursor) && rec.cursor < rawEntries.length
+      ? kept.indexOf(rawEntries[rec.cursor])
+      : kept.length - 1
+    const entries = kept.map((e) => ({
+      text: e.text.length > MAX_TEXT_LENGTH ? e.text.slice(0, MAX_TEXT_LENGTH) : e.text,
+      ts: Number(e.ts),
+    }))
     const currentText = typeof rec.currentText === 'string'
       ? rec.currentText
       : (cursor >= 0 ? entries[cursor].text : '')

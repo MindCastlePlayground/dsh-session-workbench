@@ -84,6 +84,9 @@ export function useWorkbenchUpdater() {
   const [status, setStatus] = useState(null)
   const [open, setOpen] = useState(false)
   const [reqError, setReqError] = useState(null)
+  const [diagnosing, setDiagnosing] = useState(false)
+  const [diagSummary, setDiagSummary] = useState(null)
+  const [analyzing, setAnalyzing] = useState(false)
   const pollRef = useRef(null)
 
   const fetchStatus = useCallback(async () => {
@@ -183,15 +186,58 @@ export function useWorkbenchUpdater() {
     }
   }, [])
 
+  const diagnoseNetwork = useCallback(async () => {
+    setOpen(true)
+    setReqError(null)
+    setDiagnosing(true)
+    setDiagSummary(null)
+    try {
+      const data = await apiJson(UPDATER_ROUTES.DIAGNOSE, 'POST')
+      if (data && data.ok) {
+        setStatus(data)
+        if (data.diagnostic && data.diagnostic.summary) {
+          setDiagSummary({ ok: Boolean(data.diagnostic.ok), text: data.diagnostic.summary })
+        }
+      }
+      return data
+    } catch (err) {
+      setReqError(String(err.message || err))
+      return null
+    } finally {
+      setDiagnosing(false)
+    }
+  }, [])
+
+  const analyzeWithDsh = useCallback(async (sessionId = null) => {
+    setOpen(true)
+    setReqError(null)
+    setAnalyzing(true)
+    try {
+      const data = await apiJson(UPDATER_ROUTES.ANALYZE, 'POST', sessionId ? { sessionId } : {})
+      await fetchStatus()
+      return data
+    } catch (err) {
+      setReqError(String(err.message || err))
+      return null
+    } finally {
+      setAnalyzing(false)
+    }
+  }, [fetchStatus])
+
   return {
     status,
     open,
     setOpen,
     reqError,
+    diagnosing,
+    diagSummary,
+    analyzing,
     checkForUpdates,
     startDownload,
     startInstall,
     cancelDownload,
+    diagnoseNetwork,
+    analyzeWithDsh,
   }
 }
 
@@ -249,8 +295,22 @@ export function UpdaterTrigger({ updater }) {
   )
 }
 
-export function UpdaterPanel({ updater, onCopy }) {
-  const { status, open, setOpen, reqError, checkForUpdates, startDownload, startInstall, cancelDownload } = updater
+export function UpdaterPanel({ updater, onCopy, onOpenSession, currentSessionId }) {
+  const {
+    status,
+    open,
+    setOpen,
+    reqError,
+    diagnosing,
+    diagSummary,
+    analyzing,
+    checkForUpdates,
+    startDownload,
+    startInstall,
+    cancelDownload,
+    diagnoseNetwork,
+    analyzeWithDsh,
+  } = updater
   if (!open || !status) return null
 
   const state = status.state || UPDATER_STATE.IDLE
@@ -281,6 +341,37 @@ export function UpdaterPanel({ updater, onCopy }) {
       if (onCopy) onCopy('已复制安装命令')
     } catch {
       if (onCopy) onCopy('复制失败，请手动选中命令')
+    }
+  }
+
+  const copyDebugLog = async () => {
+    const text = [status.debugLog, status.installLog].filter(Boolean).join('\n\n')
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      if (onCopy) onCopy('已复制诊断日志')
+    } catch {
+      if (onCopy) onCopy('复制失败，请手动选中日志')
+    }
+  }
+
+  const handleAnalyzeWithDsh = async () => {
+    const res = await analyzeWithDsh(currentSessionId || null)
+    if (!res || !res.ok) return
+    if (res.dispatched && res.sessionId) {
+      if (onCopy) onCopy('已调用 DSH 分析诊断日志，正在跳转会话…')
+      if (typeof onOpenSession === 'function') {
+        onOpenSession(res.sessionId)
+      }
+      return
+    }
+    if (res.prompt) {
+      try {
+        await navigator.clipboard.writeText(res.prompt)
+        if (onCopy) onCopy('已复制诊断分析提示词，请粘贴到 DSH 会话中发送')
+      } catch {
+        if (onCopy) onCopy(res.reason || '请在诊断日志中复制内容发送给 DSH')
+      }
     }
   }
 
@@ -398,6 +489,12 @@ export function UpdaterPanel({ updater, onCopy }) {
         <p className="dswb-upd-errtext" role="alert">{errMsg}</p>
       )}
 
+      {diagSummary && (
+        <p className={diagSummary.ok ? 'dswb-upd-desc' : 'dswb-upd-warn'} role="status">
+          诊断结果：{diagSummary.text}
+        </p>
+      )}
+
       <div className="dswb-upd-acts">
         {state === UPDATER_STATE.UP_TO_DATE && (
           <>
@@ -477,6 +574,23 @@ export function UpdaterPanel({ updater, onCopy }) {
             >
               重新检查
             </button>
+            <button
+              type="button"
+              className="dswb-upd-act"
+              disabled={diagnosing}
+              onClick={diagnoseNetwork}
+            >
+              {diagnosing ? '诊断中…' : '网络诊断'}
+            </button>
+            <button
+              type="button"
+              className="dswb-upd-act"
+              disabled={analyzing || diagnosing}
+              title="将当前更新错误与代理/网络诊断日志直接发送给 DSH 进行分析"
+              onClick={handleAnalyzeWithDsh}
+            >
+              {analyzing ? '正在调用 DSH…' : '调用 DSH 分析日志'}
+            </button>
             {status.releasesUrl && (
               <a className="dswb-upd-link" href={status.releasesUrl} target="_blank" rel="noreferrer">
                 前往 GitHub 手动下载
@@ -484,7 +598,48 @@ export function UpdaterPanel({ updater, onCopy }) {
             )}
           </>
         )}
+
+        {state !== UPDATER_STATE.ERROR && !busy && (
+          <>
+            <button
+              type="button"
+              className="dswb-upd-act"
+              disabled={diagnosing}
+              onClick={diagnoseNetwork}
+            >
+              {diagnosing ? '诊断中…' : '网络诊断'}
+            </button>
+            {(status.debugLog || status.installLog) && (
+              <button
+                type="button"
+                className="dswb-upd-act"
+                disabled={analyzing || diagnosing}
+                onClick={handleAnalyzeWithDsh}
+              >
+                {analyzing ? '正在调用 DSH…' : '调用 DSH 分析日志'}
+              </button>
+            )}
+          </>
+        )}
       </div>
+
+      {status.debugLog && (
+        <details className="dswb-upd-details" open={state === UPDATER_STATE.ERROR || Boolean(diagSummary)}>
+          <summary>
+            诊断日志（Debug）
+            {' '}
+            <button
+              type="button"
+              className="dswb-upd-act"
+              style={{ minHeight: 20, padding: '0 7px', fontSize: 11, marginLeft: 6 }}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); copyDebugLog() }}
+            >
+              复制日志
+            </button>
+          </summary>
+          <pre className="dswb-upd-pre">{status.debugLog}</pre>
+        </details>
+      )}
 
       {release && release.body && (state === UPDATER_STATE.AVAILABLE || state === UPDATER_STATE.DOWNLOADED || state === UPDATER_STATE.INSTALLED) && (
         <details className="dswb-upd-details">

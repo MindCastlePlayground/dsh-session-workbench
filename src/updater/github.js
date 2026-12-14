@@ -2,21 +2,23 @@
  * GitHub Releases client and streaming .tgz asset downloader.
  */
 import { createHash } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { createWriteStream } from 'node:fs'
 import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { GITHUB_DEFAULTS, UPDATER_ENV, UPDATER_ERROR_CODE, UPDATER_LIMITS } from './constants.js'
-import { defaultProxyFetch } from './proxy-fetch.js'
+import {
+  collectProxyEnvironmentSnapshot,
+  defaultProxyFetch,
+  formatDetailedError,
+  probeTcpReachability,
+  resolveProxyCandidatesForUrl,
+  sanitizeProxyUrl,
+} from './proxy-fetch.js'
 import { normalizeVersion } from './semver.js'
 
 function formatNetworkErrorMessage(error) {
-  const base = String((error && error.message) || error || 'unknown error')
-  const cause = error && error.cause
-  if (!cause) return base
-  const causeCode = cause.code ? String(cause.code) : ''
-  const causeMsg = cause.message ? String(cause.message) : String(cause)
-  const detail = causeCode && !causeMsg.includes(causeCode) ? `${causeCode}: ${causeMsg}` : causeMsg
-  return detail && !base.includes(detail) ? `${base} (${detail})` : base
+  return formatDetailedError(error)
 }
 
 export class UpdaterError extends Error {
@@ -115,12 +117,14 @@ export function normalizeReleasePayload(payload, repo) {
 
 async function fetchLatestReleaseViaRedirect(repo, options, signal) {
   const fetchImpl = options.fetchImpl || defaultProxyFetch
+  const onTrace = typeof options.onTrace === 'function' ? options.onTrace : undefined
   const webBase = (options.webBase || GITHUB_DEFAULTS.WEB_BASE).replace(/\/+$/, '')
   const latestUrl = `${webBase}/${repo}/releases/latest`
   const res = await fetchImpl(latestUrl, {
     method: 'GET',
     redirect: 'manual',
     signal,
+    onTrace,
     headers: { 'User-Agent': GITHUB_DEFAULTS.USER_AGENT },
   })
   const location = res.headers && typeof res.headers.get === 'function' ? res.headers.get('location') : null
@@ -138,6 +142,7 @@ async function fetchLatestReleaseViaRedirect(repo, options, signal) {
       method: 'HEAD',
       redirect: 'follow',
       signal,
+      onTrace,
       headers: { 'User-Agent': GITHUB_DEFAULTS.USER_AGENT },
     })
     if (head.ok && head.headers && typeof head.headers.get === 'function') {
@@ -162,6 +167,8 @@ async function fetchLatestReleaseViaRedirect(repo, options, signal) {
 
 export async function fetchLatestRelease(options = {}) {
   const fetchImpl = options.fetchImpl || defaultProxyFetch
+  const onTrace = typeof options.onTrace === 'function' ? options.onTrace : undefined
+  const trace = (msg) => { if (onTrace) { try { onTrace(msg) } catch { /* ignore */ } } }
   if (typeof fetchImpl !== 'function') {
     throw new UpdaterError(UPDATER_ERROR_CODE.NETWORK_ERROR, '当前宿主不支持 fetch 请求')
   }
@@ -178,9 +185,11 @@ export async function fetchLatestRelease(options = {}) {
   }
   const timer = setTimeout(() => ac.abort(), timeoutMs)
   try {
+    trace(`check latest release: ${url}`)
     const res = await fetchImpl(url, {
       method: 'GET',
       signal: ac.signal,
+      onTrace,
       headers: buildGitHubHeaders(options.token),
     })
     if (res.status === 403 || res.status === 429) {
@@ -189,9 +198,14 @@ export async function fetchLatestRelease(options = {}) {
       const resetHint = reset && Number.isFinite(Number(reset))
         ? `（预计 ${new Date(Number(reset) * 1000).toLocaleTimeString()} 恢复）`
         : ''
+      trace(`GitHub API HTTP ${res.status} (ratelimit-remaining=${remaining ?? 'n/a'})`)
       if (res.status === 429 || remaining === '0') {
         if (allowWebFallback) {
-          const fallback = await fetchLatestReleaseViaRedirect(repo, options, ac.signal).catch(() => null)
+          trace('trying web redirect fallback after rate-limit...')
+          const fallback = await fetchLatestReleaseViaRedirect(repo, options, ac.signal).catch((e) => {
+            trace(`web redirect fallback failed: ${formatNetworkErrorMessage(e)}`)
+            return null
+          })
           if (fallback) return fallback
         }
         throw new UpdaterError(UPDATER_ERROR_CODE.GITHUB_RATE_LIMIT, `GitHub API 请求频率受限${resetHint}，请稍后再试或配置 GITHUB_TOKEN`)
@@ -214,10 +228,135 @@ export async function fetchLatestRelease(options = {}) {
       }
       throw new UpdaterError(UPDATER_ERROR_CODE.TIMEOUT, `连接 GitHub 超时（${Math.round(timeoutMs / 1000)}s），请检查网络或代理`)
     }
+    trace(`GitHub API request failed: ${formatNetworkErrorMessage(error)}`)
+    if (allowWebFallback && !ac.signal.aborted) {
+      trace('trying web redirect fallback after API network error...')
+      const fallback = await fetchLatestReleaseViaRedirect(repo, options, ac.signal).catch((e) => {
+        trace(`web redirect fallback failed: ${formatNetworkErrorMessage(e)}`)
+        return null
+      })
+      if (fallback) {
+        trace(`web redirect fallback succeeded: ${fallback.tagName}`)
+        return fallback
+      }
+    }
     throw new UpdaterError(UPDATER_ERROR_CODE.NETWORK_ERROR, `请求 GitHub 失败：${formatNetworkErrorMessage(error)}`)
   } finally {
     clearTimeout(timer)
     if (options.signal) options.signal.removeEventListener('abort', onParentAbort)
+  }
+}
+
+/**
+ * Run a structured network & proxy diagnostic suite for GitHub updater troubleshooting.
+ */
+export async function runNetworkDiagnostics(options = {}) {
+  const startedAt = Date.now()
+  const lines = []
+  const log = (msg) => {
+    lines.push(`[+${Date.now() - startedAt}ms] ${msg}`)
+  }
+
+  const repo = resolveRepo(options.repo)
+  const apiBase = resolveApiBase(options.apiBase)
+  const webBase = (options.webBase || GITHUB_DEFAULTS.WEB_BASE).replace(/\/+$/, '')
+  const apiUrl = `${apiBase}/repos/${repo}/releases/latest`
+  const webUrl = `${webBase}/${repo}/releases/latest`
+  const fetchImpl = options.fetchImpl || defaultProxyFetch
+
+  log(`=== Updater Network Diagnostics (${new Date().toISOString()}) ===`)
+  log(`repo=${repo} apiBase=${apiBase}`)
+
+  const envSnap = await collectProxyEnvironmentSnapshot(options)
+  log(`runtime: node=${envSnap.nodeVersion} platform=${envSnap.platform}`)
+  log(`env: ${JSON.stringify(envSnap.env)}`)
+  if (envSnap.wininet) {
+    log(`wininet: ${JSON.stringify(envSnap.wininet)}`)
+  }
+
+  // 1. Proxy candidate resolution + TCP reachability
+  const { candidates, skipped, bypassedBy } = await resolveProxyCandidatesForUrl(apiUrl, options)
+  if (bypassedBy) log(`proxy: bypassed by ${bypassedBy}`)
+  for (const s of skipped) {
+    log(`proxy skipped: ${s.source}=${s.raw} (${s.reason})`)
+  }
+  if (candidates.length === 0) {
+    log('proxy candidates: none (direct connection)')
+  } else {
+    for (const c of candidates) {
+      const port = Number(c.url.port) || (c.url.protocol === 'https:' ? 443 : 80)
+      const tcp = await probeTcpReachability(c.url.hostname, port, 2500)
+      log(`proxy tcp probe ${c.source} (${sanitizeProxyUrl(c.url)}): ${tcp.ok ? `OK (${tcp.elapsedMs}ms)` : `FAIL (${tcp.elapsedMs}ms) ${tcp.error}`}`)
+    }
+  }
+
+  // 2. DNS lookup for api.github.com & github.com
+  const hosts = [...new Set([new URL(apiUrl).hostname, new URL(webUrl).hostname])]
+  for (const host of hosts) {
+    const t0 = Date.now()
+    try {
+      const addrs = await dnsLookup(host, { all: true })
+      log(`dns ${host}: ${addrs.map((a) => `${a.address}(v${a.family})`).join(', ')} (${Date.now() - t0}ms)`)
+    } catch (err) {
+      log(`dns ${host}: FAIL (${Date.now() - t0}ms) ${formatNetworkErrorMessage(err)}`)
+    }
+  }
+
+  // 3. Probe GitHub API endpoint
+  let apiOk = false
+  let webOk = false
+  const probeTimeoutMs = options.timeoutMs || 10_000
+  const ac1 = new AbortController()
+  const t1 = setTimeout(() => ac1.abort(), probeTimeoutMs)
+  try {
+    const res = await fetchImpl(apiUrl, {
+      method: 'GET',
+      signal: ac1.signal,
+      onTrace: log,
+      headers: buildGitHubHeaders(options.token),
+    })
+    apiOk = res.ok
+    const rl = res.headers?.get?.('x-ratelimit-remaining')
+    log(`api probe result: HTTP ${res.status} ok=${res.ok} ratelimit-remaining=${rl ?? 'n/a'}`)
+  } catch (err) {
+    log(`api probe error: ${formatNetworkErrorMessage(err)}`)
+  } finally {
+    clearTimeout(t1)
+  }
+
+  // 4. Probe GitHub Web redirect endpoint
+  const ac2 = new AbortController()
+  const t2 = setTimeout(() => ac2.abort(), probeTimeoutMs)
+  try {
+    const res = await fetchImpl(webUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: ac2.signal,
+      onTrace: log,
+      headers: { 'User-Agent': GITHUB_DEFAULTS.USER_AGENT },
+    })
+    const loc = res.headers?.get?.('location') || ''
+    webOk = res.status >= 200 && res.status < 400 && (loc.includes('/releases/tag/') || res.ok)
+    log(`web probe result: HTTP ${res.status} location=${loc || '(none)'}`)
+  } catch (err) {
+    log(`web probe error: ${formatNetworkErrorMessage(err)}`)
+  } finally {
+    clearTimeout(t2)
+  }
+
+  const ok = apiOk || webOk
+  const summary = ok
+    ? (apiOk ? 'GitHub API 连接正常' : 'GitHub API 不可达，但 Web 跳转通道可用')
+    : 'GitHub API 与 Web 通道均不可达，请查看诊断日志或调用 DSH 分析'
+  log(`=== Summary: ${summary} (total ${Date.now() - startedAt}ms) ===`)
+
+  return {
+    ok,
+    apiOk,
+    webOk,
+    summary,
+    log: lines.join('\n'),
+    checkedAt: new Date().toISOString(),
   }
 }
 
@@ -367,6 +506,7 @@ export async function downloadReleaseAsset(release, destDir, options = {}) {
     }
   }
 
+  const onTrace = typeof options.onTrace === 'function' ? options.onTrace : undefined
   const requestAsset = (resumeFrom) => {
     const headers = buildGitHubHeaders(options.token, 'application/octet-stream')
     if (resumeFrom > 0) {
@@ -376,6 +516,7 @@ export async function downloadReleaseAsset(release, destDir, options = {}) {
       method: 'GET',
       redirect: 'follow',
       signal: ac.signal,
+      onTrace,
       headers,
     })
   }

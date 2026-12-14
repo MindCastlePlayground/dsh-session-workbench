@@ -1,5 +1,46 @@
 import { extractHighlightWords } from './query-syntax.js'
 
+// Keep DSH's access check and primary matches. A disabled native index is
+// explicitly distinguishable from permission, transport and query failures.
+export function installSidebarSearch(sessions, post) {
+  if (typeof sessions?.search !== 'function' || !Object.isExtensible(sessions)) return () => {}
+  const own = Object.getOwnPropertyDescriptor(sessions, 'search')
+  const native = sessions.search
+  async function search(query, signal) {
+    const result = await native.call(this, query, signal)
+    signal?.throwIfAborted()
+    const disabled = !result.ok && result.error?.code === 'gateway/internal'
+      && result.error.message?.includes('session search is disabled')
+    if (!result.ok && !disabled) return result
+    const limit = sessions.searchResultLimit || 20
+    const items = result.ok ? [...result.value.items] : []
+    if (items.length >= limit || (!disabled && !/\p{Script=Han}/u.test(query))) return result
+    let extra
+    try {
+      extra = await post({ action: 'sidebar', query }, signal)
+    } catch (error) {
+      if (disabled || signal?.aborted || error?.name === 'AbortError') throw error
+      console.warn('[conversation-search] sidebar supplement failed')
+      return result
+    }
+    signal?.throwIfAborted()
+    const seen = new Set(items.map(item => item.sessionId))
+    for (const item of extra.items) {
+      if (!seen.has(item.sessionId)) items.push(item)
+      seen.add(item.sessionId)
+    }
+    return { ok: true, value: {
+      items: items.slice(0, limit), hasMore: !!result.value?.hasMore || extra.hasMore || items.length > limit,
+    } }
+  }
+  if (!Reflect.set(sessions, 'search', search)) return () => {}
+  return () => {
+    if (sessions.search !== search) return
+    if (own) Object.defineProperty(sessions, 'search', own)
+    else delete sessions.search
+  }
+}
+
 export function createSearchClient(React) {
   const h = React.createElement
   const { useCallback, useEffect, useMemo, useRef, useState } = React
@@ -112,14 +153,17 @@ export function createSearchClient(React) {
   const GLOBAL_DEBOUNCE_MS = 320
   /** The jump indicator never outlives a stalled jump. */
   const OPENING_TIMEOUT_MS = 20_000
-  /** Global search selectable scope checkboxes (all enabled by default). */
+  /** Global search fields. Summaries and tool output are explicit opt-ins. */
   const GLOBAL_SCOPE_FIELDS = [
     { id: 'session', label: 'global.field.session', tip: 'global.fieldTip.session' },
     { id: 'question', label: 'global.field.question', tip: 'global.fieldTip.question' },
     { id: 'paragraph', label: 'global.field.paragraph', tip: 'global.fieldTip.paragraph' },
     { id: 'file', label: 'global.field.file', tip: 'global.fieldTip.file' },
     { id: 'error', label: 'global.field.error', tip: 'global.fieldTip.error' },
+    { id: 'summary', label: 'global.field.summary', tip: 'global.fieldTip.summary' },
+    { id: 'output', label: 'global.field.output', tip: 'global.fieldTip.output' },
   ]
+  const DEFAULT_GLOBAL_FIELD_IDS = ['session', 'question', 'paragraph', 'file', 'error']
   const ALL_GLOBAL_FIELD_IDS = GLOBAL_SCOPE_FIELDS.map((f) => f.id)
   const PANEL_SCOPE_FIELDS = [
     { id: 'question', label: 'panel.scope.question', tip: 'panel.scopeTip.question' },
@@ -140,7 +184,7 @@ export function createSearchClient(React) {
     if (scope === 'session-question') return ['session', 'question']
     if (scope === 'file') return ['file']
     if (scope === 'error') return ['error']
-    return ALL_GLOBAL_FIELD_IDS.slice()
+    return DEFAULT_GLOBAL_FIELD_IDS.slice()
   }
   function panelScopeFromFields(fields) {
     const set = new Set(Array.isArray(fields) ? fields : ALL_PANEL_FIELD_IDS)
@@ -197,12 +241,32 @@ export function createSearchClient(React) {
        next to the panel tab that is named 会话搜索. */
     'global.railLabel': '全局搜索 · 所有会话',
     'global.placeholder': '支持模糊搜索与语法：空格(且)、OR(或)、-排除、"短语"、file:、error:',
-    'global.subtitle': '支持检索全部会话的标题、输入、输出、改动文件记录及报错信息；结果按“会话 → 输入 → 输出”展开，点击即可打开并定位。',
+    'global.subtitle': '按会话查找消息、文件和报错。可单独搜索压缩摘要和工具输出。',
     'global.field.session': '会话标题',
     'global.field.question': '输入',
     'global.field.paragraph': '输出',
     'global.field.file': '改动文件',
     'global.field.error': '报错信息',
+    'global.field.summary': '压缩摘要',
+    'global.field.output': '工具输出',
+    'global.fieldTip.summary': '搜索压缩检查点的正文，可用 summary: 指定',
+    'global.fieldTip.output': '搜索工具返回的文本，可用 output: 指定',
+    'global.outputIndex': '索引工具输出',
+    'global.outputTip': '在本机保存工具返回的文本，可能包含敏感信息并增加磁盘占用',
+    'global.outputOff': '要搜索工具输出，请先在上方开启「索引工具输出」。',
+    'global.surface': '消息范围',
+    'global.all': '全部记录',
+    'global.current': '当前上下文',
+    'global.shadowed': '已被替换',
+    'global.log-only': '仅日志',
+    'global.order': '排序',
+    'global.time': '默认时间顺序',
+    'global.relevance': '相关度优先',
+    'trace.label': '查看事件来源',
+    'trace.sourceEventSeqs': '来源',
+    'trace.replacementChain': '后续替换',
+    'trace.replacedEventSeqs': '替换了',
+    'trace.derivedEventSeqs': '派生事件',
     'global.fieldTip.session': '匹配会话标题（也可用 title: 语法）',
     'global.fieldTip.question': '匹配用户输入文本与附件（也可用 q: 语法）',
     'global.fieldTip.paragraph': '匹配助手输出的正文段落（也可用 reply: 语法）',
@@ -223,13 +287,15 @@ export function createSearchClient(React) {
     'global.scope.session': '仅会话',
     'global.scope.question': '仅输入',
     'global.scope.paragraph': '仅输出',
-    'global.scopeHint.all': '会话标题、输入、输出任一命中',
-    'global.scopeHint.sessionQuestion': '只匹配会话标题与输入文本',
+    'global.scopeHint.all': '任一检索字段命中',
+    'global.scopeHint.session-question': '只匹配会话标题与输入文本',
     'global.scopeHint.session': '只匹配会话标题',
     'global.scopeHint.question': '只匹配输入文本',
     'global.scopeHint.paragraph': '只匹配输出段落',
     'global.scopeHint.file': '只匹配改动与涉及文件记录',
     'global.scopeHint.error': '只匹配报错信息',
+    'global.scopeHint.summary': '只匹配压缩摘要',
+    'global.scopeHint.output': '只匹配工具输出',
     'global.search': '搜索',
     'global.idle': '输入关键词开始全局检索',
     'global.loading': '检索中…',
@@ -265,7 +331,7 @@ export function createSearchClient(React) {
     'opening.tip': '历史较长时需要一点时间',
     'jump.title': '正在跳到第 {turn} 轮…',
     'jump.hint': '正在定位并高亮命中内容',
-    'global.legend': '▾ 展开 / 收起 　 点击段落即可跳转并高亮',
+    'global.legend': '点击正文定位原文，点击「查看事件来源」追踪替换关系。',
     'global.refreshing': '正在刷新索引',
     'global.refreshingHint': '正在建立索引…',
     'jump.label': '跳转',
@@ -278,13 +344,8 @@ export function createSearchClient(React) {
     'global.progress': '正在建立核心索引（标题 / 输入 / 输出）· {done}/{total} 个会话',
     'global.stage.migrate.progress': '正在迁移旧版索引 · {done}/{total} 个会话',
     'global.stage.backfill.progress': '正在补全迁移索引数据 · {done}/{total} 个会话',
-    'global.stage.backfill.ready': '迁移索引补全已完成，可刷新以查看完整结果',
     'global.stage.extras.progress': '正在异步加载其余数据（报错与附件）· {done}/{total} 个会话',
-    'global.stage.tools.progress': '正在加载工具调用索引 · {done}/{total} 个会话',
-    'global.stage.extras.ready': '其余数据（报错与附件）已加载完成，可刷新以查看完整结果',
-    'global.stage.tools.ready': '工具调用索引已加载完成，可刷新以查看完整结果',
-    'global.stage.refreshBtn': '刷新搜索结果',
-    'global.stage.dismissBtn': '忽略',
+    'global.stage.tools.progress': '正在更新工具索引 · {done}/{total} 个会话',
     'command.find': '在对话中查找',
     'command.global': '全局搜索（所有会话）',
     'filters.label': '筛选',
@@ -354,12 +415,32 @@ export function createSearchClient(React) {
     'global.title': 'Global search',
     'global.railLabel': 'Global search · all sessions',
     'global.placeholder': 'Search with syntax: spaces (AND), OR, -exclude, "phrase", file:, error:',
-    'global.subtitle': 'Search titles, inputs, outputs, edited file records, and errors across every session. Results expand as session → input → output.',
+    'global.subtitle': 'Find messages, files and errors across sessions. Optionally include summaries and tool output.',
     'global.field.session': 'Titles',
     'global.field.question': 'Inputs',
     'global.field.paragraph': 'Outputs',
     'global.field.file': 'Edited files',
     'global.field.error': 'Errors',
+    'global.field.summary': 'Summaries',
+    'global.field.output': 'Tool output',
+    'global.fieldTip.summary': 'Search compaction checkpoints with summary:',
+    'global.fieldTip.output': 'Search tool response text with output:',
+    'global.outputIndex': 'Index tool output',
+    'global.outputTip': 'Store tool response text locally. It may contain sensitive information and increase disk usage.',
+    'global.outputOff': 'Enable “Index tool output” above to search tool responses.',
+    'global.surface': 'Message scope',
+    'global.all': 'All records',
+    'global.current': 'Current context',
+    'global.shadowed': 'Replaced',
+    'global.log-only': 'Log only',
+    'global.order': 'Sort',
+    'global.time': 'Default time order',
+    'global.relevance': 'Most relevant',
+    'trace.label': 'Trace event',
+    'trace.sourceEventSeqs': 'Sources',
+    'trace.replacementChain': 'Replaced by',
+    'trace.replacedEventSeqs': 'Replaced events',
+    'trace.derivedEventSeqs': 'Derived events',
     'global.fieldTip.session': 'Match session titles (or use title:)',
     'global.fieldTip.question': 'Match user inputs and attachments (or use q:)',
     'global.fieldTip.paragraph': 'Match assistant output paragraphs (or use reply:)',
@@ -380,13 +461,15 @@ export function createSearchClient(React) {
     'global.scope.session': 'Session only',
     'global.scope.question': 'Input only',
     'global.scope.paragraph': 'Output only',
-    'global.scopeHint.all': 'any of the session title, input, or output matches',
-    'global.scopeHint.sessionQuestion': 'only session titles and input text are matched',
+    'global.scopeHint.all': 'Match any search field',
+    'global.scopeHint.session-question': 'only session titles and input text are matched',
     'global.scopeHint.session': 'only session titles are matched',
     'global.scopeHint.question': 'only input text is matched',
     'global.scopeHint.paragraph': 'only output paragraphs are matched',
     'global.scopeHint.file': 'only edited and referenced files are matched',
     'global.scopeHint.error': 'only error messages are matched',
+    'global.scopeHint.summary': 'Only compaction summaries',
+    'global.scopeHint.output': 'Only tool output',
     'global.search': 'Search',
     'global.idle': 'Type keywords to search every session',
     'global.loading': 'Searching…',
@@ -422,7 +505,7 @@ export function createSearchClient(React) {
     'opening.tip': 'Longer histories take a moment',
     'jump.title': 'Jumping to turn {turn}…',
     'jump.hint': 'Locating and highlighting the match',
-    'global.legend': '▾ Expand / collapse 　 Click a paragraph to jump and highlight',
+    'global.legend': 'Select a message to jump to it or trace an event to see its sources.',
     'global.refreshing': 'Refreshing…',
     'global.refreshingHint': 'Building the index…',
     'jump.label': 'Jump',
@@ -435,13 +518,8 @@ export function createSearchClient(React) {
     'global.progress': 'Building core index (titles / inputs / outputs) · {done}/{total} sessions',
     'global.stage.migrate.progress': 'Migrating existing index · {done}/{total} sessions',
     'global.stage.backfill.progress': 'Backfilling migrated index data · {done}/{total} sessions',
-    'global.stage.backfill.ready': 'Migrated index backfill complete — refresh to update results',
     'global.stage.extras.progress': 'Loading remaining data (errors & attachments) · {done}/{total} sessions',
-    'global.stage.tools.progress': 'Loading tool-call index · {done}/{total} sessions',
-    'global.stage.extras.ready': 'Remaining data (errors & attachments) indexed — refresh to update results',
-    'global.stage.tools.ready': 'Tool-call index ready — refresh to update results',
-    'global.stage.refreshBtn': 'Refresh results',
-    'global.stage.dismissBtn': 'Dismiss',
+    'global.stage.tools.progress': 'Indexing tool data · {done}/{total} sessions',
     'command.find': 'Find in conversation',
     'command.global': 'Global search (all sessions)',
     'filters.label': 'Filter',
@@ -540,7 +618,7 @@ export function createSearchClient(React) {
     '.dsh-cg-scope{height:26px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l1);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:24px;cursor:pointer}',
     '.dsh-cg-scope:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}',
     '.dsh-cg-scope[aria-checked="true"]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);background:rgba(74,144,255,.12);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent)}',
-    '.dsh-cg-body{flex:1;min-height:0;overflow-y:auto;width:100%;max-width:1080px;margin:0 auto;padding:6px 32px 48px;box-sizing:border-box}',
+    '.dsh-cg-body{flex:1;min-height:0;overflow-y:auto;scrollbar-gutter:stable;width:100%;max-width:1080px;margin:0 auto;padding:6px 32px 48px;box-sizing:border-box}',
     '.dsh-cg-stats{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:10px 2px;color:var(--dsw-alias-label-secondary);font-size:12px}',
     '.dsh-cg-go{margin-left:auto;display:inline-flex;align-items:center;color:var(--dsw-alias-label-secondary);transition:color .12s}',
     '.dsh-cg-para:hover .dsh-cg-go,.dsh-cg-para:focus-visible .dsh-cg-go{color:var(--dsw-alias-brand-primary)}',
@@ -828,7 +906,7 @@ export function createSearchClient(React) {
   }
 
   /** What the global page shows when the reader comes back to it. */
-  const globalMemory = { query: '', scope: 'all', fields: ALL_GLOBAL_FIELD_IDS.slice(), offset: 0, result: null, status: 'idle', error: '', picked: '' }
+  const globalMemory = { query: '', scope: 'all', fields: DEFAULT_GLOBAL_FIELD_IDS.slice(), surface: 'all', order: 'time', offset: 0, result: null, status: 'idle', error: '', picked: '' }
 
   /** Recent global queries, newest first; page memory only, never persisted. */
   const recentQueries = []
@@ -2687,8 +2765,8 @@ export function createSearchClient(React) {
   }
 
   /** Ask the Host for one page of global results. */
-  function fetchGlobalSearch(query, scope, signal, filters, offset, pageSize, revision, fields) {
-    const body = { action: 'search', query, scope }
+  function fetchGlobalSearch(query, scope, signal, filters, offset, pageSize, revision, fields, surface, order, refresh) {
+    const body = { action: 'search', query, scope, surface, order, refresh }
     if (Array.isArray(fields)) body.fields = fields
     if (filters !== undefined) body.filters = filters
     if (typeof offset === 'number' && Number.isFinite(offset) && offset >= 0) body.offset = Math.floor(offset)
@@ -2717,7 +2795,7 @@ export function createSearchClient(React) {
   function fetchIndexActivity(signal) { return postGlobal({ action: 'activity' }, signal) }
   function startIndexUpdate(signal) { return postGlobal({ action: 'start' }, signal) }
   function saveIndexCapacity(maxBytes, signal) { return postGlobal({ action: 'capacity', maxBytes }, signal) }
-  function saveIndexOptions(includeTools, signal) { return postGlobal({ action: 'options', includeTools: Boolean(includeTools) }, signal) }
+  function saveIndexOptions(key, enabled, signal) { return postGlobal({ action: 'options', [key]: enabled }, signal) }
 
   const MIN_INDEX_BYTES = 1048576
   let capacityInputSequence = 0
@@ -2794,8 +2872,8 @@ export function createSearchClient(React) {
     '.dsh-cg-icon-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}',
     '.dsh-cg-index-marker{position:absolute;top:-1px;right:-1px;width:6px;height:6px;border-radius:999px;background:var(--dsh-cg-accent,#0284c7);box-shadow:0 0 0 1.5px var(--dsh-cg-surface,#fff);animation:dsh-cg-idx-pulse 1.5s ease-in-out infinite}',
     '.dsh-cg-storage-wrap{flex:none;width:100%;max-width:1080px;margin:0 auto;padding:12px 32px 0;box-sizing:border-box}',
-    '.dsh-cg-storage-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;padding:8px 12px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);background:color-mix(in srgb,currentColor 3.5%,transparent);font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums}',
-    '.dsh-cg-storage-summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;min-width:0}',
+    '.dsh-cg-storage-bar{display:flex;flex-wrap:nowrap;align-items:center;justify-content:space-between;gap:8px 14px;min-height:44px;padding:8px 12px;box-sizing:border-box;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);background:color-mix(in srgb,currentColor 3.5%,transparent);font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums}',
+    '.dsh-cg-storage-summary{display:flex;flex-wrap:nowrap;align-items:center;gap:6px 10px;flex:1;min-width:0;overflow:hidden}',
     '.dsh-cg-storage-chip{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}',
     '.dsh-cg-storage-sep{opacity:.3;user-select:none}',
     '.dsh-cg-storage-panel{margin-top:8px;padding:12px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);background:var(--dsw-alias-bg-layer-1,color-mix(in srgb,currentColor 3%,transparent));font-size:12px;font-variant-numeric:tabular-nums}',
@@ -2823,7 +2901,7 @@ export function createSearchClient(React) {
     '.dsh-cg-index-msg{font-size:11px;padding:1px 6px;border-radius:999px}',
     '.dsh-cg-index-msg--err{color:#dc2626;background:color-mix(in srgb,#dc2626 10%,transparent)}',
     '.dsh-cg-index-msg--ok{color:#15803d;background:color-mix(in srgb,#16a34a 11%,transparent)}',
-    '.dsh-cg-index-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px}',
+    '.dsh-cg-index-actions{display:flex;flex-wrap:wrap;max-width:100%;align-items:center;gap:6px;flex:none}',
     '.dsh-cg-index-label{font-size:11px;opacity:.74;font-weight:500}',
     '.dsh-cg-index-field{display:inline-flex;align-items:center;height:26px;padding:0 7px;border-radius:6px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);background:color-mix(in srgb,currentColor 2%,transparent);transition:border-color 140ms ease}',
     '.dsh-cg-index-field:focus-within{border-color:var(--dsh-cg-accent,#0284c7);outline:2px solid color-mix(in srgb,var(--dsh-cg-accent,#0284c7) 25%,transparent);outline-offset:1px}',
@@ -2844,6 +2922,11 @@ export function createSearchClient(React) {
     '.dsh-cg-scope-act,.dsh-csearch-scope-act{height:24px;padding:0 8px;border:.5px dashed var(--dsw-alias-border-l2);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;transition:border-color .14s,color .14s}',
     '.dsh-cg-scope-act:hover,.dsh-csearch-scope-act:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-brand-primary)}',
     '.dsh-cg-scope-warn{font-size:11.5px;color:var(--dsw-alias-state-warn-primary,#d97706);margin-left:4px}',
+    '.dsh-cg-options{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:12px}',
+    '.dsh-cg-options select{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:7px;padding:4px 6px;min-height:28px}',
+    '.dsh-cg-surface,.dsh-cg-trace{font-size:11.5px;color:var(--dsw-alias-label-secondary)}',
+    '.dsh-cg-trace{display:block;overflow-wrap:anywhere;padding:5px 8px;background:var(--dsw-alias-bg-layer-1);border-radius:6px}',
+    '.dsh-cg-trace-link{flex:none;margin-left:auto;font:inherit;color:var(--dsw-alias-brand-primary);font-size:11.5px;cursor:pointer;border:none;background:none}',
     '.dsh-cg-syntax-btn{flex:none;height:38px;padding:0 11px;border:.5px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}',
     '.dsh-cg-syntax-btn:hover,.dsh-cg-syntax-btn[aria-expanded="true"]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}',
     '.dsh-cg-syntax-box{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:10px;border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);font-size:11.5px}',
@@ -2855,18 +2938,17 @@ export function createSearchClient(React) {
     '.dsh-cg-syntax-chip span{opacity:.68;font-size:11px}',
     '.dsh-cg-para-tag--err{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;background:color-mix(in srgb,#dc2626 12%,transparent);color:#dc2626;font-size:10.5px;font-weight:600}',
     '.dsh-cg-para-tag--edit{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;background:color-mix(in srgb,#0284c7 12%,transparent);color:var(--dsh-cg-accent,#0284c7);font-size:10.5px;font-weight:600}',
-    '.dsh-cg-stage-bars{flex:none;width:100%;max-width:1080px;margin:8px auto 0;padding:0 32px;box-sizing:border-box;display:flex;flex-direction:column;gap:6px}',
+    '.dsh-cg-stage-bars{flex:none;width:100%;margin:4px 0 8px;padding:0;box-sizing:border-box;display:flex;flex-direction:column;gap:6px}',
     '.dsh-cg-stage-bar{display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:8px;border:1px solid color-mix(in srgb,currentColor 12%,transparent);background:color-mix(in srgb,currentColor 3%,transparent);font-size:12px;font-variant-numeric:tabular-nums}',
-    '.dsh-cg-stage-bar--ready{border-color:color-mix(in srgb,var(--dsh-cg-accent,#0284c7) 35%,transparent);background:color-mix(in srgb,var(--dsh-cg-accent,#0284c7) 8%,transparent);justify-content:space-between}',
     '.dsh-cg-stage-track{flex:1;max-width:220px;height:4px;border-radius:999px;background:color-mix(in srgb,currentColor 12%,transparent);overflow:hidden}',
     '.dsh-cg-stage-fill{height:100%;border-radius:999px;background:var(--dsh-cg-accent,#0284c7);transition:width .2s ease}',
     '.dsh-cg-stage-fill--tools{background:#7c3aed}',
-    '.dsh-cg-stage-actions{display:inline-flex;align-items:center;gap:6px;flex:none}',
     '.dsh-cg-tools-toggle{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 8px;border-radius:6px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);font-size:11.5px;cursor:pointer;user-select:none;white-space:nowrap}',
     '.dsh-cg-tools-toggle input{margin:0;width:13px;height:13px;accent-color:var(--dsh-cg-accent,#0284c7);cursor:pointer}',
     '@keyframes dsh-cg-idx-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.85)}}',
     '@media (prefers-reduced-motion:reduce){.dsh-cg-index-marker,.dsh-cg-index-dot,.dsh-cg-storage-wrap *{animation:none!important;transition:none!important}}',
-    '@media (max-width:760px){.dsh-cg-storage-wrap{padding:10px 16px 0}.dsh-cg-storage-grid{grid-template-columns:1fr}}',
+    '@media (max-width:760px){.dsh-cg-storage-wrap{padding:10px 16px 0}.dsh-cg-storage-bar{flex-wrap:wrap}.dsh-cg-storage-summary{flex-wrap:wrap;overflow:visible}.dsh-cg-index-actions{flex-wrap:wrap}.dsh-cg-storage-grid{grid-template-columns:1fr}}',
+    '@media (max-width:760px){.dsh-cg-page{overflow-y:auto}.dsh-cg-page .dsh-cg-body{flex:1 0 auto;overflow:visible}.dsh-cg-options select{min-height:32px}}',
     '@media (max-width:520px){.dsh-cg-index-actions{width:100%}.dsh-cg-index-input{width:70px}}',
   ].join('')
 
@@ -2899,7 +2981,7 @@ export function createSearchClient(React) {
   }
 
   /** Order sessions so conversation-text matches always precede title-only matches. */
-  function prioritizeSessions(raw) {
+  function prioritizeSessions(raw, order) {
     const list = Array.isArray(raw) ? raw : []
     const content = []
     const titleOnly = []
@@ -2910,14 +2992,14 @@ export function createSearchClient(React) {
         titleOnly.push(session)
       }
     }
-    return { ordered: content.concat(titleOnly), contentCount: content.length, titleOnlyCount: titleOnly.length }
+    return { ordered: order === 'relevance' ? list : content.concat(titleOnly), contentCount: content.length, titleOnlyCount: titleOnly.length }
   }
 
   /** Session and question keys a fresh result starts expanded. */
   function defaultOpen(result) {
     const open = new Set()
     if (result === null || !Array.isArray(result.sessions)) return open
-    const { ordered } = prioritizeSessions(result.sessions)
+    const { ordered } = prioritizeSessions(result.sessions, result.order)
     /* Expand the top conversation-text matches right away so grouped snippets are scannable. */
     let expandedCount = 0
     for (const session of ordered) {
@@ -3923,7 +4005,10 @@ export function createSearchClient(React) {
     const sessionIndex = useSessions((snapshot) => snapshot.byId)
 
     const [query, setQuery] = useState(() => globalMemory.query)
-    const [scopeFields, setScopeFields] = useState(() => (Array.isArray(globalMemory.fields) ? globalMemory.fields.slice() : ALL_GLOBAL_FIELD_IDS.slice()))
+    const [scopeFields, setScopeFields] = useState(() => (Array.isArray(globalMemory.fields) ? globalMemory.fields.slice() : DEFAULT_GLOBAL_FIELD_IDS.slice()))
+    const [surface, setSurface] = useState(globalMemory.surface)
+    const [supportsSurfaces, setSupportsSurfaces] = useState(true)
+    const [order, setOrder] = useState(globalMemory.order)
     const scope = useMemo(() => scopeFromFields(scopeFields), [scopeFields])
     const [syntaxOpen, setSyntaxOpen] = useState(false)
     const [storageStats, setStorageStats] = useState(null)
@@ -3946,15 +4031,14 @@ export function createSearchClient(React) {
     const [savingCap, setSavingCap] = useState(false)
     const [savingTools, setSavingTools] = useState(false)
     const [toolsEnabled, setToolsEnabled] = useState(false)
+    const [outputsEnabled, setOutputsEnabled] = useState(false)
     const [stages, setStages] = useState(null)
-    const [stageRefreshNotice, setStageRefreshNotice] = useState(null)
     const [startingUpdate, setStartingUpdate] = useState(false)
     const [pollSeq, setPollSeq] = useState(0)
     const capDirtyRef = useRef(false)
     const actionAbortRef = useRef(null)
     const storageAbortRef = useRef(null)
     const noticeTimerRef = useRef(null)
-    const prevStagesRef = useRef({ backfillActive: false, backfillAt: 0, extrasActive: false, extrasAt: 0, toolsActive: false, toolsAt: 0 })
     const capInputId = useMemo(() => 'dsh-search-capacity-' + ++capacityInputSequence, [])
     const [includeDeleted, setIncludeDeleted] = useState(false)
     const [revisionUpdated, setRevisionUpdated] = useState(false)
@@ -3985,37 +4069,9 @@ export function createSearchClient(React) {
       const next = st && st.progress !== undefined ? st.progress : null
       setBuild(next)
       const nextStages = st && st.stages && typeof st.stages === 'object' ? st.stages : null
-      if (nextStages) {
-        setStages(nextStages)
-        const prev = prevStagesRef.current
-        const bf = nextStages.backfill
-        const ex = nextStages.extras
-        const tl = nextStages.tools
-        if (bf) {
-          const bfAt = Number(bf.completedAt) || 0
-          if ((prev.backfillActive && bf.active === false && bf.status === 'done') || (prev.backfillAt > 0 && bfAt > prev.backfillAt && bf.status === 'done')) {
-            setStageRefreshNotice('backfill')
-          }
-          prev.backfillActive = bf.active === true
-          if (bfAt > 0) prev.backfillAt = bfAt
-        }
-        if (ex) {
-          const exAt = Number(ex.completedAt) || 0
-          if ((prev.extrasActive && ex.active === false && ex.status === 'done') || (prev.extrasAt > 0 && exAt > prev.extrasAt && ex.status === 'done')) {
-            setStageRefreshNotice('extras')
-          }
-          prev.extrasActive = ex.active === true
-          if (exAt > 0) prev.extrasAt = exAt
-        }
-        if (tl) {
-          const tlAt = Number(tl.completedAt) || 0
-          if ((prev.toolsActive && tl.active === false && tl.status === 'done') || (prev.toolsAt > 0 && tlAt > prev.toolsAt && tl.status === 'done')) {
-            setStageRefreshNotice('tools')
-          }
-          prev.toolsActive = tl.active === true
-          if (tlAt > 0) prev.toolsAt = tlAt
-        }
-      }
+      if (nextStages) setStages(nextStages)
+      if (typeof st?.supportsSurfaces === 'boolean') setSupportsSurfaces(st.supportsSurfaces)
+      if (typeof st?.outputsEnabled === 'boolean') setOutputsEnabled(st.outputsEnabled)
       if (st && typeof st.toolsEnabled === 'boolean') {
         setToolsEnabled(st.toolsEnabled)
       } else if (nextStages && nextStages.tools && typeof nextStages.tools.enabled === 'boolean') {
@@ -4095,6 +4151,7 @@ export function createSearchClient(React) {
             if (cancelled) return
             const info = applyIndexStatus(value, false)
             if (info.next !== null && info.next.active === true) timer = setTimeout(poll, 500)
+            else setTick(n => n + 1)
           },
           () => { if (!cancelled) timer = setTimeout(poll, 1600) },
         )
@@ -4143,13 +4200,14 @@ export function createSearchClient(React) {
         (err) => { if (!c.signal.aborted) { setStartingUpdate(false); setCapError(String(err.message ?? err)) } },
       )
     }
-    function handleToggleTools(event) {
+    function handleToggleTools(event, output = false) {
+      const setEnabled = output ? setOutputsEnabled : setToolsEnabled
       const nextEnabled = event.target.checked === true
       const c = startActionController()
       setSavingTools(true)
-      setToolsEnabled(nextEnabled)
+      setEnabled(nextEnabled)
       setCapError('')
-      saveIndexOptions(nextEnabled, c.signal).then(
+      saveIndexOptions(output ? 'includeOutputs' : 'includeTools', nextEnabled, c.signal).then(
         (st) => {
           if (c.signal.aborted) return
           setSavingTools(false)
@@ -4159,7 +4217,7 @@ export function createSearchClient(React) {
         (err) => {
           if (!c.signal.aborted) {
             setSavingTools(false)
-            setToolsEnabled(!nextEnabled)
+            setEnabled(!nextEnabled)
             setCapError(String(err.message ?? err))
           }
         },
@@ -4206,6 +4264,20 @@ export function createSearchClient(React) {
       return () => controller.abort()
     }, [indexAttempt, refreshStorageStats])
 
+    const activityKey = useMemo(() => JSON.stringify(Object.entries(sessionIndex ?? {}).map(
+      ([id, row]) => [id, row?.updatedAt, row?.running, row?.title])), [sessionIndex])
+    const lastActivity = useRef(activityKey)
+    const needsRefresh = useRef(false)
+    useEffect(() => {
+      if (activityKey === lastActivity.current) return undefined
+      const timer = setTimeout(() => {
+        lastActivity.current = activityKey
+        needsRefresh.current = true
+        if (offset === 0 && query.trim()) setTick(n => n + 1)
+      }, 700)
+      return () => clearTimeout(timer)
+    }, [activityKey, offset, query])
+
     useEffect(() => {
       if (refreshing || indexError) return undefined
       const trimmed = query.trim()
@@ -4234,9 +4306,10 @@ export function createSearchClient(React) {
       const timer = setTimeout(() => {
         if (controller.signal.aborted || reqId !== requestSeqRef.current) return
         setStatus('loading')
-        fetchGlobalSearch(trimmed, scope, controller.signal, { ...filters, includeDeleted }, offset, DEFAULT_PAGE_SIZE, pageRevisionRef.current, scopeFields).then(
+        fetchGlobalSearch(trimmed, scope, controller.signal, { ...filters, includeDeleted }, offset, DEFAULT_PAGE_SIZE, pageRevisionRef.current, scopeFields, surface, order, needsRefresh.current).then(
           (value) => {
             if (controller.signal.aborted || reqId !== requestSeqRef.current) return
+            if (offset === 0) needsRefresh.current = false
             /* Track index revision across pages so an index rebuild mid-pagination is visible. */
             const nextRevision = value !== null && typeof value.revision === 'number' ? value.revision : null
             if (offset === 0) {
@@ -4280,7 +4353,7 @@ export function createSearchClient(React) {
         clearTimeout(timer)
         controller.abort()
       }
-    }, [query, scope, scopeFields, tick, filters, offset, refreshing, indexError, includeDeleted])
+    }, [query, scope, scopeFields, tick, filters, offset, refreshing, indexError, includeDeleted, surface, order, outputsEnabled])
 
     /* Highlight the words the RESULTS matched, not what is being typed right now: typing must
        not rebuild the whole tree while the next request is in flight. */
@@ -4596,11 +4669,46 @@ export function createSearchClient(React) {
       [openTarget, resultWords, titleOf, jumpQuery, scope, filters],
     )
 
+    const [trace, setTrace] = useState(null)
+    const traceAbort = useRef(null)
+    useEffect(() => {
+      setTrace(null)
+      return () => traceAbort.current?.abort()
+    }, [result])
+    function showTrace(session, row) {
+      traceAbort.current?.abort()
+      const key = session.id + ':' + row.seq
+      if (trace?.key === key) { setTrace(null); return }
+      const controller = new AbortController()
+      traceAbort.current = controller
+      setTrace({ key })
+      postGlobal({ action: 'trace', sessionId: session.id, seq: row.seq }, controller.signal).then(
+        value => { if (!controller.signal.aborted) setTrace({ key, value }) },
+        error => { if (!controller.signal.aborted) setTrace({ key, error: error.message }) },
+      )
+    }
+    function traceInfo(session, row) {
+      if (trace?.key !== session.id + ':' + row.seq) return null
+      const info = trace.value
+      return h('span', { className: 'dsh-cg-trace', role: 'status' },
+        !info ? (trace.error || spinner('sm')) : [
+          info.type + ' #' + info.seq,
+          ...['sourceEventSeqs', 'replacedEventSeqs', 'replacementChain', 'derivedEventSeqs'].flatMap(key => {
+            const seqs = info[key] ?? []
+            if (!seqs.length) return []
+            return [t('trace.' + key) + ' ' + seqs.slice(0, 12).map(seq => '#' + seq).join(', ') +
+              (seqs.length > 12 ? ' … (' + seqs.length + ')' : '')]
+          }),
+        ].join(' · '))
+    }
+
     const paragraphRow = (session, question, paragraph) => {
       const files = Array.isArray(paragraph.outputFiles) ? paragraph.outputFiles : []
       const filePaths = Array.isArray(paragraph.outputFilePaths) ? paragraph.outputFilePaths : []
       const fileOnly = paragraph.kind === 'file'
       const errorOnly = paragraph.kind === 'error'
+      const extraField = paragraph.kind === 'summary' || paragraph.kind === 'output'
+      const traceOnly = paragraph.surface && (extraField || paragraph.surface !== 'current' || errorOnly)
       const editedFile = fileOnly && paragraph.edited === true
       const segments = segmentsOf(typeof paragraph.text === 'string' ? paragraph.text : '', resultWords)
       return h(
@@ -4610,22 +4718,23 @@ export function createSearchClient(React) {
           className: picked !== '' && picked === pickKey(session, question, paragraph) ? 'dsh-cg-para dsh-cg-para--picked' : 'dsh-cg-para',
           key: question.seq + ':' + paragraph.kind + ':' + paragraph.index + ':' + paragraph.seq,
           'data-csearch-row': '',
-          title: t('jump.paraHint'),
-          disabled: session.deleted === true,
-          onClick: () => openParagraph(session, question, paragraph),
+          title: traceOnly ? t('trace.label') : t('jump.paraHint'),
+          disabled: session.deleted === true || (extraField && !traceOnly),
+          onClick: () => traceOnly ? showTrace(session, paragraph) : openParagraph(session, question, paragraph),
         },
         h(
           'span',
           { className: 'dsh-cg-para-meta' },
-          errorOnly
+          extraField ? h('span', null, t('global.field.' + paragraph.kind)) : errorOnly
             ? h('span', { className: 'dsh-cg-para-tag--err' }, t('error.only'))
             : editedFile
               ? h('span', { className: 'dsh-cg-para-tag--edit' }, t('file.edited'))
               : h('span', null, fileOnly ? t('file.only') : t('global.paragraph.label', { index: paragraph.index })),
+          paragraph.surface ? h('span', { className: 'dsh-cg-surface' }, t('global.' + paragraph.surface)) : null,
           typeof paragraph.hits === 'number' && paragraph.hits > 1
             ? h('span', { className: 'dsh-cg-para-hits' }, t('global.paragraph.hits', { count: paragraph.hits }))
             : null,
-          pendingRow === question.seq + ':' + paragraph.index
+          traceOnly ? h('span', { className: 'dsh-cg-trace-link' }, t('trace.label')) : pendingRow === question.seq + ':' + paragraph.index
             ? spinner('sm')
             : h('span', { className: 'dsh-cg-go', 'aria-hidden': 'true' }, h(IconJump, null)),
         ),
@@ -4639,6 +4748,7 @@ export function createSearchClient(React) {
               }),
             )
           : h('span', { className: 'dsh-cg-snippet' }, markSegments(segments)),
+        traceOnly ? traceInfo(session, paragraph) : null,
       )
     }
 
@@ -4649,7 +4759,9 @@ export function createSearchClient(React) {
       const inputFiles = Array.isArray(question.inputFiles) ? question.inputFiles : []
       const hidden = typeof question.paragraphTotal === 'number' ? question.paragraphTotal - paragraphs.length : 0
       const expandable = paragraphs.length > 0
-      const label = h('span', { className: 'dsh-cg-q-tag' }, t('global.question.label', { number: question.number }))
+      const traceOnly = question.surface && question.surface !== 'current'
+      const label = h('span', { className: 'dsh-cg-q-tag' }, t('global.question.label', { number: question.number }),
+        question.surface ? ' · ' + t('global.' + question.surface) : '')
       const text = h(
         'span',
         { className: 'dsh-cg-q-text', title: question.text },
@@ -4678,9 +4790,9 @@ export function createSearchClient(React) {
               type: 'button',
               className: 'dsh-cg-question-toggle',
               'data-csearch-row': '',
-              title: t('jump.paraHint'),
-              disabled: session.deleted === true,
-              onClick: () => openQuestion(session, question),
+              title: traceOnly ? t('trace.label') : t('jump.paraHint'),
+              disabled: session.deleted === true || (!question.anchor && !question.matched),
+              onClick: () => traceOnly ? showTrace(session, question) : openQuestion(session, question),
             },
             h('span', { className: 'dsh-cg-caret-space' }),
             label,
@@ -4694,7 +4806,9 @@ export function createSearchClient(React) {
           { className: 'dsh-cg-question-row' },
           head,
           hidden > 0 ? h('span', { className: 'dsh-cg-hits' }, t('global.paragraph.more', { count: hidden })) : null,
-          expandable || session.deleted
+          traceOnly && !session.deleted
+            ? h('button', { type: 'button', className: 'dsh-cg-trace-link', onClick: () => showTrace(session, question) }, t('trace.label'))
+            : expandable || session.deleted
             ? null
             : h(
                 'button',
@@ -4708,6 +4822,7 @@ export function createSearchClient(React) {
                 h(IconJump, { size: 13 }),
               ),
         ),
+        traceOnly ? traceInfo(session, question) : null,
         inputFiles.length === 0
           ? null
           : h(
@@ -4819,7 +4934,7 @@ export function createSearchClient(React) {
     const stats = result !== null && result.stats !== null && typeof result.stats === 'object' ? result.stats : null
     const coverage = result !== null && result.coverage !== null && typeof result.coverage === 'object' ? result.coverage : null
     const { ordered: sessions, contentCount, titleOnlyCount } = useMemo(
-      () => prioritizeSessions(result !== null ? result.sessions : []),
+      () => prioritizeSessions(result !== null ? result.sessions : [], result?.order),
       [result],
     )
     const effectivePageSize =
@@ -4863,14 +4978,14 @@ export function createSearchClient(React) {
       let sepInserted = false
       for (const session of sessions) {
         const isTitleOnly = !Array.isArray(session.questions) || session.questions.length === 0
-        if (isTitleOnly && !sepInserted && contentCount > 0 && titleOnlyCount > 0) {
+        if (result.order !== 'relevance' && isTitleOnly && !sepInserted && contentCount > 0 && titleOnlyCount > 0) {
           sepInserted = true
           items.push(h('div', { className: 'dsh-cg-section-sep', key: 'sep:title-only' }, t('global.section.titleOnly')))
         }
         items.push(sessionBlock(session))
       }
       return items
-    }, [result, sessions, contentCount, titleOnlyCount, expanded, resultWords, openTarget, pendingRow, picked])
+    }, [result, sessions, contentCount, titleOnlyCount, expanded, resultWords, openTarget, pendingRow, picked, trace])
 
     const progressPercent =
       build !== null && build.total > 0 ? Math.min(100, Math.round((build.done / build.total) * 100)) : 0
@@ -4910,7 +5025,6 @@ export function createSearchClient(React) {
     const backfillRunning = Boolean(backfillStage && backfillStage.active === true)
     const extrasRunning = Boolean(extrasStage && extrasStage.active === true)
     const toolsRunning = Boolean(toolsStage && toolsStage.active === true)
-    const showRefreshPrompt = Boolean(stageRefreshNotice && query.trim() !== '' && result !== null)
     const renderStageProgress = (stageObj, labelKey, fillClass) => {
       if (!stageObj || stageObj.active !== true) return null
       const total = typeof stageObj.total === 'number' ? stageObj.total : 0
@@ -4924,7 +5038,7 @@ export function createSearchClient(React) {
         h('div', { className: 'dsh-cg-stage-track' }, h('div', { className: fillClass, style: { width: pct + '%' } })),
       )
     }
-    const stageBars = (migrateRunning || backfillRunning || extrasRunning || toolsRunning || showRefreshPrompt)
+    const stageBars = (migrateRunning || backfillRunning || extrasRunning || toolsRunning)
       ? h(
           'div',
           { className: 'dsh-cg-stage-bars', 'aria-live': 'polite' },
@@ -4932,45 +5046,6 @@ export function createSearchClient(React) {
           renderStageProgress(backfillStage, 'global.stage.backfill.progress', 'dsh-cg-stage-fill'),
           renderStageProgress(extrasStage, 'global.stage.extras.progress', 'dsh-cg-stage-fill'),
           renderStageProgress(toolsStage, 'global.stage.tools.progress', 'dsh-cg-stage-fill dsh-cg-stage-fill--tools'),
-          showRefreshPrompt
-            ? h(
-                'div',
-                { className: 'dsh-cg-stage-bar dsh-cg-stage-bar--ready', role: 'status' },
-                h(
-                  'span',
-                  null,
-                  t(
-                    stageRefreshNotice === 'tools'
-                      ? 'global.stage.tools.ready'
-                      : stageRefreshNotice === 'backfill'
-                        ? 'global.stage.backfill.ready'
-                        : 'global.stage.extras.ready',
-                  ),
-                ),
-                h(
-                  'span',
-                  { className: 'dsh-cg-stage-actions' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dsh-cg-index-btn dsh-cg-index-btn--primary',
-                      onClick: () => { setStageRefreshNotice(null); submit() },
-                    },
-                    t('global.stage.refreshBtn'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dsh-cg-index-btn',
-                      onClick: () => setStageRefreshNotice(null),
-                    },
-                    t('global.stage.dismissBtn'),
-                  ),
-                ),
-              )
-            : null,
         )
       : null
     const indeterminateBar = h(
@@ -5129,6 +5204,8 @@ export function createSearchClient(React) {
       { code: '-exclude', desc: '排除关键词' },
       { code: 'file:host.js', desc: '按改动/涉及文件' },
       { code: 'error:timeout', desc: '按报错信息' },
+      { code: 'summary:部署', desc: t('global.field.summary') },
+      { code: 'output:warning', desc: t('global.field.output') },
       { code: 'title:搜索', desc: '按会话标题' },
       { code: 'q:输入', desc: '按用户输入' },
       { code: 'reply:输出', desc: '按输出段落' },
@@ -5169,29 +5246,25 @@ export function createSearchClient(React) {
                 'aria-hidden': 'true',
               }),
               h('span', { className: 'dsh-cg-index-stat' }, building || startingUpdate ? t('indexUpdating') : isIndexFull(indexStatus) ? t('indexFull') : indexBuilt ? t('indexReady') : t('indexIdle')),
-              indexStatus ? h('span', { className: 'dsh-cg-index-size' }, formatIndexBytes(indexStatus.dbBytes) + ' / ' + (indexStatus.maxBytes === null ? t('indexUnlimited') : formatIndexBytes(indexStatus.maxBytes))) : null,
+              h('span', { className: 'dsh-cg-index-size' }, indexStatus ? (formatIndexBytes(indexStatus.dbBytes) + ' / ' + (indexStatus.maxBytes === null ? t('indexUnlimited') : formatIndexBytes(indexStatus.maxBytes))) : '—'),
             ),
             h('span', { className: 'dsh-cg-storage-sep', 'aria-hidden': 'true' }, '·'),
             h(
               'span',
               { className: 'dsh-cg-storage-chip' },
               h('span', { className: 'dsh-cg-index-label' }, t('spaceSessionsTitle')),
-              h('span', { className: 'dsh-cg-index-stat' }, sessionBytes !== null ? formatIndexBytes(sessionBytes) : (storageLoading ? t('spaceLoading') : '—')),
+              h('span', { className: 'dsh-cg-index-stat' }, sessionBytes !== null ? formatIndexBytes(sessionBytes) : '—'),
               storageStats && typeof storageStats.sessionCount === 'number'
                 ? h('span', { className: 'dsh-cg-index-size' }, '(' + t('spaceSessionsCount', { count: storageStats.sessionCount }) + ')')
                 : null,
             ),
-            combinedBytes !== null
-              ? h('span', { className: 'dsh-cg-storage-sep', 'aria-hidden': 'true' }, '·')
-              : null,
-            combinedBytes !== null
-              ? h(
-                  'span',
-                  { className: 'dsh-cg-storage-chip' },
-                  h('span', { className: 'dsh-cg-index-label' }, t('spaceTotalLabel')),
-                  h('span', { className: 'dsh-cg-index-stat' }, formatIndexBytes(combinedBytes)),
-                )
-              : null,
+            h('span', { className: 'dsh-cg-storage-sep', 'aria-hidden': 'true' }, '·'),
+            h(
+              'span',
+              { className: 'dsh-cg-storage-chip' },
+              h('span', { className: 'dsh-cg-index-label' }, t('spaceTotalLabel')),
+              h('span', { className: 'dsh-cg-index-stat' }, combinedBytes !== null ? formatIndexBytes(combinedBytes) : '—'),
+            ),
             capError ? h('span', { className: 'dsh-cg-index-msg dsh-cg-index-msg--err', role: 'alert' }, capError) : capNotice ? h('span', { className: 'dsh-cg-index-msg dsh-cg-index-msg--ok', role: 'status' }, capNotice) : null,
           ),
           h(
@@ -5207,6 +5280,13 @@ export function createSearchClient(React) {
                 onChange: handleToggleTools,
               }),
               h('span', null, t('indexToolsToggle')),
+            ),
+            h('label', { className: 'dsh-cg-tools-toggle', title: t('global.outputTip') },
+              h('input', {
+                type: 'checkbox', checked: outputsEnabled, disabled: savingTools || indexStatus === null,
+                onChange: event => handleToggleTools(event, true),
+              }),
+              h('span', null, t('global.outputIndex')),
             ),
             h(
               'button',
@@ -5336,12 +5416,9 @@ export function createSearchClient(React) {
             )
           : null,
       ),
-      stageBars,
-      firstBuild
-        ? null
-        : h(
-            'div',
-            { className: 'dsh-cg-bar' },
+      h(
+        'div',
+        { className: 'dsh-cg-bar' },
         h(
           'div',
           { className: 'dsh-cg-row' },
@@ -5387,7 +5464,7 @@ export function createSearchClient(React) {
             {
               type: 'button',
               className: 'dsh-cg-submit',
-              disabled: status === 'loading' || scopeFields.length === 0,
+              disabled: firstBuild || status === 'loading' || scopeFields.length === 0,
               onClick: submit,
             },
             h(IconSearch, { size: 14 }),
@@ -5477,18 +5554,32 @@ export function createSearchClient(React) {
             : null,
         ),
         filterBarWide(t, filters, applyFilters),
-        h('label', { className: 'dsh-cg-scope-label' },
-          h('input', { type: 'checkbox', checked: includeDeleted, onChange: (event) => {
-            setIncludeDeleted(event.target.checked)
+        h('div', { className: 'dsh-cg-options' },
+          supportsSurfaces && h('select', { 'aria-label': t('global.surface'), value: surface, onChange: event => {
+            globalMemory.surface = event.target.value
+            setSurface(event.target.value)
             resetPage()
-            saveFilters({ ...filters, includeDeleted: event.target.checked })
-          } }),
-          ' ', t('global.includeDeleted'),
+          } }, ['all', 'current', 'shadowed', 'log-only'].map(id => h('option', { key: id, value: id }, t('global.' + id)))),
+          h('select', { 'aria-label': t('global.order'), value: order, onChange: event => {
+            globalMemory.order = event.target.value
+            setOrder(event.target.value)
+            resetPage()
+          } }, ['time', 'relevance'].map(id => h('option', { key: id, value: id }, t('global.' + id)))),
+          h('label', { className: 'dsh-cg-scope-label' },
+            h('input', { type: 'checkbox', checked: includeDeleted, onChange: (event) => {
+              setIncludeDeleted(event.target.checked)
+              resetPage()
+              saveFilters({ ...filters, includeDeleted: event.target.checked })
+            } }),
+            ' ', t('global.includeDeleted')),
+          !outputsEnabled && (scopeFields.includes('output') || result?.coverage?.outputDisabled)
+            ? h('span', { className: 'dsh-cg-scope-warn', role: 'status' }, t('global.outputOff')) : null,
         ),
       ),
       h(
         'div',
         { className: 'dsh-cg-body', ref: bodyRef, onKeyDown: onListKeyDown },
+        stageBars,
         stats === null && coverageBadge === null
           ? null
           : h(
@@ -5693,6 +5784,9 @@ export function createSearchClient(React) {
 
     ctx.effect(() => ctx.locale.register(NS, { zh: { ...zh, ...INDEX_I18N.zh }, en: { ...en, ...INDEX_I18N.en } }), 'conversation-search: dictionaries')
     ctx.effect(() => insertStyles(), 'conversation-search: styles')
+    ctx.inject(['sessions'], scope => {
+      scope.effect(() => installSidebarSearch(scope.get('sessions'), postGlobal), 'conversation-search: sidebar content')
+    })
     ctx.effect(() => installProbe(), 'conversation-search: probe')
     /* A reader scrolling right after a jump takes over: the landing replays stop moving the view. */
     ctx.effect(() => registerUserScrollWatch(), 'conversation-search: scroll watch')
