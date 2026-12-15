@@ -7,6 +7,7 @@ import { serializeDomFragmentToMarkdown, serializeSelectionRangeToMarkdown } fro
 import {
   collectVNodes,
   createFakeDomEnv,
+  createMockDshClientCtx,
   createReactHarness,
 } from './helpers/dsh-ui-harness.mjs'
 
@@ -16,9 +17,87 @@ reactHarness.installGlobals()
 const { DiagramsController } = await import('../src/diagrams/client.jsx')
 const {
   ensureStyleInjected,
+  OPEN_SESSION_IMAGE_EXPORT_EVENT,
+  SessionImageExportController,
   SessionImageExportModal,
   TurnExportActionButton,
+  apply: applySessionExport,
 } = await import('../src/session-export/client.jsx')
+
+test('selection export action is registered in the native chat slot and preserves the selection until click', () => {
+  const dom = createFakeDomEnv()
+  const restoreDom = dom.install()
+  const ctx = createMockDshClientCtx()
+  try {
+    applySessionExport(ctx)
+    const [entry] = ctx.slots.getAll('conversation.chat.selection-actions')
+    assert.ok(entry)
+    const actions = []
+    dom.window.getSelection = () => null
+    dom.window.dispatchEvent = (event) => actions.push([event.type, event.detail])
+    const mounted = reactHarness.mount(entry.component, {
+      sessionId: 'sess-selection',
+      readText: () => 'highlighted native text',
+      clearSelection: () => actions.push('clear'),
+      dismiss: () => actions.push('dismiss'),
+    }, 'selection-action-slot')
+    const [button] = collectVNodes(mounted.tree, (node) => node.type === 'button' && node.props['data-dswb-sel-export'] === '1')
+    assert.ok(button)
+    button.props.onPointerDown({ preventDefault: () => actions.push('prevent') })
+    assert.deepEqual(actions, ['prevent'])
+    button.props.onClick()
+    assert.deepEqual(actions, [
+      'prevent', 'clear', 'dismiss',
+      [OPEN_SESSION_IMAGE_EXPORT_EVENT, { sessionId: 'sess-selection', selectionText: 'highlighted native text' }],
+    ])
+    mounted.unmount()
+  } finally {
+    ctx.dispose()
+    restoreDom()
+  }
+})
+
+test('selection export shares the legacy surface and only floats independently without native actions', (t) => {
+  const dom = createFakeDomEnv()
+  const restoreDom = dom.install()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+
+  try {
+    const flow = dom.document.createElement('div')
+    flow.setAttribute('data-slot', 'conversation.chat.flow')
+    flow.setAttribute('data-chat-flow', '1')
+    const anchor = dom.document.createElement('p')
+    anchor.nodeType = 1
+    flow.appendChild(anchor)
+    dom.document.body.appendChild(flow)
+    const surface = dom.document.createElement('div')
+    surface.setAttribute('data-text-interaction-surface', '1')
+    surface.setAttribute('aria-hidden', 'false')
+    flow.querySelector = (selector) => selector === ':scope > [data-text-interaction-surface][aria-hidden="false"]' ? surface : null
+
+    const range = { commonAncestorContainer: anchor, getBoundingClientRect: () => anchor.getBoundingClientRect() }
+    dom.window.getSelection = () => ({ isCollapsed: false, rangeCount: 1, toString: () => 'some selected text', getRangeAt: () => range })
+    const mounted = reactHarness.mount(SessionImageExportController, {}, 'legacy-selection-controller')
+    const selectionTargets = () => {
+      dom.document.dispatchEvent({ type: 'mouseup' })
+      t.mock.timers.tick(200)
+      return collectVNodes(mounted.tree, (node) => node.type === '__PORTAL__').map((node) => node.props.target)
+    }
+
+    surface.appendChild(dom.document.createElement('div'))
+    surface.children[0].setAttribute('data-selection-action-bar', '1')
+    assert.deepEqual(selectionTargets(), [], 'the native action bar owns the selection action')
+
+    surface.children[0].remove()
+    assert.deepEqual(selectionTargets(), [surface], 'legacy hosts place the button in the active text surface')
+
+    flow.querySelector = () => null
+    assert.deepEqual(selectionTargets(), [dom.document.body], 'without an active native surface the button uses the body portal')
+    mounted.unmount()
+  } finally {
+    restoreDom()
+  }
+})
 
 test('buildSessionExportData & streaming builder fold turns, reasoning, tools, and latest title', () => {
   const events = [

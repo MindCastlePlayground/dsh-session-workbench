@@ -2,8 +2,8 @@
  * Turn / Selection / Session-to-Image export UI:
  * - Registers a native-matched icon button in `conversation.chat.assistant-actions`
  *   at the bottom of every assistant turn (next to Copy & Fork).
- * - Shows a compact floating "导出选中为图片" pill when the user selects
- *   output text/content inside the chat flow.
+ * - Shares the chat selection toolbar with Quote, or shows a standalone
+ *   export button for selections that don't have a native toolbar.
  * - Opens a streamlined, preview-first export modal with progressive disclosure
  *   for content and canvas options (userInput=off, tools=off, duration=off,
  *   mermaid=on, reasoning=off, plus format/theme/width).
@@ -103,6 +103,28 @@ button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"]:focus-visible{
   outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px;
 }
 
+.dswb-se-sel-action{
+  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
+  padding:5px 10px;border:0;border-radius:0;background:transparent;
+  color:var(--dsw-alias-label-primary);font:var(--dsw-font-xs-13);cursor:pointer;
+}
+.dswb-se-sel-action:is(:hover,:focus-visible){
+  background:var(--dsw-alias-button-floating-hover);
+}
+[data-selection-action-bar] .dswb-se-sel-action{
+  box-shadow:inset 1px 0 var(--dsw-alias-border-l3);
+}
+/* DSH 0.2 positions a single Quote button, without the selection-actions slot. */
+[data-text-interaction-surface]:has(> .dswb-se-sel-action){
+  display:flex;flex-wrap:wrap;align-items:center;gap:6px;
+}
+[data-text-interaction-surface] > .dswb-se-sel-action{
+  border-radius:999px;background:var(--dsw-alias-button-floating-fill);
+  --dsw-elevation-stroke-color:var(--dsw-alias-border-l3);box-shadow:var(--dsw-elevation-panel);
+}
+[data-text-interaction-surface] > .dswb-se-sel-action:is(:hover,:focus-visible){
+  background:var(--dsw-alias-button-floating-hover);
+}
 .dswb-se-sel-pill{
   position:fixed;z-index:2147483590;appearance:none;-webkit-appearance:none;
   display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 11px;
@@ -1024,6 +1046,41 @@ export function SessionImageExportModal({
   )
 }
 
+function renderSelectionButton(onClick, position) {
+  return (
+    <button
+      type="button"
+      data-dswb-sel-export="1"
+      className={position ? 'dswb-se-sel-pill' : 'dswb-se-sel-action'}
+      style={position}
+      aria-label="导出选中为图片"
+      onPointerDown={(e) => e.preventDefault()}
+      onClick={onClick}
+    >
+      <ExportImageGlyph size={14} />
+      <span>{position ? '导出选中为图片' : '导出图片'}</span>
+    </button>
+  )
+}
+
+function SelectionExportAction({ sessionId, readText, clearSelection, dismiss }) {
+  if ((readText()?.trim().length ?? 0) < 2) return null
+  return renderSelectionButton(() => {
+    const text = readText()?.trim()
+    if (!text) {
+      dismiss()
+      return
+    }
+    const selection = window.getSelection()
+    const selectionText = selection?.rangeCount && !selection.isCollapsed
+      ? serializeSelectionRangeToMarkdown(selection.getRangeAt(0), text)
+      : text
+    clearSelection()
+    dismiss()
+    openSessionImageExport(sessionId, { selectionText })
+  })
+}
+
 export function SessionImageExportController({ resolveSessionId }) {
   const [modalReq, setModalReq] = useState(null)
   const [selectionPill, setSelectionPill] = useState(null)
@@ -1047,7 +1104,7 @@ export function SessionImageExportController({ resolveSessionId }) {
     return () => window.removeEventListener(OPEN_SESSION_IMAGE_EXPORT_EVENT, onOpen)
   }, [])
 
-  // Selection-to-Image floating pill when user highlights output inside the chat flow
+  // Older hosts and selections spanning multiple messages have no selection-actions slot.
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return undefined
     let timer = null
@@ -1085,30 +1142,51 @@ export function SessionImageExportController({ resolveSessionId }) {
         setSelectionPill(null)
         return
       }
-      const rect = range.getBoundingClientRect()
-      if (!rect || (rect.width === 0 && rect.height === 0)) {
+      const surface = anchorEl.closest('[data-chat-flow]')
+        ?.querySelector(':scope > [data-text-interaction-surface][aria-hidden="false"]')
+      if (surface?.querySelector('[data-selection-action-bar]')) {
         setSelectionPill(null)
         return
       }
-      const left = Math.max(12, Math.min(window.innerWidth - 150, rect.left + rect.width / 2 - 64))
-      const top = rect.top > 48 ? rect.top - 36 : Math.min(window.innerHeight - 40, rect.bottom + 8)
+      let position
+      if (!surface) {
+        const rect = range.getBoundingClientRect()
+        if (!rect || (rect.width === 0 && rect.height === 0)) {
+          setSelectionPill(null)
+          return
+        }
+        position = {
+          left: Math.max(12, Math.min(window.innerWidth - 150, rect.left + rect.width / 2 - 64)),
+          top: rect.top > 48 ? rect.top - 36 : Math.min(window.innerHeight - 40, rect.bottom + 8),
+        }
+      }
       const styledText = serializeSelectionRangeToMarkdown(range, text)
-      setSelectionPill({ text: styledText || text, left, top })
+      setSelectionPill({ text: styledText || text, surface, position })
     }
 
-    const scheduleCheck = () => {
+    const scheduleCheck = (event) => {
       if (timer) clearTimeout(timer)
+      if (event.key === 'Escape') {
+        setSelectionPill(null)
+        return
+      }
       timer = setTimeout(updateSelection, 120)
+    }
+    const onSelectionChange = () => {
+      if (window.getSelection()?.isCollapsed) setSelectionPill(null)
     }
     const onMouseDown = (e) => {
       if (e.target && e.target.closest && e.target.closest(`[${EXPORT_ATTRS.SEL_PILL}="1"]`)) return
+      if (timer) clearTimeout(timer)
       setSelectionPill(null)
     }
+    document.addEventListener('selectionchange', onSelectionChange)
     document.addEventListener('mouseup', scheduleCheck)
     document.addEventListener('keyup', scheduleCheck)
     document.addEventListener('mousedown', onMouseDown)
     return () => {
       if (timer) clearTimeout(timer)
+      document.removeEventListener('selectionchange', onSelectionChange)
       document.removeEventListener('mouseup', scheduleCheck)
       document.removeEventListener('keyup', scheduleCheck)
       document.removeEventListener('mousedown', onMouseDown)
@@ -1132,18 +1210,8 @@ export function SessionImageExportController({ resolveSessionId }) {
   return (
     <>
       {selectionPill && typeof document !== 'undefined' && document.body && createPortal(
-        <button
-          type="button"
-          data-dswb-sel-export="1"
-          className="dswb-se-sel-pill"
-          style={{ left: `${selectionPill.left}px`, top: `${selectionPill.top}px` }}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={handleSelectionExport}
-        >
-          <ExportImageGlyph size={14} />
-          <span>导出选中为图片</span>
-        </button>,
-        document.body,
+        renderSelectionButton(handleSelectionExport, selectionPill.position),
+        selectionPill.surface || document.body,
       )}
       {modalReq && (
         <SessionImageExportModal
@@ -1190,6 +1258,12 @@ export function apply(ctx) {
         () => <SessionImageExportController resolveSessionId={resolveSessionId} />,
       ),
     )
+    const disposeSelection = ctx.slots.inject('conversation.chat.selection-actions', () =>
+      ctx.slots.register(
+        { name: 'conversation.chat.selection-actions', id: 'dswb-selection-image-export', order: 5 },
+        SelectionExportAction,
+      ),
+    )
     const disposeTurn = ctx.slots.inject('conversation.chat.assistant-actions', () =>
       ctx.slots.register(
         {
@@ -1203,6 +1277,7 @@ export function apply(ctx) {
     )
     return () => {
       try { disposeHeader?.() } catch { /* ignore */ }
+      try { disposeSelection?.() } catch { /* ignore */ }
       try { disposeTurn?.() } catch { /* ignore */ }
     }
   }, 'dswb: session-image-export client')
