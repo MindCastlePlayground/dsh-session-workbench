@@ -67,7 +67,10 @@ before(async () => {
     get agents() { throw new Error('cannot get property "agents" without inject') },
     get: (name) => {
       if (name === 'sessions') return sessions
-      if (name === 'sessionTitle') return { refresh: async (session) => ({ title: '刷新 ' + session.id, eventSeq: 3 }) }
+      if (name === 'sessionTitle') return {
+        refresh: async (session) => ({ title: '刷新 ' + session.id, eventSeq: 3 }),
+        rename: (session, title) => ({ title: session.id + '/' + title, eventSeq: 4 }),
+      }
       return null
     },
     effect: (fn) => fn(),
@@ -283,6 +286,16 @@ test('refresh-title uses the live session through the optional service lookup (i
   assert.equal(result.body.title, '刷新 known-1')
   assert.equal(result.body.seq, 3)
   assert.equal((await call('/archived-sessions/refresh-title', { sessionId: 'unknown' })).status, 404)
+})
+
+test('rename-title targets the requested live branch and rejects missing or blank titles', async () => {
+  const path = '/archived-sessions/rename-title'
+  const result = await call(path, { sessionId: 'known-1', title: '  观星日期  ' })
+  assert.equal(result.status, 200)
+  assert.equal(result.body.title, 'known-1/观星日期')
+  assert.equal(result.body.seq, 4)
+  assert.equal((await call(path, { sessionId: 'known-1', title: '   ' })).status, 400)
+  assert.equal((await call(path, { sessionId: 'unknown', title: '新标题' })).status, 404)
 })
 
 test('duplicate soft delete keeps exactly one recoverable entry', async () => {

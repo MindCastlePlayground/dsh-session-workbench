@@ -306,6 +306,37 @@ test('collectModifiedFilesAfter reports workspace/changes and edit/write tool ca
   assert.deepEqual(files, ['src/a.js', 'src/b.js'])
 })
 
+test('an unfinished cancellation cannot admit a new version or leave a late assistant message in its context', async t => {
+  const session = createMockSession('interrupted', [
+    mkEvent(0, 'turn/start', { turn: 1 }), mkUser(1, 'A'), mkAsst(2, 'Answer A'),
+    mkEvent(3, 'turn/end', { turn: 1 }),
+    mkEvent(4, 'turn/start', { turn: 2 }), mkUser(5, 'B'), mkAsst(6, 'B.5', { turn: 2 }),
+  ])
+  const host = createMockHost(session, { running: true })
+  t.after(() => host.dispose())
+  host.agent.cancel = () => {}
+  host.agent.whenIdle = async () => {}
+  const submit = () => host.callRoute(`${EDIT_API_BASE}/submit`, {
+    method: 'POST', body: { sessionId: session.id, seq: 5, text: 'C' },
+  })
+  assert.equal((await submit()).status, 409)
+  assert.equal(session.seq, 7)
+  assert.equal(host.followups.length, 0)
+  host.agent.whenIdle = async () => {
+    session.append('assistant/message', mkAsst(7, 'late', { turn: 2 }).data, { surfaceOp: 'append' })
+    session.append('turn/end', { turn: 2, reason: { kind: 'cancelled' } })
+    host.agent.status = 'idle'
+  }
+  const result = await submit()
+  assert.equal(result.status, 200)
+  assert.deepEqual(result.data.hiddenTurns, [2])
+  assert.deepEqual(session.deriveMessages().map(m => m.text), ['A', 'Answer A', 'C'])
+  host.agent.status = 'running'
+  host.agent.cancel = () => assert.fail('a stale edit must not cancel the new turn')
+  assert.equal((await submit()).status, 409)
+  assert.equal(host.followups.length, 1)
+})
+
 test('host routes: submit interrupts running turn, preserves attachments, patches deriveMessages, and switches versions without forking', async () => {
   const imgBlock = { type: 'image', attachment: { attachmentId: 'att-1', name: 'shot.png', mediaType: 'image/png' } }
   const imgBlock2 = { type: 'image', attachment: { attachmentId: 'att-2', name: 'drop.png', mediaType: 'image/png' } }
@@ -321,6 +352,7 @@ test('host routes: submit interrupts running turn, preserves attachments, patche
     mkAsst(8, 'streaming partial reply...', { turn: 2 }),
   ])
 
+  const original = session.deriveMessages
   const host = createMockHost(session, { running: true })
 
   // 1) Inspect target message
@@ -346,6 +378,7 @@ test('host routes: submit interrupts running turn, preserves attachments, patche
   })
   assert.equal(submitRes.status, 200)
   assert.equal(submitRes.data.interrupted, true)
+  assert.deepEqual(submitRes.data.hiddenTurns, [2])
   assert.equal(host.cancelledCount, 1)
   assert.equal(host.inboxCleared, 1)
   assert.equal(host.followups.length, 1)
@@ -386,7 +419,7 @@ test('host routes: submit interrupts running turn, preserves attachments, patche
 
   // 5) Plugin dispose cleanly unwinds deriveMessages patch
   host.dispose()
-  assert.equal(Object.hasOwn(session, 'deriveMessages'), false)
+  assert.equal(session.deriveMessages, original)
 })
 
 test('editing Turn 1 works in-place without creating a new session', async () => {

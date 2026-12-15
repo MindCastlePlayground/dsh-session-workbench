@@ -2816,20 +2816,22 @@ export function apply(ctx) {
           log = await readFull(id)
         } catch { /* best-effort */ }
         const events = Array.isArray(log?.events) ? log.events : []
-        const titleEvent = events.findLast((ev) => ev && ev.type === 'session/title')
-        const title =
-          authorityTitleCache.get(id) ??
-          metaCache.peek?.(id)?.title ??
-          projectionTitleOf(live, id) ??
-          persistedTitles?.[id]?.title ??
-          header.title ??
-          titleEvent?.data?.title ??
-          ''
-        const cwd = header.cwd ?? null
-        const parentSession = typeof header.parentSession === 'string' && header.parentSession ? header.parentSession : null
         const inheritedEventCount = Number.isSafeInteger(session?.inheritedEventCount)
           ? session.inheritedEventCount
           : (Number.isSafeInteger(log?.inheritedEventCount) ? log.inheritedEventCount : null)
+        // A cold branch's cached title may predate its last rename. Never take a parent's title as its own.
+        const titleEvent = events.findLast((ev, index) => ev?.type === 'session/title'
+          && (ev.seq ?? index) >= (inheritedEventCount ?? 0) && ev.data?.title)
+        const title =
+          titleEvent?.data?.title ??
+          projectionTitleOf(live, id) ??
+          authorityTitleCache.get(id) ??
+          metaCache.peek?.(id)?.title ??
+          persistedTitles?.[id]?.title ??
+          header.title ??
+          ''
+        const cwd = header.cwd ?? null
+        const parentSession = typeof header.parentSession === 'string' && header.parentSession ? header.parentSession : null
         return {
           id,
           title,
@@ -2966,26 +2968,29 @@ export function apply(ctx) {
       },
     }))
 
-    // 重新触发会话自动重命名（调用 DSH 原生 SessionTitleService.refresh，解除手动标题锁定并重新生成）。
-    disposers.push(registerRoute({
+    // Resolve the card's session, including cold branches, without switching the active chat.
+    for (const manual of [false, true]) disposers.push(registerRoute({
       kind: 'exact',
-      path: '/archived-sessions/refresh-title',
+      path: manual ? '/archived-sessions/rename-title' : '/archived-sessions/refresh-title',
       handler: async (req, res) => {
         try {
+          if (req.method && req.method !== 'POST') return json(res, { ok: false, error: '请使用 POST' }, 405)
           const body = await readJsonBody(req)
           const sid = body && typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
           if (!sid) return json(res, { ok: false, code: 'bad-request', error: '缺少 sessionId' }, 400)
+          const title = typeof body.title === 'string' ? body.title.trim() : ''
+          if (manual && !title) return json(res, { ok: false, code: 'bad-request', error: '标题不能为空' }, 400)
           const titlesSvc = typeof ctx.get === 'function' ? ctx.get('sessionTitle') : ctx.sessionTitle
-          if (!titlesSvc || typeof titlesSvc.refresh !== 'function') {
-            return json(res, { ok: false, code: 'unavailable', error: '当前环境暂不支持重新生成会话标题' }, 409)
+          if (typeof titlesSvc?.[manual ? 'rename' : 'refresh'] !== 'function') {
+            return json(res, { ok: false, code: 'unavailable', error: '当前环境暂不支持此标题操作' }, 409)
           }
           requireSessionId(sid)
           const live = ctx.get('sessions')?.get?.(sid)
           const resolved = live ? null : await ctx.get('sessionController')?.resolveAgent?.(sid)
           if (resolved?.error) throw resolved.error
           const session = live ?? resolved?.agent?.session
-          if (!session) return json(res, { ok: false, code: 'not-live', error: '会话未加载，无法重新生成标题' }, 404)
-          const accepted = await titlesSvc.refresh(session)
+          if (session?.id !== sid) return json(res, { ok: false, code: 'not-live', error: '会话未加载，无法修改标题' }, 404)
+          const accepted = manual ? await titlesSvc.rename(session, title) : await titlesSvc.refresh(session)
           if (!accepted || !accepted.title) {
             return json(res, { ok: false, code: 'no-input', error: '当前会话暂无可用于生成标题的对话内容' }, 409)
           }
@@ -2998,7 +3003,10 @@ export function apply(ctx) {
             seq: accepted.eventSeq ?? null,
           })
         } catch (e) {
-          json(res, { ok: false, code: 'refresh-failed', error: (e && e.message) || String(e) }, 500)
+          if (!manual && e?.message?.includes('no logged request route is available')) {
+            return json(res, { ok: false, code: 'no-title-model', error: '此会话没有可用的标题模型，请配置模型或手动重命名' }, 409)
+          }
+          json(res, { ok: false, code: manual ? 'rename-failed' : 'refresh-failed', error: (e && e.message) || String(e) }, 500)
         }
       },
     }))

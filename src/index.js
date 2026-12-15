@@ -30,8 +30,13 @@ export function apply(ctx) {
   })
   ctx.inject(coordinationServices, applyCoordination)
   ctx.inject(projectServices, (services) => applyProjects(services, moves))
-  ctx.inject(messageEditServices, applyMessageEdit)
-  ctx.inject(compactionServices, applyCompaction)
+  // Both features project the same session history. Keep a single deriveMessages wrapper.
+  const projection = {}
+  ctx.inject(messageEditServices, scope => {
+    projection.sync = applyMessageEdit(scope, projection).syncSessionState
+    scope.effect(() => () => { delete projection.sync })
+  })
+  ctx.inject(compactionServices, scope => applyCompaction(scope, projection))
   ctx.inject(diagramsServices, applyDiagrams)
   ctx.inject(updaterServices, applyUpdater)
 }

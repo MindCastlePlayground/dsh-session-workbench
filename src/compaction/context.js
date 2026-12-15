@@ -2,6 +2,7 @@ import { importSessionTransfer } from '../manager/session-transfer.js'
 import { computeTreeView, isSeqHidden, rebuildEditTree } from '../message-edit/tree.js'
 import { compressionHistory } from './history.js'
 import { contextTurns, trimmedTransfer } from './trim.js'
+import { toolRequest } from './tool-context.js'
 
 const LIMIT = 8000
 function invalid(message, status = 400) {
@@ -51,7 +52,7 @@ export function contextPins(db) {
   }
 }
 
-export function registerContextTools(ctx, pins) {
+export function registerContextTools(ctx, pins, projection = {}) {
   let supported = false
   // The prompt registry is shared by agents. Resolve each session at request time.
   ctx.inject(['systemPrompt'], scope => {
@@ -62,7 +63,10 @@ export function registerContextTools(ctx, pins) {
     supported = true
     scope.effect(() => () => { supported = false })
   })
-  ctx.on('dswb/session-purged', sid => pins.clear(sid))
+  ctx.on('dswb/session-purged', sid => {
+    pins.clear(sid)
+    projection.tools?.clear(sid)
+  })
 
   async function handler(req, res) {
     function send(status, value) {
@@ -76,12 +80,17 @@ export function registerContextTools(ctx, pins) {
       req.setEncoding('utf8')
       for await (const chunk of req) {
         input += chunk
-        if (input.length > 65536) invalid('所选轮次过多', 413)
+        // Two edited fields of 32,000 characters can each contain JSON escapes.
+        if (input.length > 400000) invalid('请求过大，请分批处理', 413)
       }
-      const { sessionId: sid, action, seq, selected } = JSON.parse(input) ?? {}
+      const body = JSON.parse(input) ?? {}
+      const { sessionId: sid, action, seq, selected } = body
       if (typeof sid !== 'string' || !sid) invalid('缺少会话')
       const session = ctx.sessions.get(sid)
       if (!session || session.header.origin === 'subagent') invalid('请在已打开的主会话中使用此功能', 404)
+      if (['tools', 'tool-detail', 'tool-update'].includes(action)) {
+        return send(200, toolRequest(session, body, projection, ctx.agents?.get(sid)))
+      }
       if (!['list', 'history', 'detail', 'pin', 'unpin', 'trim', 'pins'].includes(action)) invalid('未知操作')
       if (['pin', 'unpin', 'detail'].includes(action) && (!Number.isSafeInteger(seq) || seq < 0)) invalid('消息编号无效')
       const state = events => ({ ...pins.visible(session, events), supported, limit: LIMIT })

@@ -32,10 +32,10 @@ const MESSAGE_EDIT_CSS = `
 [${CARD_MOUNT_ATTR}]{display:flex;flex-direction:column;align-items:flex-end;width:100%;margin-top:4px;box-sizing:border-box}
 [${CARD_MOUNT_ATTR}]:empty{display:none}
 [${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]){display:flex;justify-content:flex-end;align-items:center;width:100%;margin-top:4px;box-sizing:border-box}
-[${MOUNT_ATTR}][${INLINE_ATTR}="1"]{display:inline-flex;align-items:center;gap:2px;flex:none;vertical-align:middle}
-.dswb-me-bar{display:inline-flex;align-items:center;gap:2px;min-height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)))}
-.dswb-me-edit-btn{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;width:var(--dswb-native-btn-w,calc(28px + var(--dsh-content-font-delta,0px)));height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)));padding:6px;border:none;border-radius:var(--dswb-native-btn-r,var(--dsw-radius-sm,8px));background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,#8b95a7));font:inherit;line-height:1;cursor:pointer;transition:opacity .14s ease,background-color .14s ease,color .14s ease}
-.dswb-me-edit-btn svg{width:15px;height:15px;display:block;flex:none}
+[${MOUNT_ATTR}][${INLINE_ATTR}="1"]{display:inline-flex;align-items:center;align-self:center;gap:2px;flex:none;height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)));margin:0;padding:0;line-height:0;vertical-align:var(--dswb-native-v-align,middle)}
+.dswb-me-bar{display:inline-flex;align-items:center;gap:2px;height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)));margin:0;padding:0;line-height:0}
+.dswb-me-edit-btn{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;width:var(--dswb-native-btn-w,calc(28px + var(--dsh-content-font-delta,0px)));height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)));margin:0;padding:var(--dswb-native-btn-p,6px);border:none;border-radius:var(--dswb-native-btn-r,var(--dsw-radius-sm,8px));background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,#8b95a7));font:inherit;line-height:0;vertical-align:middle;cursor:pointer;transition:opacity .14s ease,background-color .14s ease,color .14s ease}
+.dswb-me-edit-btn svg{width:var(--dswb-native-icon-size,15px);height:var(--dswb-native-icon-size,15px);min-width:var(--dswb-native-icon-size,15px);min-height:var(--dswb-native-icon-size,15px);display:block;flex:none}
 @media (hover:hover){.dswb-me-edit-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-secondary,var(--dsw-alias-label-primary,inherit))}}
 .dswb-me-edit-btn:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.18)));color:var(--dsw-alias-label-primary,inherit)}
 .dswb-me-edit-btn:disabled{opacity:.4;cursor:default}
@@ -46,8 +46,9 @@ const MESSAGE_EDIT_CSS = `
 [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"] .dswb-me-edit-btn{opacity:0;pointer-events:none;transition:opacity .14s ease}
 [data-chat-node-key]:hover [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[data-chat-node-key]:focus-within [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[data-chat-flow-key]:hover [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[data-chat-flow-key]:focus-within [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"]:hover > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"]:focus-within > :not([${MOUNT_ATTR}]),[data-chat-node-key]:hover [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[data-chat-node-key]:focus-within [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[data-chat-flow-key]:hover [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[data-chat-flow-key]:focus-within [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[${HAS_VER_ATTR}="1"]:hover .dswb-me-edit-btn,[${HAS_VER_ATTR}="1"]:focus-within .dswb-me-edit-btn{opacity:1;pointer-events:auto}
 @media (hover:none){[${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,[${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"] .dswb-me-edit-btn{opacity:.85;pointer-events:auto}}
-.dswb-me-ver{display:inline-flex;align-items:center;gap:0;height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)));padding:0;border:none;border-radius:var(--dswb-native-btn-r,var(--dsw-radius-sm,8px));background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,#8b95a7));font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;user-select:none}
-.dswb-me-ver-btn{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:calc(var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px))) - 4px);padding:0;border:none;border-radius:var(--dsw-radius-xs,6px);background:transparent;color:inherit;font:inherit;line-height:1;cursor:pointer;transition:background-color .14s ease,color .14s ease,opacity .14s ease}
+.dswb-me-ver{display:inline-flex;align-items:center;gap:0;height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)));padding:0;border:none;border-radius:var(--dswb-native-btn-r,var(--dsw-radius-sm,8px));background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,#8b95a7));font-size:11.5px;font-weight:500;line-height:1;font-variant-numeric:tabular-nums;user-select:none}
+.dswb-me-ver-btn{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:calc(var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px))) - 4px);padding:0;border:none;border-radius:var(--dsw-radius-xs,6px);background:transparent;color:inherit;font:inherit;line-height:0;cursor:pointer;transition:background-color .14s ease,color .14s ease,opacity .14s ease}
+.dswb-me-ver-btn svg{width:13px;height:13px;display:block;flex:none}
 @media (hover:hover){.dswb-me-ver-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-secondary,var(--dsw-alias-label-primary,inherit))}}
 .dswb-me-ver-btn:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.18)));color:var(--dsw-alias-label-primary,inherit)}
 .dswb-me-ver-btn:disabled{opacity:.4;cursor:default}
@@ -271,14 +272,39 @@ function mirrorNativeButtonMetrics(copyBtn, mountEl) {
     const w = parseFloat(cs.width)
     const h = parseFloat(cs.height)
     if (Number.isFinite(w) && w >= 20 && w <= 36) {
-      mountEl.style.setProperty('--dswb-native-btn-w', `${Math.round(w)}px`)
+      mountEl.style.setProperty('--dswb-native-btn-w', `${Number(w.toFixed(2))}px`)
     }
     if (Number.isFinite(h) && h >= 20 && h <= 36) {
-      mountEl.style.setProperty('--dswb-native-btn-h', `${Math.round(h)}px`)
+      mountEl.style.setProperty('--dswb-native-btn-h', `${Number(h.toFixed(2))}px`)
     }
     const r = parseFloat(cs.borderRadius)
-    if (Number.isFinite(r) && r >= 2 && r <= 12) {
-      mountEl.style.setProperty('--dswb-native-btn-r', `${Math.round(r)}px`)
+    if (Number.isFinite(r) && r >= 2 && r <= 14) {
+      mountEl.style.setProperty('--dswb-native-btn-r', `${Number(r.toFixed(2))}px`)
+    }
+    const pt = parseFloat(cs.paddingTop)
+    const pr = parseFloat(cs.paddingRight)
+    const pb = parseFloat(cs.paddingBottom)
+    const pl = parseFloat(cs.paddingLeft)
+    if ([pt, pr, pb, pl].every((v) => Number.isFinite(v) && v >= 0 && v <= 14)) {
+      const pVal = (pt === pr && pt === pb && pt === pl)
+        ? `${Number(pt.toFixed(2))}px`
+        : `${Number(pt.toFixed(2))}px ${Number(pr.toFixed(2))}px ${Number(pb.toFixed(2))}px ${Number(pl.toFixed(2))}px`
+      mountEl.style.setProperty('--dswb-native-btn-p', pVal)
+    } else {
+      mountEl.style.removeProperty('--dswb-native-btn-p')
+    }
+    if (cs.verticalAlign && cs.verticalAlign !== 'baseline') {
+      mountEl.style.setProperty('--dswb-native-v-align', cs.verticalAlign)
+    } else {
+      mountEl.style.removeProperty('--dswb-native-v-align')
+    }
+    const nativeSvg = copyBtn.querySelector('svg')
+    if (nativeSvg) {
+      const svgCs = window.getComputedStyle(nativeSvg)
+      const sw = parseFloat(svgCs.width)
+      if (Number.isFinite(sw) && sw >= 13 && sw <= 18) {
+        mountEl.style.setProperty('--dswb-native-icon-size', `${Number(sw.toFixed(2))}px`)
+      }
     }
   } catch { /* ignore */ }
 }
@@ -329,14 +355,15 @@ function ensureStyleTag() {
 
 function PencilIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
       <path
-        d="M11.2 2.4a1.55 1.55 0 0 1 2.2 0l.2.2a1.55 1.55 0 0 1 0 2.2l-7.2 7.2-2.9.65.65-2.9 7.05-7.35Z"
+        d="M11.1 2.6a1.63 1.63 0 0 1 2.3 2.3L5.3 13l-3.15.85L3 10.7 11.1 2.6Z"
         stroke="currentColor"
         strokeWidth="1.4"
+        strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <path d="M9.8 3.8 12.2 6.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      <path d="M9.7 4 12 6.3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   )
 }
@@ -344,7 +371,7 @@ function PencilIcon() {
 function ChevronLeftIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-      <path d="M9.75 4.25 6 8l3.75 3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M9.875 4.25 6.125 8l3.75 3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
@@ -352,7 +379,7 @@ function ChevronLeftIcon() {
 function ChevronRightIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-      <path d="M6.25 4.25 10 8l-3.75 3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M6.125 4.25 9.875 8l-3.75 3.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
@@ -552,6 +579,7 @@ function MessageEditController(props) {
   const nodes = useChat ? useChat((s) => (s ? s.nodes : null)) : null
 
   const [hiddenRanges, setHiddenRanges] = useState([])
+  const [hiddenTurns, setHiddenTurns] = useState([])
   const [switchers, setSwitchers] = useState([])
   const [running, setRunning] = useState(false)
   const [editing, setEditing] = useState(null) // { key, seq }
@@ -564,22 +592,30 @@ function MessageEditController(props) {
   const [portalTargets, setPortalTargets] = useState([]) // [{ key, mountEl, rowInfo }]
 
   const reqSeqRef = useRef(0)
-  const needsResyncRef = useRef(false)
+  const sessionRef = useRef(sid)
+  sessionRef.current = sid
+
+  const applyVersionState = useCallback((data) => {
+    if (String(data.sessionId) !== sessionRef.current) return
+    ++reqSeqRef.current
+    setHiddenRanges(Array.isArray(data.hiddenRanges) ? data.hiddenRanges : [])
+    setHiddenTurns(Array.isArray(data.hiddenTurns) ? data.hiddenTurns : [])
+    setSwitchers(Array.isArray(data.switchers) ? data.switchers : [])
+    setRunning(Boolean(data.running))
+  }, [])
 
   useEffect(() => ensureStyleTag(), [])
 
   const fetchState = useCallback(async (sessionId) => {
-    if (!sessionId) return
+    if (!sessionId || sessionId !== sessionRef.current) return
     const reqId = ++reqSeqRef.current
     try {
       const res = await fetch(`${API_BASE}/state?sessionId=${encodeURIComponent(sessionId)}`)
       const data = await res.json().catch(() => null)
       if (reqId !== reqSeqRef.current || !data || data.ok !== true) return
-      setHiddenRanges(Array.isArray(data.hiddenRanges) ? data.hiddenRanges : [])
-      setSwitchers(Array.isArray(data.switchers) ? data.switchers : [])
-      setRunning(Boolean(data.running))
+      applyVersionState(data)
     } catch { /* ignore transient network errors */ }
-  }, [])
+  }, [applyVersionState])
 
   // Reset & load state when switching sessions.
   useEffect(() => {
@@ -590,11 +626,12 @@ function MessageEditController(props) {
     setModifiedFiles([])
     setEditAttachments([])
     setHiddenRanges([])
+    setHiddenTurns([])
     setSwitchers([])
     cleanupDomArtifacts()
     if (!sid) return undefined
-    fetchState(sid)
     return () => {
+      ++reqSeqRef.current
       cleanupDomArtifacts()
     }
   }, [sid, fetchState])
@@ -604,15 +641,18 @@ function MessageEditController(props) {
     return order.map((k) => extractClientNodeInfo(getNode(nodes, k), k))
   }, [order, nodes])
 
-  // If a newly submitted edit version hasn't bound its userMsgSeq yet, re-sync once new rows arrive.
+  // A cold chat may mount before its session has been attached to the host.
+  const hasRows = rowInfos.length > 0
   useEffect(() => {
-    if (!sid || rowInfos.length === 0) return
-    const hasUnbound = switchers.some((s) => s.userMsgSeq === null)
-    if (hasUnbound || needsResyncRef.current) {
-      needsResyncRef.current = false
-      fetchState(sid)
-    }
-  }, [sid, rowInfos.length, switchers, fetchState])
+    if (sid && hasRows) fetchState(sid)
+  }, [sid, hasRows, fetchState])
+
+  const unbound = switchers.some((s) => s.userMsgSeq === null)
+  useEffect(() => {
+    if (!sid || !unbound) return
+    const timer = setTimeout(() => fetchState(sid), 200)
+    return () => clearTimeout(timer)
+  }, [sid, rowInfos.length, unbound, fetchState])
 
   // Apply DOM visibility, dimming, and mount portal anchors on visible real user rows.
   useLayoutEffect(() => {
@@ -627,20 +667,27 @@ function MessageEditController(props) {
       const nextTargets = []
       const liveMounts = new Set()
       const liveCardMounts = new Set()
+      const hiddenRows = new Set()
+      // Interrupted steps and tool groups can retain DOM seats without a current node.
+      if (hiddenTurns.length) {
+        const turns = new Set(hiddenTurns.map(String))
+        for (const row of document.querySelectorAll('[data-chat-flow] [data-chat-turn]')) {
+          if (turns.has(row.dataset.chatTurn)) hiddenRows.add(row)
+        }
+      }
 
       for (let i = 0; i < rowInfos.length; i++) {
         const info = rowInfos[i]
         const rowEl = findMainChatRow(info.key)
         if (!rowEl) continue
 
-        if (hiddenFlags[i]) {
-          rowEl.setAttribute(HIDDEN_ATTR, '1')
+        if (hiddenFlags[i] || hiddenRows.has(rowEl)) {
+          hiddenRows.add(rowEl)
           rowEl.removeAttribute(DIM_ATTR)
           rowEl.removeAttribute(EDITING_ATTR)
           continue
         }
 
-        rowEl.removeAttribute(HIDDEN_ATTR)
         if (editingIndex >= 0 && i > editingIndex) {
           rowEl.setAttribute(DIM_ATTR, '1')
         } else {
@@ -700,6 +747,10 @@ function MessageEditController(props) {
         }
       }
 
+      for (const row of hiddenRows) row.setAttribute(HIDDEN_ATTR, '1')
+      for (const row of document.querySelectorAll(`[${HIDDEN_ATTR}]`)) {
+        if (!hiddenRows.has(row)) row.removeAttribute(HIDDEN_ATTR)
+      }
       // Remove stale mounts from rows no longer active.
       document.querySelectorAll(`[${MOUNT_ATTR}]`).forEach((el) => {
         if (!liveMounts.has(el)) el.remove()
@@ -727,7 +778,7 @@ function MessageEditController(props) {
       if (timer) clearTimeout(timer)
       if (obs) obs.disconnect()
     }
-  }, [sid, rowInfos, hiddenRanges, switchers, editing])
+  }, [sid, rowInfos, hiddenRanges, hiddenTurns, switchers, editing])
 
   const handleStartEdit = useCallback(async (rowInfo) => {
     if (!sid || !rowInfo || !Number.isSafeInteger(rowInfo.seq)) return
@@ -789,20 +840,16 @@ function MessageEditController(props) {
         setError((data && data.error) || `重发失败 (HTTP ${res.status})`)
         return
       }
-      setHiddenRanges(Array.isArray(data.hiddenRanges) ? data.hiddenRanges : [])
-      setSwitchers(Array.isArray(data.switchers) ? data.switchers : [])
-      setRunning(true)
+      applyVersionState(data)
       setEditing(null)
       setModifiedFiles([])
       setEditAttachments([])
-      needsResyncRef.current = true
-      setTimeout(() => fetchState(sid), 400)
     } catch (err) {
       setError(String(err?.message || err || '重发失败'))
     } finally {
       setSubmitting(false)
     }
-  }, [sid, editing, submitting, editDraft, editAttachments, fetchState])
+  }, [sid, editing, submitting, editDraft, editAttachments, applyVersionState])
 
   const handleSwitchVersion = useCallback(async (branchPointId, targetVersionId) => {
     if (!sid || switching) return
@@ -817,14 +864,12 @@ function MessageEditController(props) {
       })
       const data = await res.json().catch(() => null)
       if (res.ok && data && data.ok === true) {
-        setHiddenRanges(Array.isArray(data.hiddenRanges) ? data.hiddenRanges : [])
-        setSwitchers(Array.isArray(data.switchers) ? data.switchers : [])
-        setRunning(Boolean(data.running))
+        applyVersionState(data)
       }
     } finally {
       setSwitching(false)
     }
-  }, [sid, switching])
+  }, [sid, switching, applyVersionState])
 
   return (
     <>

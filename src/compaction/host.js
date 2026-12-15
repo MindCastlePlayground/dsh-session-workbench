@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { registerRecall } from './recall.js'
 import { summarize } from './summary.js'
 import { contextPins, registerContextTools } from './context.js'
+import { toolEditStore } from './tool-context.js'
 
 export const compactionServices = ['agents', 'webServer', 'sessions', 'tools', 'llm', 'tokenMeter']
 const modes = new Set(['native', 'focus', 'anchored', 'extract'])
@@ -26,6 +27,7 @@ export function preferences(path) {
   const save = db.prepare('INSERT INTO choices(sid,changed,algorithm,recall) VALUES(?,?,?,?)')
   return {
     pins: contextPins(db),
+    tools: toolEditStore(db),
     get(header) {
       if (!header || header.origin === 'subagent') return native
       const row = own.get(header.id) ?? initial.get(header.createdAt ?? 0)
@@ -89,17 +91,20 @@ export function installEngine(engine, get) {
     })
 }
 
-export function applyCompaction(ctx) {
+export function applyCompaction(ctx, projection = {}) {
   const folder =
     process.env.DSH_SESSIONS_MANAGER_STAR_DIR ||
     join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'sessions-manager')
   mkdirSync(folder, { recursive: true })
   const store = preferences(join(folder, 'compaction.sqlite'))
+  projection.tools = store.tools
+  ctx.effect(() => () => { delete projection.tools })
   ctx.effect(() => () => store.close(), 'workbench: compression preferences')
   // Web and Desktop share one engine per preset revision, unlike a flat host.
   const mounted = new Map()
   function attach(agent) {
     if (!agent || agent.session.header.origin === 'subagent') return false
+    projection.sync?.(agent.session)
     const engine = ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction')
     if (!engine) return false
     if (!mounted.has(engine)) {
@@ -132,7 +137,7 @@ export function applyCompaction(ctx) {
     'workbench: compaction hooks',
   )
   registerRecall(ctx, store.get)
-  registerContextTools(ctx, store.pins)
+  registerContextTools(ctx, store.pins, projection)
   async function handler(req, res) {
     const send = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })

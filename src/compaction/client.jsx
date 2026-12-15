@@ -255,6 +255,7 @@ function Picker({ sessionId, run, ctx }) {
             )}
             <hr />
             <button role="menuitem" onClick={() => show('pins')}><span>固定上下文</span><span aria-hidden="true">›</span></button>
+            <button role="menuitem" onClick={() => show('tools')}><span>工具调用</span><span aria-hidden="true">›</span></button>
             <button role="menuitem" onClick={() => show('history')}><span>压缩历史</span><span aria-hidden="true">›</span></button>
             <button role="menuitem" onClick={() => show('trim')}><span>裁剪上下文</span><span aria-hidden="true">›</span></button>
             <hr />

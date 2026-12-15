@@ -42,14 +42,16 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
    background/color 绘制弹层），即使 color-scheme 判定被扩展或环境干扰，
    暗色下也不会出现白底配浅色文字的不可读组合。 */
 .archv option{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
-.archv{--dsm-radius-tag:9px;--dsm-radius-ctl:9px;--dsm-radius-sheet:10px;--dsm-radius-card:12px;display:flex;flex-direction:column;gap:4px;max-width:800px;padding:8px 2px 28px}
-.archv-head{display:flex;align-items:center;gap:10px;margin:0 0 2px}
-.archv-title{font-size:16px;font-weight:650;color:var(--dsw-alias-label-primary);letter-spacing:-0.01em;margin:0}
-.archv-stamp{font-size:11px;font-weight:500;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;padding:2px 8px;white-space:nowrap;cursor:pointer;transition:color .15s ease,border-color .15s ease}
-@media (hover:hover){.archv-stamp:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l3)}}
-.archv-count{font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:999px;padding:1px 8px;flex:none}
-.archv-sub{font-size:12px;line-height:1.55;color:var(--dsw-alias-label-tertiary);margin:0 0 12px;max-width:64ch}
-.archv-err{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);border-radius:var(--dsm-radius-sheet);color:var(--dsw-alias-state-error-primary);font-size:12px;margin-bottom:10px}
+.archv{--dsm-radius-tag:6px;--dsm-radius-ctl:8px;--dsm-radius-sheet:10px;--dsm-radius-card:12px;box-sizing:border-box;width:100%;min-width:0;max-width:820px;container-type:inline-size;container-name:archv;display:flex;flex-direction:column;gap:0;padding:8px 4px 32px;color:var(--dsw-alias-label-primary)}
+.archv-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 6px}
+.archv-head>.dswb-upd-btn{margin-left:auto}
+.archv-title{font-size:16px;font-weight:650;line-height:22px;color:var(--dsw-alias-label-primary);letter-spacing:-0.015em;margin:0}
+.archv-stamp{box-sizing:border-box;display:inline-flex;align-items:center;height:22px;font-size:11px;font-weight:500;line-height:1;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary);background:transparent;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);border-radius:999px;padding:0 8px;white-space:nowrap;cursor:pointer;transition:color .14s ease,box-shadow .14s ease,background-color .14s ease}
+@media (hover:hover){.archv-stamp:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3)}}
+.archv-count{box-sizing:border-box;display:inline-flex;align-items:center;height:22px;font-size:11px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);border-radius:999px;padding:0 8px;flex:none}
+.archv-sub{font-size:12px;line-height:1.55;color:var(--dsw-alias-label-tertiary);margin:0 0 14px;max-width:68ch}
+.archv>.mv-sheet{margin-top:0;margin-bottom:12px}
+.archv-err{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);border-radius:var(--dsm-radius-sheet);color:var(--dsw-alias-state-error-primary);font-size:12px;margin-bottom:12px}
 .archv-errretry{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;padding:0 10px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,transparent);background:transparent;color:inherit;border-radius:var(--dsw-radius-sm,8px);font:inherit;font-size:12px;line-height:18px;font-weight:500;cursor:pointer;flex:none;white-space:nowrap;transition:background-color .14s ease,color .14s ease}
 @media (hover:hover){.archv-errretry:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent)}}
 .archv-errretry:active:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 18%,transparent)}
@@ -60,89 +62,111 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 .dsm-pending-item{display:flex;flex-direction:column;gap:4px;padding:6px 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dsm-pending-item:last-child{border-bottom:none}
 .dsm-pending-err{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:7px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 7%,transparent);color:var(--dsw-alias-state-error-primary);font-size:11.5px;line-height:1.45}
-.sess-fwrap{margin:0 0 12px}
-.sess-filter{display:flex;align-items:center;gap:6px}
-/* 低频分类（已收藏/空白/回收站）横向收纳：默认 max-width:0 隐藏，点按箭头
-   （sess-fmore-open）或低频分类处于选中态（sess-fsec-on）时向右展开；
-   max-width 过渡做横向滑出动画，overflow 裁剪回缩过程。 */
-.sess-fmore{display:inline-flex;align-items:center;gap:6px;max-width:0;opacity:0;overflow:hidden;white-space:nowrap;transform:translateX(-8px);visibility:hidden;transition:max-width .22s ease,opacity .18s ease,transform .22s ease,visibility 0s .22s}
-.sess-fwrap.sess-fmore-open .sess-fmore,.sess-fwrap.sess-fsec-on .sess-fmore{max-width:30em;opacity:1;transform:none;visibility:visible;transition:max-width .22s ease,opacity .18s ease,transform .22s ease}
-.sess-farrow{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:none;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;flex:none;padding:0;opacity:0;pointer-events:none;transition:opacity .18s ease,color .18s ease}
-/* 箭头默认紧跟三个主 tab 右边（悬停筛选行才浮现）；展开组撑开后把它推到
-   行尾。无外圈底色，只渲染 svg 本体。隐藏态用 pointer-events:none 挡住
-   误点；展开态（含选中低频分类的兜底）常驻——收起入口不能消失。 */
-.sess-fwrap:hover .sess-farrow,.sess-fwrap.sess-fmore-open .sess-farrow,.sess-fwrap.sess-fsec-on .sess-farrow{opacity:1;pointer-events:auto}
-@media (hover:hover){.sess-farrow:hover{color:var(--dsw-alias-label-primary)}}
-.sess-farrow svg{display:block;transition:transform .22s ease}
+.sess-fwrap{margin:0 0 10px;display:flex;align-items:center}
+.sess-filter{display:inline-flex;align-items:center;flex-wrap:wrap;gap:3px;max-width:100%;padding:3px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-1);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2)}
+/* 低频分类（已收藏/空白/回收站）横向收纳：默认 max-width:0 + max-height:0 隐藏
+   （避免窄屏换行撑高分段容器），点按箭头（sess-fmore-open）或低频分类处于
+   选中态（sess-fsec-on）时展开；overflow 裁剪回缩过程。 */
+.sess-fmore{display:inline-flex;align-items:center;gap:0;max-width:0;max-height:0;opacity:0;overflow:hidden;white-space:nowrap;transform:translateX(-6px);visibility:hidden;pointer-events:none;transition:max-width .22s cubic-bezier(.16,1,.3,1),max-height .22s cubic-bezier(.16,1,.3,1),opacity .18s ease,transform .22s cubic-bezier(.16,1,.3,1),visibility 0s .22s}
+.sess-fwrap.sess-fmore-open .sess-fmore,.sess-fwrap.sess-fsec-on .sess-fmore{max-width:36em;max-height:8em;gap:3px;opacity:1;transform:none;visibility:visible;pointer-events:auto;transition:max-width .22s cubic-bezier(.16,1,.3,1),max-height .22s cubic-bezier(.16,1,.3,1),opacity .18s ease,transform .22s cubic-bezier(.16,1,.3,1)}
+.sess-farrow{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:7px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;flex:none;padding:0;opacity:.78;pointer-events:auto;transition:opacity .16s ease,color .16s ease,background-color .16s ease}
+.sess-fwrap:hover .sess-farrow,.sess-fwrap:focus-within .sess-farrow,.sess-fwrap.sess-fmore-open .sess-farrow,.sess-fwrap.sess-fsec-on .sess-farrow{opacity:1}
+@media (hover:hover){.sess-farrow:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}}
+.sess-farrow:active{background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}
+.sess-farrow svg{display:block;transition:transform .22s cubic-bezier(.16,1,.3,1)}
 .sess-fwrap.sess-fmore-open .sess-farrow svg,.sess-fwrap.sess-fsec-on .sess-farrow svg{transform:rotate(180deg)}
-.sess-fbtn{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;padding:0 12px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);border-radius:999px;font:inherit;font-size:12px;line-height:18px;font-weight:500;cursor:pointer;transition:background-color .14s ease,color .14s ease}
+.sess-fbtn{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;min-height:28px;padding:0 11px;border:none;box-shadow:none;background:transparent;color:var(--dsw-alias-label-secondary);border-radius:7px;font:inherit;font-size:12px;line-height:18px;font-weight:500;font-variant-numeric:tabular-nums;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,color .14s ease,box-shadow .14s ease}
 @media (hover:hover){.sess-fbtn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .sess-fbtn:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}
 .sess-fbtn:disabled{opacity:.4;cursor:default}
-.sess-fbtn-on{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3)}
-.sess-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:0 0 8px}
+.sess-fbtn-on{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-weight:600;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3),0 1px 2px rgb(0 0 0/.08)}
+@media (hover:hover){.sess-fbtn-on:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}}
+.archv .maint-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 12px;padding:6px 8px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-1);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l1)}
+.archv .maint-bar .archv-btn{min-height:28px;height:28px;padding:0 9px;font-size:12px}
+.archv .maint-bar .archv-btn[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover));color:var(--dsw-alias-label-primary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l4)}
+.dsm-maint-ico{flex:none;color:var(--dsw-alias-label-tertiary);transition:color .14s ease}
+@media (hover:hover){.archv .maint-bar .archv-btn:hover:not(:disabled) .dsm-maint-ico{color:var(--dsw-alias-label-primary)}}
+.archv .maint-bar .archv-btn[aria-expanded="true"] .dsm-maint-ico{color:var(--dsw-alias-label-primary)}
+.archv .maint-bar .archv-go .dsm-maint-ico{color:var(--dsw-alias-state-business-primary)}
+.archv .maint-note{font-size:11px;color:var(--dsw-alias-label-tertiary);margin-left:auto;padding-right:4px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dsm-toolbar{box-sizing:border-box;min-width:0;max-width:100%;display:flex;flex-direction:column;gap:8px;padding:10px 12px;margin:0 0 10px;border-radius:var(--dsw-radius-lg,12px);background:var(--dsw-alias-bg-layer-1);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2)}
+.sess-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;min-width:0;margin:0}
 .sess-tools-4{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}
-/* T4 起搜索行有 5 个字段（搜索/工作区/标签/排序/分组）：固定 5 列 + minmax(0,1fr)
-   一行排满——auto-fit(minmax(124px,…)) 在面板宽度不足 5×124+gap 时会把最后
-   一列挤到第二行（分组孤行）。minmax(0,1fr) 允许列均分收缩，select/input
-   各自截断；<640px 仍由下方断点收成单列。 */
-.sess-tools-5{grid-template-columns:repeat(5,minmax(0,1fr))}
-.dsm-kids{display:flex;flex-direction:column;gap:6px;margin:10px 0 2px;margin-left:43px;padding-left:10px;border-left:2px solid var(--dsw-alias-border-l3)}
+/* 搜索占主宽（minmax(190px,2fr)），其余 4 个等高筛选/排序/分组控件均分。 */
+.sess-tools-5{grid-template-columns:minmax(190px,2fr) repeat(4,minmax(100px,1fr))}
+.dsm-kids{display:flex;flex-direction:column;gap:4px;margin:8px 0 2px 34px;padding-left:12px;border-left:1.5px solid var(--dsw-alias-border-l2)}
 .dsm-kid .dsm-kids{margin-left:8px;margin-top:6px}
-.dsm-kids-toggle{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;min-height:22px;padding:0 9px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-business-primary) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent);color:var(--dsw-alias-state-business-primary);border-radius:var(--dsm-radius-tag);font:inherit;font-size:11px;font-weight:500;cursor:pointer;flex:none;white-space:nowrap;transition:background-color .14s ease}
+.dsm-kids-toggle{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;height:20px;min-height:20px;padding:0 7px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-business-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent);color:var(--dsw-alias-state-business-primary);border-radius:var(--dsm-radius-tag);font:inherit;font-size:11px;line-height:18px;font-weight:500;cursor:pointer;flex:none;white-space:nowrap;transition:background-color .14s ease}
 @media (hover:hover){.dsm-kids-toggle:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}}
 .dsm-kids-toggle:active{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 24%,transparent)}
-.dsm-src-head{display:flex;align-items:center;gap:8px;padding:5px 9px;border:1px dashed var(--dsw-alias-border-l3);border-radius:var(--dsm-radius-ctl);font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dsm-src-head{display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px dashed var(--dsw-alias-border-l3);border-radius:var(--dsm-radius-card);background:var(--dsw-alias-bg-layer-1);font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dsm-src-head .dsm-src-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsm-kid{display:flex;flex-direction:column;gap:6px;min-width:0}
-.dsm-kid-row{display:flex;align-items:center;gap:8px;min-width:0}
+.dsm-kid{display:flex;flex-direction:column;gap:4px;min-width:0}
+.dsm-kid-row{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 6px;border-radius:var(--dsw-radius-sm,8px);transition:background-color .12s ease}
+@media (hover:hover){.dsm-kid-row:hover{background:var(--dsw-alias-interactive-bg-hover)}}
 .dsm-kid-name{flex:1 1 auto;min-width:0;font-size:12px;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsm-kid-meta{font-size:11px;color:var(--dsw-alias-label-tertiary);flex:none;white-space:nowrap}
+.dsm-kid-meta{font-size:11px;color:var(--dsw-alias-label-tertiary);flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
 .dsm-kid-acts{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 .dsm-kid-acts .archv-btn{min-height:26px;padding:0 9px;font-size:11px;line-height:16px}
-.sess-field{display:flex;flex-direction:column;gap:5px;min-width:0}
-.sess-field label{font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary)}
-.sess-field input,.sess-field select{box-sizing:border-box;width:100%;min-height:36px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px}
-.sess-tools .sess-field .archv-btn{min-height:36px;padding:0 14px;font-size:14px;line-height:22px;border-radius:var(--dsw-radius-md,10px)}
-.sess-results{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--dsw-alias-label-tertiary);margin:0 0 4px}
+.sess-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.sess-field label{font-size:11px;font-weight:500;line-height:15px;color:var(--dsw-alias-label-tertiary)}
+.sess-search-wrap,.sess-select-wrap{position:relative;display:flex;align-items:center;min-width:0;width:100%}
+.sess-search-ico{position:absolute;left:10px;display:inline-flex;color:var(--dsw-alias-label-tertiary);pointer-events:none}
+.sess-select-chev{position:absolute;right:8px;display:inline-flex;color:var(--dsw-alias-label-tertiary);pointer-events:none}
+.sess-field input,.sess-field select{box-sizing:border-box;width:100%;min-width:0;max-width:100%;height:34px;min-height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;overflow:hidden;text-overflow:ellipsis;transition:border-color .14s ease,background-color .14s ease}
+.sess-field .sess-search-wrap input{padding-left:30px}
+.sess-field select{appearance:none;-webkit-appearance:none;padding-right:26px;cursor:pointer}
+@media (hover:hover){.sess-field input:hover:not(:disabled),.sess-field select:hover:not(:disabled){border-color:var(--dsw-alias-border-l3)}}
+.sess-field select:disabled{opacity:.45;cursor:default}
+.sess-tools .sess-field .archv-btn{height:34px;min-height:34px;padding:0 12px;font-size:12px;line-height:18px;border-radius:var(--dsm-radius-ctl)}
+.sess-results{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--dsw-alias-label-secondary);margin:0;padding-top:8px;border-top:var(--dsh-hairline-width,.5px) solid var(--dsw-alias-border-l1);font-variant-numeric:tabular-nums}
 /* T4 后计数行右侧挂了「保存筛选」控件组，正文独占左侧可收缩。 */
-.sess-results-main{flex:1 1 auto;min-width:0}
+.sess-results-main{flex:1 1 auto;min-width:0;line-height:20px}
 .archv button:focus-visible,.archv input:focus-visible,.archv select:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:2px}
-.sess-batch{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 2px 4px;margin-bottom:4px}
+.sess-batch{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:36px;padding:6px 10px;margin:0 0 8px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-1);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l1);transition:background-color .16s ease,box-shadow .16s ease}
 /* issue #7：勾选后批量操作栏吸顶——列表再长，操作按钮也一直在手边。 */
-.sess-batch-pin{position:sticky;top:0;z-index:30;margin:0 -2px 4px;padding:8px 4px 6px;background:var(--dsw-alias-bg-layer-1);border-bottom:1px solid var(--dsw-alias-border-l2);box-shadow:0 6px 14px rgb(0 0 0/.08)}
-.sess-btntext{font-size:12px;color:var(--dsw-alias-label-tertiary);flex:none}
-.archv-list{display:flex;flex-direction:column;gap:8px}
-.archv-card{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-card);background:var(--dsw-alias-bg-layer-2);transition:border-color .15s ease,background-color .15s ease}
-.archv-card:hover{border-color:var(--dsw-alias-border-l4)}
-.archv-card-exp{border-color:var(--dsw-alias-border-l4);background:var(--dsw-alias-bg-layer-1)}
-.archv-row{display:flex;align-items:center;gap:14px;width:100%;min-width:0}
+.sess-batch-pin{position:sticky;top:4px;z-index:30;margin:0 0 8px;padding:8px 10px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,var(--dsw-alias-bg-layer-2));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dsw-alias-state-business-primary) 34%,transparent),0 6px 18px rgb(0 0 0/.16);backdrop-filter:blur(12px)}
+.sess-btntext{font-size:12px;color:var(--dsw-alias-label-secondary);flex:1 1 auto;min-width:0;font-variant-numeric:tabular-nums}
+.sess-batch-pin .sess-btntext{color:var(--dsw-alias-state-business-primary);font-weight:600}
+.sess-batch .mv-sheet{flex-basis:100%;margin-top:6px}
+.archv-list{display:flex;flex-direction:column;gap:6px}
+.archv-card{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-card);background:var(--dsw-alias-bg-layer-2);transition:border-color .15s ease,background-color .15s ease,box-shadow .15s ease}
+.archv-card:has(.more-menu){position:relative;z-index:60}
+@media (hover:hover){.archv-card:hover{border-color:var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-interactive-bg-hover) 32%,var(--dsw-alias-bg-layer-2))}}
+.archv-card-sel{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 48%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 6%,var(--dsw-alias-bg-layer-2))}
+@media (hover:hover){.archv-card-sel:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 62%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 9%,var(--dsw-alias-bg-layer-2))}}
+.archv-card-exp{border-color:var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1)}
+.dsm-orphan-card{background:var(--dsw-alias-bg-layer-1)}
+.archv-row{display:flex;align-items:center;gap:10px;width:100%;min-width:0}
 .archv-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
-.archv-titlerow{display:flex;align-items:center;gap:8px;min-width:0}
-.archv-name{font-size:13px;font-weight:550;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
-.archv-meta{display:flex;align-items:center;gap:7px;flex-wrap:nowrap;min-width:0;overflow:hidden}
-.archv-wtag{display:inline-flex;align-items:center;gap:4px;min-width:0;flex:0 1 auto;font-size:11px;font-weight:500;line-height:1;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-tag);padding:3px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.archv-wgone{border-style:dashed;color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 7%,transparent)}
-.archv-active{color:var(--dsw-alias-state-success-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 8%,transparent)}
-.archv-date{font-size:11px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;flex:none}
-.dsm-branch-chip{display:inline-flex;align-items:center;flex:none;min-height:22px;padding:0 9px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-success-primary) 45%,transparent);border-radius:var(--dsm-radius-tag);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 10%,transparent);color:var(--dsw-alias-state-success-primary);font-size:11px;font-weight:500;line-height:1;white-space:nowrap}
-.dsm-empty-chip{display:inline-flex;align-items:center;flex:none;min-height:22px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-tag);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:500;line-height:1;white-space:nowrap}
+.archv-titlerow{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.archv-name{font-size:13.5px;font-weight:600;line-height:20px;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;min-width:0;flex:0 1 auto}
+.archv-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.archv-wtag{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;flex:0 1 auto;min-height:20px;font-size:11px;font-weight:500;line-height:18px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-tag);padding:0 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.archv-wtag-ico{flex:none;color:var(--dsw-alias-label-tertiary)}
+.archv-status-dot{width:6px;height:6px;border-radius:50%;flex:none;background:currentColor}
+.archv-wgone{border:1px dashed color-mix(in srgb,var(--dsw-alias-state-error-primary) 55%,transparent);box-shadow:none;color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 7%,transparent)}
+.archv-active{color:var(--dsw-alias-state-success-primary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-success-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 8%,transparent)}
+.archv-archived{color:var(--dsw-alias-label-tertiary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
+.archv-date{font-size:11.5px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
+.dsm-branch-chip{display:inline-flex;align-items:center;flex:none;height:20px;min-height:20px;padding:0 7px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-success-primary) 40%,transparent);border-radius:var(--dsm-radius-tag);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 9%,transparent);color:var(--dsw-alias-state-success-primary);font-size:11px;font-weight:500;line-height:18px;white-space:nowrap}
+.dsm-empty-chip{display:inline-flex;align-items:center;flex:none;height:20px;min-height:20px;padding:0 7px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-tag);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:500;line-height:18px;white-space:nowrap}
 /* 3.7.0 T4 标签 chip 系：卡片标题行内、分支/空白 chip 之后。警示色系区别于
    分支（绿）/空白（灰），名字超长省略号；+N 计数 chip 中性色。 */
-.dsm-tagchip{display:inline-flex;align-items:center;flex:none;max-width:9em;min-height:22px;padding:0 8px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#EAB308) 45%,transparent);border-radius:var(--dsm-radius-tag);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#EAB308) 10%,transparent);color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:500;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dsm-tagchip-more{max-width:none;color:var(--dsw-alias-label-tertiary);border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
-.archv-id{appearance:none;border:none;background:none;padding:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;color:var(--dsw-alias-label-tertiary);flex:none;margin-left:auto;white-space:nowrap;cursor:pointer;transition:color .12s ease}
-@media (hover:hover){.archv-id:hover{color:var(--dsw-alias-label-secondary)}}
-.archv-id-copied{color:var(--dsw-alias-state-business-primary)}
+.dsm-tagchip{display:inline-flex;align-items:center;flex:none;max-width:9em;height:20px;min-height:20px;padding:0 7px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-warn-primary,#EAB308) 42%,transparent);border-radius:var(--dsm-radius-tag);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#EAB308) 10%,transparent);color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:500;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsm-tagchip-more{max-width:none;color:var(--dsw-alias-label-tertiary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
+.archv-id{appearance:none;border:none;background:none;display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:var(--dsm-radius-tag);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary);flex:none;margin-left:auto;white-space:nowrap;cursor:pointer;transition:color .12s ease,background-color .12s ease}
+@media (hover:hover){.archv-id:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}}
+.archv-id-copied{color:var(--dsw-alias-state-success-primary,var(--dsw-alias-state-business-primary));background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent)}
 .archv-dot{color:var(--dsw-alias-border-l3);flex:none}
-.archv-check{width:15px;height:15px;accent-color:var(--dsw-alias-state-business-primary);flex:none;cursor:pointer}
-.archv-star{appearance:none;width:22px;height:22px;flex:none;display:inline-flex;align-items:center;justify-content:center;border:none;background:0 0;padding:0;line-height:0;color:var(--dsw-alias-label-tertiary);cursor:pointer;border-radius:50%;transition:color .15s ease,transform .12s ease}
-@media (hover:hover){.archv-star:hover{background:0 0;color:var(--dsw-alias-label-secondary);transform:scale(1.12)}}
+.archv-check{width:15px;height:15px;margin:0;accent-color:var(--dsw-alias-state-business-primary);flex:none;cursor:pointer}
+.archv-star{appearance:none;width:24px;height:24px;margin:0 -2px;flex:none;display:inline-flex;align-items:center;justify-content:center;border:none;background:0 0;padding:0;line-height:0;color:var(--dsw-alias-label-tertiary);cursor:pointer;border-radius:50%;transition:color .15s ease,transform .12s ease,background-color .15s ease}
+@media (hover:hover){.archv-star:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);transform:scale(1.08)}}
 .archv-star:active{transform:scale(.92)}
 .archv-star svg{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round;display:block}
 .archv-star-on,.archv-star-on:hover{color:var(--dsw-alias-state-business-primary)}
 .archv-star-on svg{fill:currentColor}
-.archv-body{flex:1;min-width:0;display:flex;align-items:center;gap:12px}
+.archv-body{flex:1;min-width:0;display:flex;align-items:center;gap:10px}
 .archv-actions{display:flex;gap:8px;flex:none;flex-wrap:nowrap;justify-content:flex-end}
 .archv-btn{box-sizing:border-box;appearance:none;min-height:28px;padding:0 10px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3);background:transparent;color:var(--dsw-alias-label-primary);border-radius:var(--dsw-radius-sm,8px);font:inherit;font-size:12px;line-height:18px;font-weight:500;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;gap:4px;text-align:center;transition:background-color .15s ease,box-shadow .15s ease,color .15s ease}
 @media (hover:hover){.archv-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}
@@ -236,9 +260,8 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 .mv-foot-sel{font-size:11.5px;color:var(--dsw-alias-label-secondary);min-width:0;flex:1 1 180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mv-foot-sel-err{color:var(--dsw-alias-state-error-primary)}
 .mv-foot-acts{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none}
-@media (prefers-reduced-motion:reduce){.archv-skel-card::after{animation:none}.archv-card,.archv-btn,.archv-star,.mv-ws-opt,.mv-segbtn,.mv-sheet-close{transition:none}.archv-star:hover,.archv-star:active{transform:none}.archv-status,.archv-spin,.mv-sheet-move{animation:none}}
-@media (max-width:640px){.archv-card{flex-direction:column;align-items:stretch;gap:10px}.archv-actions{justify-content:flex-end}.sess-tools,.sess-tools-4,.sess-tools-5{grid-template-columns:1fr}.sess-fbtn,.archv-btn{min-height:40px}.archv-star{width:30px;height:30px}.archv-star svg{width:22px;height:22px}.dsm-kids{margin-left:10px}.archv-titlerow{flex-wrap:wrap}.dsm-kid-row{flex-wrap:wrap}.dsm-kid-acts{margin-left:0}.archv-row{flex-wrap:wrap}.mv-sheet{padding:12px}.mv-ws-opt{min-height:44px}.mv-foot-sel{flex-basis:100%}.mv-foot-acts{width:100%;justify-content:flex-end}}
-.dtl-sheet{margin-top:12px;padding:14px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-sheet);background:var(--dsw-alias-bg-layer-1)}
+@media (prefers-reduced-motion:reduce){.archv-skel-card::after{animation:none}.archv-card,.archv-btn,.archv-star,.archv-stamp,.archv-id,.sess-fbtn,.sess-fmore,.sess-farrow,.sess-farrow svg,.sess-batch,.sess-field input,.sess-field select,.dsm-fbar select,.dsm-kid-row,.dsm-maint-ico,.more-btn,.more-item,.mv-ws-opt,.mv-segbtn,.mv-sheet-close{transition:none}.archv-star:hover,.archv-star:active{transform:none}.archv-status,.archv-spin,.mv-sheet-move{animation:none}}
+.dtl-sheet{margin-top:10px;padding:14px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-sheet);background:var(--dsw-alias-bg-layer-1)}
 .dtl-sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .dtl-sheet-title{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary);margin:0}
 .dtl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin-top:10px}
@@ -259,11 +282,12 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 .more-wrap{position:relative;flex:none}
 .more-btn{box-sizing:border-box;appearance:none;width:28px;height:28px;border:none;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;line-height:1;transition:background-color .14s ease,color .14s ease}
 @media (hover:hover){.more-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
-.more-btn:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}
+.more-btn:active:not(:disabled),.more-btn-open{background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover));color:var(--dsw-alias-label-primary)}
 .more-btn:disabled{opacity:.4;cursor:default}
-.more-menu{position:absolute;top:calc(100% + 4px);right:0;z-index:60;min-width:160px;padding:5px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsm-radius-sheet);box-shadow:0 10px 32px rgb(0 0 0/.24);display:flex;flex-direction:column;gap:1px}
-.more-item{appearance:none;display:flex;align-items:center;gap:8px;width:100%;padding:7px 10px;border:none;background:transparent;color:var(--dsw-alias-label-primary);border-radius:7px;font-size:12.5px;cursor:pointer;white-space:nowrap;text-align:left}
+.more-menu{position:absolute;top:calc(100% + 4px);right:0;z-index:60;min-width:152px;padding:4px;background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-layer-2));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(20px) saturate(140%));border:none;border-radius:var(--dsw-radius-md,10px);box-shadow:var(--dsw-elevation-prominent,0 10px 32px rgb(0 0 0/.24)),inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);display:flex;flex-direction:column;gap:1px}
+.more-item{appearance:none;display:flex;align-items:center;gap:8px;width:100%;min-height:30px;padding:5px 10px;border:none;background:transparent;color:var(--dsw-alias-label-primary);border-radius:var(--dsw-radius-xs,6px);font:inherit;font-size:12.5px;cursor:pointer;white-space:nowrap;text-align:left;transition:background-color .12s ease,color .12s ease}
 @media (hover:hover){.more-item:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}
+.more-item:focus-visible{outline-offset:-2px}
 .more-item:disabled{opacity:.4;cursor:default}
 .more-item-danger{color:var(--dsw-alias-state-error-primary)}
 @media (hover:hover){.more-item-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsw-alias-state-error-primary)}}
@@ -290,11 +314,32 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 .dsm-tag-acts{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 .dsm-tag-acts .archv-btn{min-height:26px;padding:0 9px;font-size:11px}
 .dsm-tag-acts select{appearance:none;min-height:26px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:11px;font-family:inherit;max-width:10em}
-.dsm-fbar{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto;flex-wrap:wrap}
-.dsm-fbar .archv-btn{min-height:24px;padding:0 8px;font-size:11px}
-.dsm-fbar select{appearance:none;min-height:24px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:11px;font-family:inherit;max-width:12em}
-.dsm-fbar input{box-sizing:border-box;min-width:9em;min-height:24px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-size:11px;font-family:inherit}
-@media (max-width:640px){.dsm-fbar{margin-left:0;width:100%;justify-content:flex-end}.dsm-tag-acts{margin-left:auto;flex-wrap:wrap;justify-content:flex-end}}
+.dsm-fbar{display:flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;max-width:100%;margin-left:auto;flex-wrap:wrap}
+.dsm-fbar .archv-btn{height:28px;min-height:28px;padding:0 9px;font-size:11.5px}
+.dsm-fbar .sess-select-wrap{width:auto;max-width:100%}
+.dsm-fbar select{box-sizing:border-box;appearance:none;-webkit-appearance:none;height:28px;min-height:28px;padding:0 24px 0 9px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;max-width:13em;cursor:pointer;transition:color .14s ease,background-color .14s ease}
+@media (hover:hover){.dsm-fbar select:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}}
+.dsm-fbar select:disabled{opacity:.45;cursor:default}
+.dsm-fbar input{box-sizing:border-box;min-width:8em;flex:1 1 8em;max-width:100%;height:28px;min-height:28px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:11.5px}
+.archv .dsm-trash{margin-top:12px;border-top:var(--dsh-hairline-width,.5px) solid var(--dsw-alias-border-l2);padding-top:14px}
+.archv .dsm-trash-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.archv .dsm-trash-h h3{font-size:13.5px;font-weight:600;color:var(--dsw-alias-label-primary);margin:0}
+.archv .dsm-trash-count{font-size:11.5px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
+.archv .dsm-trash-list{display:flex;flex-direction:column;gap:6px;max-height:280px;overflow:auto}
+.archv .dsm-trash-row{display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-sheet);background:var(--dsw-alias-bg-layer-2)}
+.archv .dsm-trash-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500;color:var(--dsw-alias-label-primary)}
+.archv .dsm-trash-date{font-size:11px;color:var(--dsw-alias-label-tertiary);flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+.archv .dsm-trash-actions{display:flex;gap:6px;flex:none}
+.archv .dsm-trash-actions .archv-btn{min-width:68px}
+.archv .dsm-trash-empty{font-size:12px;color:var(--dsw-alias-label-tertiary);padding:8px 2px}
+.archv .mv-sheet-actions{display:flex;align-items:center;gap:6px}
+.archv .aa-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.archv .aa-check input{width:15px;height:15px;accent-color:var(--dsw-alias-state-business-primary);cursor:pointer;flex:none}
+@media (max-width:640px){.archv{padding:6px 2px 24px}}
+/* 按 .archv 容器实宽自适应（556px 设置侧面板在 1210px 视口下也会触发），避免只按 viewport 断点导致右侧控件截断。 */
+@container archv (max-width:680px){.sess-tools-5{grid-template-columns:repeat(4,minmax(0,1fr))}.sess-tools-5>.sess-field:first-child{grid-column:1 / -1}}
+@container archv (max-width:500px){.archv-sub{margin:0 0 10px;line-height:1.45}.sess-fwrap{margin:0 0 8px}.sess-fbtn{min-height:32px;height:32px;padding:0 9px}.sess-farrow{min-height:32px;height:32px;width:32px}.sess-fwrap.sess-fmore-open .sess-fmore,.sess-fwrap.sess-fsec-on .sess-fmore{max-width:100%;max-height:12em;white-space:normal;flex-wrap:wrap}.archv .maint-bar{gap:5px;margin:0 0 8px;padding:6px}.archv .maint-bar .archv-btn{min-height:30px;height:30px;padding:0 8px;font-size:11.5px}.archv .maint-note{margin-left:0;flex-basis:100%;padding-right:0}.dsm-toolbar{gap:6px;padding:8px 10px;margin:0 0 8px}.sess-tools-5{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.sess-tools-5>.sess-field:first-child{grid-column:1 / -1}.sess-field{gap:3px}.sess-results{padding-top:6px;gap:6px 8px}.archv-btn{min-height:30px;height:auto}.dsm-fbar .archv-btn,.dsm-fbar select,.dsm-fbar input{min-height:30px;height:30px}.sess-btntext{flex:1 1 100%;margin-right:0}.archv-card{padding:10px 11px}.archv-actions{justify-content:flex-end}.archv-star{width:26px;height:26px}.archv-star svg{width:19px;height:19px}.more-btn{width:30px;height:30px}.dsm-kids{margin-left:10px}.archv-titlerow{flex-wrap:wrap}.dsm-kid-row{flex-wrap:wrap}.dsm-kid-acts{margin-left:0}.archv-row{align-items:flex-start;gap:8px}.archv-check{margin-top:3px}.mv-sheet{padding:12px}.mv-sheet-head,.archv .mv-sheet-actions{flex-wrap:wrap}.mv-ws-opt{min-height:44px}.mv-foot-sel{flex-basis:100%}.mv-foot-acts{width:100%;justify-content:flex-end}.archv .dsm-trash-row{flex-wrap:wrap}.dsm-tag-acts{margin-left:auto;flex-wrap:wrap;justify-content:flex-end}.dsm-storage-bar{display:none}.dsm-storage-count{max-width:40%}}
+@container archv (max-width:280px){.sess-tools,.sess-tools-4,.sess-tools-5{grid-template-columns:1fr}}
 `
 
 function fmtDate(iso) {
@@ -2464,12 +2509,17 @@ function SessionPanel({ workspacesSvc, close }) {
   }
 
   const workspaceTag = (it) => {
+    const folderIco = (
+      <svg className="archv-wtag-ico" width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+        <path d="M2 4.5c0-.66.54-1.2 1.2-1.2h3.1l1.3 1.4h5.2c.66 0 1.2.54 1.2 1.2v5.8c0 .66-.54 1.2-1.2 1.2H3.2c-.66 0-1.2-.54-1.2-1.2V4.5Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      </svg>
+    )
     if (it.hasWorkspace && it.workspaceGone) {
-      return <span className="archv-wtag archv-wgone" title={(it.workspacePath || '') + '（原工作区已删除）'}>工作区已删 · {pathName(it.workspacePath) || '?'}</span>
+      return <span className="archv-wtag archv-wgone" title={(it.workspacePath || '') + '（原工作区已删除）'}>{folderIco}<span className="archv-wtag-txt">工作区已删 · {pathName(it.workspacePath) || '?'}</span></span>
     }
     const wName = it.workspaceTitle || pathName(it.workspacePath)
-    if (wName) return <span className="archv-wtag" title={it.workspacePath || ''}>{wName}</span>
-    return <span className="archv-wtag">未分组</span>
+    if (wName) return <span className="archv-wtag" title={it.workspacePath || ''}>{folderIco}<span className="archv-wtag-txt">{wName}</span></span>
+    return <span className="archv-wtag"><span className="archv-wtag-txt">未分组</span></span>
   }
 
   const openTagsFor = (it) => {
@@ -2508,12 +2558,18 @@ function SessionPanel({ workspacesSvc, close }) {
       <div ref={openMenu === it.sessionId ? menuRef : null} className="more-wrap">
         <button
           type="button"
-          className="more-btn"
+          className={'more-btn' + (openMenu === it.sessionId ? ' more-btn-open' : '')}
           aria-label="更多操作"
           aria-haspopup="true"
           aria-expanded={openMenu === it.sessionId}
           onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === it.sessionId ? null : it.sessionId) }}
-        >⋯</button>
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false">
+            <circle cx="3.2" cy="8" r="1.25" />
+            <circle cx="8" cy="8" r="1.25" />
+            <circle cx="12.8" cy="8" r="1.25" />
+          </svg>
+        </button>
         {openMenu === it.sessionId && (
           <div className="more-menu" role="menu">
             {items.map(([id, label]) => {
@@ -2612,8 +2668,18 @@ function SessionPanel({ workspacesSvc, close }) {
                 setImportError('')
                 setImported(null)
                 setImportPath(importPath !== null ? null : workspaces.find(w => w.path === workspaceFilter)?.path || (workspaces.length === 1 ? workspaces[0].path : ''))
-              }}>导入会话</button>
+              }}>
+                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                  <path d="M8 2.5v7.5M5.3 7.3L8 10l2.7-2.7M2.8 11.5v1.3c0 .66.54 1.2 1.2 1.2h8c.66 0 1.2-.54 1.2-1.2v-1.3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                导入会话
+              </button>
               <button type="button" className="archv-btn" aria-expanded={storageOpen} onClick={() => { const next = !storageOpen; setStorageOpen(next); if (next && (!storage || storageDirty.current) && !storageBusy) loadStorage() }}>
+                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                  <ellipse cx="8" cy="4.2" rx="5.2" ry="1.8" stroke="currentColor" strokeWidth="1.35" />
+                  <path d="M2.8 4.2v7.6c0 1 2.33 1.8 5.2 1.8s5.2-.8 5.2-1.8V4.2" stroke="currentColor" strokeWidth="1.35" />
+                  <path d="M2.8 8c0 1 2.33 1.8 5.2 1.8s5.2-.8 5.2-1.8" stroke="currentColor" strokeWidth="1.25" />
+                </svg>
                 存储占用{storage ? ` · ${fmtBytes(storage.totalBytes) || '0 B'}` : ''}
               </button>
               {/* 标签管理：面板级低频工具（v3.7.x 从筛选行移入维护栏，存储占用右边）；不新增顶层视图 tab（UI 红线）。 */}
@@ -2624,8 +2690,18 @@ function SessionPanel({ workspacesSvc, close }) {
                 disabled={!tagsReady && !openTagMgr}
                 title={tagsReady ? '新建 / 重命名 / 合并 / 删除标签' : tagsBlockedTitle}
                 onClick={() => { setOpenTagMgr(!openTagMgr); setRenamingTagId(null) }}
-              >标签管理{tagsReady && tagDefs.length ? ` (${tagDefs.length})` : ''}</button>
+              >
+                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                  <path d="M2.5 3.2c0-.4.3-.7.7-.7h4.2c.2 0 .4.08.53.22l5.35 5.35a1 1 0 0 1 0 1.42l-3.8 3.8a1 1 0 0 1-1.41 0L2.72 7.93A.75.75 0 0 1 2.5 7.4V3.2Z" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
+                  <circle cx="5.5" cy="5.5" r=".9" fill="currentColor" />
+                </svg>
+                标签管理{tagsReady && tagDefs.length ? ` (${tagDefs.length})` : ''}
+              </button>
               <button type="button" className={'archv-btn' + (aa.settings.inactiveDays ? ' archv-go' : '')} aria-expanded={aaOpen} onClick={() => setAaOpen(!aaOpen)}>
+                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                  <rect x="2" y="2.6" width="12" height="2.7" rx=".8" stroke="currentColor" strokeWidth="1.35" />
+                  <path d="M3.2 5.3v7c0 .66.54 1.2 1.2 1.2h7.2c.66 0 1.2-.54 1.2-1.2v-7M6.5 8.8h3" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
                 自动归档{aa.settings.inactiveDays ? `：${aa.settings.inactiveDays} 天未活跃` : '：未启用'}
               </button>
               <button
@@ -2644,6 +2720,9 @@ function SessionPanel({ workspacesSvc, close }) {
                     : '草稿排序：模式 1（最后输入时间参与时间排序）')
                 }}
               >
+                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                  <path d="M5.2 3v10M5.2 3L3.3 5M5.2 3l1.9 2M10.8 13V3M10.8 13l-1.9-2M10.8 13l1.9-2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
                 草稿排序：{draftSortMode === DRAFT_SORT_MODES.PINNED_GROUP ? '置顶分组' : '时间混排'}
               </button>
               <button
@@ -2656,6 +2735,9 @@ function SessionPanel({ workspacesSvc, close }) {
                   if (next && !perfBusy) loadPerf()
                 }}
               >
+                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                  <path d="M2 8.5h2.5l1.6-4.2 3.1 7.4 1.8-3.2H14" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
                 性能日志
               </button>
               {aa.lastRunAt ? <span className="maint-note">上次检查 {fmtDate(aa.lastRunAt)}，归档 {aa.lastArchivedCount} 个</span> : <span className="maint-note">尚未检查</span>}
@@ -2982,55 +3064,83 @@ function SessionPanel({ workspacesSvc, close }) {
             </div>
           )}
           {showSessionList && (
-            <>
+            <div className="dsm-toolbar">
               <div className="sess-tools sess-tools-5" aria-label="查找和整理会话">
                 <div className="sess-field">
                   <label htmlFor="dsm-search">搜索会话</label>
-                  <input id="dsm-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="标题、会话 ID 或工作区" />
+                  <div className="sess-search-wrap">
+                    <span className="sess-search-ico" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="11" cy="11" r="7" />
+                        <path d="M21 21l-4.3-4.3" />
+                      </svg>
+                    </span>
+                    <input id="dsm-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="标题、会话 ID 或工作区" />
+                  </div>
                 </div>
                 <div className="sess-field">
                   <label htmlFor="dsm-workspace-filter">工作区</label>
-                  <select id="dsm-workspace-filter" value={workspaceFilter} onChange={(e) => setWorkspaceFilter(e.target.value)}>
-                    <option value="all">全部工作区</option>
-                    {/* issue #29：两项「非路径」口径。顺序按面板 chip 的语义排：
-                        完全没有路径 = 未分组；有路径但已不在注册表 = 工作区已删。 */}
-                    <option value={WS_UNGROUPED}>未分组</option>
-                    <option value={WS_GONE}>工作区已删</option>
-                    {workspaces.map((w) => <option key={w.workspaceId} value={w.path}>{w.title}</option>)}
-                    {/* 已存筛选可能指向已删除的工作区：补一个兜底 option，select 永不显示空白。
-                        两个哨兵不是路径，不能走这条兜底（否则会渲染成「已删工作区 · ?」）。 */}
-                    {workspaceFilter !== 'all' && workspaceFilter !== WS_UNGROUPED && workspaceFilter !== WS_GONE && !workspaces.some((w) => w.path === workspaceFilter) && (
-                      <option value={workspaceFilter}>已删工作区 · {pathName(workspaceFilter) || '?'}</option>
-                    )}
-                  </select>
+                  <div className="sess-select-wrap">
+                    <select id="dsm-workspace-filter" value={workspaceFilter} onChange={(e) => setWorkspaceFilter(e.target.value)}>
+                      <option value="all">全部工作区</option>
+                      {/* issue #29：两项「非路径」口径。顺序按面板 chip 的语义排：
+                          完全没有路径 = 未分组；有路径但已不在注册表 = 工作区已删。 */}
+                      <option value={WS_UNGROUPED}>未分组</option>
+                      <option value={WS_GONE}>工作区已删</option>
+                      {workspaces.map((w) => <option key={w.workspaceId} value={w.path}>{w.title}</option>)}
+                      {/* 已存筛选可能指向已删除的工作区：补一个兜底 option，select 永不显示空白。
+                          两个哨兵不是路径，不能走这条兜底（否则会渲染成「已删工作区 · ?」）。 */}
+                      {workspaceFilter !== 'all' && workspaceFilter !== WS_UNGROUPED && workspaceFilter !== WS_GONE && !workspaces.some((w) => w.path === workspaceFilter) && (
+                        <option value={workspaceFilter}>已删工作区 · {pathName(workspaceFilter) || '?'}</option>
+                      )}
+                    </select>
+                    <span className="sess-select-chev" aria-hidden="true">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </span>
+                  </div>
                 </div>
                 <div className="sess-field">
                   {/* T4 标签筛选（单选）。v1 明确不做多选 AND：见 logic.applyTagFilter 注释。 */}
                   <label htmlFor="dsm-tag-filter">标签</label>
-                  <select
-                    id="dsm-tag-filter"
-                    value={tagFilter}
-                    disabled={!tagsReady}
-                    title={!tagsReady ? tagsBlockedTitle : tagFilter ? '当前按「' + (tagMap.get(tagFilter) || '所选标签') + '」筛选；多选组合可用「保存当前筛选」固化' : '按标签筛选（单选）'}
-                    onChange={(e) => setTagFilter(e.target.value)}
-                  >
-                    <option value="">全部标签</option>
-                    {tagDefs.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                    {tagFilter && !tagMap.has(tagFilter) && <option value={tagFilter}>（已删标签）</option>}
-                  </select>
+                  <div className="sess-select-wrap">
+                    <select
+                      id="dsm-tag-filter"
+                      value={tagFilter}
+                      disabled={!tagsReady}
+                      title={!tagsReady ? tagsBlockedTitle : tagFilter ? '当前按「' + (tagMap.get(tagFilter) || '所选标签') + '」筛选；多选组合可用「保存当前筛选」固化' : '按标签筛选（单选）'}
+                      onChange={(e) => setTagFilter(e.target.value)}
+                    >
+                      <option value="">全部标签</option>
+                      {tagDefs.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                      {tagFilter && !tagMap.has(tagFilter) && <option value={tagFilter}>（已删标签）</option>}
+                    </select>
+                    <span className="sess-select-chev" aria-hidden="true">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </span>
+                  </div>
                 </div>
                 <div className="sess-field">
                   <label htmlFor="dsm-sort">排序</label>
-                  <select id="dsm-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
-                    <option value="newest">最新创建</option><option value="oldest">最早创建</option><option value="title">标题 A–Z</option>
-                  </select>
+                  <div className="sess-select-wrap">
+                    <select id="dsm-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+                      <option value="newest">最新创建</option><option value="oldest">最早创建</option><option value="title">标题 A–Z</option>
+                    </select>
+                    <span className="sess-select-chev" aria-hidden="true">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </span>
+                  </div>
                 </div>
                 <div className="sess-field">
                   <label htmlFor="dsm-group">分组</label>
-                  <select id="dsm-group" value={groupByLineage ? 'lineage' : 'flat'} onChange={(e) => setGroupByLineage(e.target.value === 'lineage')} title="血缘分组：子代理折叠、分支聚拢成组；平铺：与 DSH 原生一致，全部并列">
-                    <option value="lineage">血缘（折叠）</option>
-                    <option value="flat">平铺（并列）</option>
-                  </select>
+                  <div className="sess-select-wrap">
+                    <select id="dsm-group" value={groupByLineage ? 'lineage' : 'flat'} onChange={(e) => setGroupByLineage(e.target.value === 'lineage')} title="血缘分组：子代理折叠、分支聚拢成组；平铺：与 DSH 原生一致，全部并列">
+                      <option value="lineage">血缘（折叠）</option>
+                      <option value="flat">平铺（并列）</option>
+                    </select>
+                    <span className="sess-select-chev" aria-hidden="true">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </span>
+                  </div>
                 </div>
               </div>
               <div className="sess-results">
@@ -3074,16 +3184,21 @@ function SessionPanel({ workspacesSvc, close }) {
                       onClick={() => { setSaveFilterOpen(true); setSaveFilterName('') }}
                     >保存当前筛选</button>
                   )}
-                  <select
-                    aria-label="已存筛选"
-                    value={savedFilters.some((f) => String(f.id) === appliedSavedId) ? appliedSavedId : ''}
-                    disabled={!savedFilters.length || mgrBusy}
-                    title={!savedFilters.length ? '还没有已存筛选；点左侧「保存当前筛选」创建' : '选择一个已存筛选并立即应用；选中后右侧可删除'}
-                    onChange={(e) => applySavedFilter(e.target.value)}
-                  >
-                    <option value="">{savedFilters.length ? '已存筛选…' : '无已存筛选'}</option>
-                    {savedFilters.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-                  </select>
+                  <span className="sess-select-wrap">
+                    <select
+                      aria-label="已存筛选"
+                      value={savedFilters.some((f) => String(f.id) === appliedSavedId) ? appliedSavedId : ''}
+                      disabled={!savedFilters.length || mgrBusy}
+                      title={!savedFilters.length ? '还没有已存筛选；点左侧「保存当前筛选」创建' : '选择一个已存筛选并立即应用；选中后右侧可删除'}
+                      onChange={(e) => applySavedFilter(e.target.value)}
+                    >
+                      <option value="">{savedFilters.length ? '已存筛选…' : '无已存筛选'}</option>
+                      {savedFilters.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                    </select>
+                    <span className="sess-select-chev" aria-hidden="true">
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </span>
+                  </span>
                   {appliedSavedId && (
                     <button
                       type="button"
@@ -3095,7 +3210,7 @@ function SessionPanel({ workspacesSvc, close }) {
                   )}
                 </span>
               </div>
-            </>
+            </div>
           )}
 
           {showSessionList && (topList.length > 0 || orphanSubagents.length > 0) && (
@@ -3202,15 +3317,16 @@ function SessionPanel({ workspacesSvc, close }) {
                   )
                 }
                 const date = fmtDate(it.createdAt)
-                const expanded = openMove === it.sessionId || openTags === it.sessionId
+                const isSel = !!selected[it.sessionId]
+                const expanded = openMove === it.sessionId || openTags === it.sessionId || openDetails === it.sessionId
                 return (
-                  <div key={it.sessionId} className={'archv-card' + (expanded ? ' archv-card-exp' : '')} role="listitem">
+                  <div key={it.sessionId} className={'archv-card' + (isSel ? ' archv-card-sel' : '') + (expanded ? ' archv-card-exp' : '')} role="listitem">
                     <div className="archv-row">
                       <input
                         type="checkbox"
                         className="archv-check"
                         disabled={busy !== null}
-                        checked={!!selected[it.sessionId]}
+                        checked={isSel}
                         onChange={() => toggle(it.sessionId)}
                         aria-label={'选择 ' + (it.title || it.sessionId)}
                       />
@@ -3222,7 +3338,7 @@ function SessionPanel({ workspacesSvc, close }) {
                         title={it.starred ? '取消收藏' : '收藏'}
                         onClick={(e) => { e.stopPropagation(); toggleStar(it) }}
                       >
-                        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M12 2.5l2.9 5.9 6.6.9-4.8 4.6 1.2 6.5-5.9-3.1-5.9 3.1 1.2-6.5L2.5 9.3l6.6-.9z" /></svg>
+                        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M12 2.5l2.9 5.9 6.6.9-4.8 4.6 1.2 6.5-5.9-3.1-5.9 3.1 1.2-6.5L2.5 9.3l6.6-.9z" /></svg>
                       </button>
                       <div className="archv-body">
                         <div className="archv-main">
@@ -3236,7 +3352,9 @@ function SessionPanel({ workspacesSvc, close }) {
                             <button type="button" className={'archv-id' + (copiedId === it.sessionId ? ' archv-id-copied' : '')} title={it.sessionId + '（点击复制完整 ID）'} aria-label={'复制会话 ID ' + it.sessionId} onClick={(e) => { e.stopPropagation(); copySessionId(it.sessionId) }}>{copiedId === it.sessionId ? '已复制' : shortId(it.sessionId)}</button>
                           </div>
                           <div className="archv-meta">
-                            {it.archived ? <span className="archv-wtag archv-wgone">已归档</span> : <span className="archv-wtag archv-active">活动</span>}
+                            {it.archived
+                              ? <span className="archv-wtag archv-archived"><span className="archv-status-dot" aria-hidden="true" />已归档</span>
+                              : <span className="archv-wtag archv-active"><span className="archv-status-dot" aria-hidden="true" />活动</span>}
                             {workspaceTag(it)}
                             {date && <><span className="archv-dot">·</span><span className="archv-date">{date}</span></>}
                           </div>
@@ -3481,9 +3599,14 @@ function SessionPanel({ workspacesSvc, close }) {
         <div className="sess-tools">
           <div className="sess-field">
             <label htmlFor="dsm-retention">自动清理</label>
-            <select id="dsm-retention" value={trashSettings.retentionDays || 0} disabled={trashBusy !== null} onChange={(e) => updateRetention(e.target.value)}>
-              <option value="0">不自动清理</option><option value="7">保留 7 天</option><option value="30">保留 30 天</option><option value="90">保留 90 天</option>
-            </select>
+            <div className="sess-select-wrap">
+              <select id="dsm-retention" value={trashSettings.retentionDays || 0} disabled={trashBusy !== null} onChange={(e) => updateRetention(e.target.value)}>
+                <option value="0">不自动清理</option><option value="7">保留 7 天</option><option value="30">保留 30 天</option><option value="90">保留 90 天</option>
+              </select>
+              <span className="sess-select-chev" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </span>
+            </div>
           </div>
           <div className="sess-field"><label>数据检查</label><button type="button" className="archv-btn" disabled={trashBusy !== null} onClick={verifyTrash}>{trashBusy === '__verify' ? '校验中…' : '校验日志完整性'}</button></div>
           <div className="sess-field"><label>永久清理</label><button type="button" className="archv-btn archv-del" disabled={trashBusy !== null || !trash.length || !canPurge.available} aria-disabled={!canPurge.available} title={!canPurge.available ? canPurge.reason : '物理删除这些日志，释放磁盘空间'} onClick={() => setPurgeTarget('__all')}>清空回收站</button></div>

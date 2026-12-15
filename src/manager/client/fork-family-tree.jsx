@@ -21,6 +21,8 @@ const VIEW_SLOT_NAME = 'conversation.view'
 const VIEW_SLOT_ID = 'dswb-fork-family-tree'
 const STYLE_ATTR = 'data-dswb-fft-style'
 const API_URL = '/archived-sessions/fork-family-tree'
+const RENAME_TITLE_API_URL = '/archived-sessions/rename-title'
+const REFRESH_TITLE_API_URL = '/archived-sessions/refresh-title'
 const FOLD_THRESHOLD = 3
 const PAGE_SIZE = 4
 const UNLOAD_DELAY_MS = 8000
@@ -180,9 +182,39 @@ const FORK_TREE_CSS = `
 .dswb-fft-menu-num{flex:none;color:var(--dsw-alias-state-business-primary,#5b7cfa);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
 .dswb-fft-menu-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dswb-fft-menu-label{padding:5px 10px;font-size:11px;color:var(--dsw-alias-label-secondary,#9aa4b6);border-bottom:1px solid var(--dsw-alias-border-l1,#8883);margin-bottom:3px}
+.dswb-fft-menu-sep{height:var(--dsh-hairline-width,.5px);margin:4px 6px;background:var(--dsw-alias-border-l1,rgba(128,128,128,.2))}
+.dswb-fft-menu-sub{padding:4px 10px 2px;font-size:10.5px;font-weight:600;color:var(--dsw-alias-label-tertiary,#8b95a7);letter-spacing:.02em}
 .dswb-fft-menu-pages{display:flex;align-items:center;justify-content:space-between;font-size:12px;border-top:1px solid var(--dsw-alias-border-l1,#8883);margin-top:3px}
 .dswb-fft-menu-pages button{width:auto}
-@media (prefers-reduced-motion:reduce){.dswb-fft-stage,.dswb-fft-btn,.dswb-fft-collapse-btn,.dswb-fft-fork-pill,.dswb-fft-menu button,.dswb-fft-deck::before,.dswb-fft-deck::after,.dswb-fft-stack-top,.dswb-fft-expanded,.dswb-fft-unfold-item{animation:none !important;transition:none !important}}
+.dswb-fft-branch-busy{flex:none;display:inline-flex;align-items:center;color:var(--dsw-alias-state-business-primary,#5b7cfa)}
+@keyframes dswb-fft-spin{to{transform:rotate(360deg)}}
+.dswb-fft-spin{animation:dswb-fft-spin .85s linear infinite;flex:none}
+@keyframes dswb-fft-pop-in{from{opacity:0;transform:translateY(-4px) scale(.98)}}
+.dswb-fft-rename-pop{position:fixed;z-index:2147483601;width:min(320px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;box-sizing:border-box;padding:12px;display:flex;flex-direction:column;gap:10px;border:0;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#161b26)));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(20px) saturate(140%));color:var(--dsw-alias-label-primary,#eee);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent,var(--dsw-elevation-panel,0 8px 24px #0002));font-size:13px;animation:dswb-fft-pop-in .14s cubic-bezier(.16,1,.3,1)}
+.dswb-fft-rename-pop *{box-sizing:border-box}
+.dswb-fft-rename-pop :focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#5b7cfa));outline-offset:2px}
+.dswb-fft-rename-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dswb-fft-rename-title{margin:0;font-size:12.5px;font-weight:600;line-height:18px;color:var(--dsw-alias-label-primary,inherit);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dswb-fft-rename-close{appearance:none;box-sizing:border-box;width:24px;height:24px;padding:0;border:0;border-radius:var(--dsw-radius-xs,6px);background:transparent;color:var(--dsw-alias-label-tertiary,#8b95a7);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;transition:background-color .14s ease,color .14s ease}
+@media (hover:hover){.dswb-fft-rename-close:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.18));color:var(--dsw-alias-label-primary,inherit)}}
+.dswb-fft-rename-close:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.22)))}
+.dswb-fft-rename-close:disabled{opacity:.4;cursor:not-allowed}
+.dswb-fft-rename-form{display:flex;flex-direction:column;gap:8px;margin:0}
+.dswb-fft-rename-input{box-sizing:border-box;appearance:none;width:100%;height:32px;padding:0 10px;border:0;border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-base,var(--dsw-alias-bg-layer-1,transparent));box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3,rgba(128,128,128,.28));color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:13px;line-height:20px;transition:box-shadow .14s ease,background-color .14s ease}
+.dswb-fft-rename-input::placeholder{color:var(--dsw-alias-label-tertiary,#8b95a7)}
+.dswb-fft-rename-input:focus{outline:none;box-shadow:inset 0 0 0 1.5px var(--dsw-alias-state-business-primary,#5b7cfa),0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 16%,transparent)}
+.dswb-fft-rename-input:disabled{opacity:.6;cursor:not-allowed}
+.dswb-fft-rename-err{padding:6px 9px;border-radius:var(--dsw-radius-sm,8px);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#ef4444) 10%,transparent);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-error-primary,#ef4444) 42%,transparent);color:var(--dsw-alias-state-error-primary,#ef4444);font-size:11.5px;line-height:1.45;word-break:break-word}
+.dswb-fft-rename-acts{display:flex;align-items:center;justify-content:flex-end;gap:6px}
+@keyframes dswb-fft-toast-in{from{opacity:0;transform:translate(-50%,-6px)}}
+.dswb-fft-toast{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:20;display:inline-flex;align-items:center;gap:8px;max-width:min(460px,calc(100% - 24px));padding:7px 8px 7px 12px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1,#161b26)));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(18px) saturate(140%));box-shadow:var(--dsw-elevation-panel,0 8px 24px rgba(0,0,0,.2)),inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2,rgba(128,128,128,.24));color:var(--dsw-alias-label-primary,inherit);font-size:12px;line-height:1.4;animation:dswb-fft-toast-in .16s cubic-bezier(.16,1,.3,1)}
+.dswb-fft-toast.is-error{color:var(--dsw-alias-state-error-primary,#ef4444);box-shadow:var(--dsw-elevation-panel,0 8px 24px rgba(0,0,0,.2)),inset 0 0 0 1px color-mix(in srgb,var(--dsw-alias-state-error-primary,#ef4444) 45%,transparent)}
+.dswb-fft-toast.is-success{box-shadow:var(--dsw-elevation-panel,0 8px 24px rgba(0,0,0,.2)),inset 0 0 0 1px color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 42%,transparent)}
+.dswb-fft-toast-ico{flex:none;display:inline-flex}
+.dswb-fft-toast.is-success .dswb-fft-toast-ico{color:var(--dsw-alias-state-success-primary,#16a34a)}
+.dswb-fft-toast-msg{min-width:0;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+@media(max-width:640px){.dswb-fft-rename-pop .dswb-fft-btn{min-height:32px}.dswb-fft-rename-input{height:36px;font-size:14px}.dswb-fft-rename-close{width:30px;height:30px}}
+@media (prefers-reduced-motion:reduce){.dswb-fft-stage,.dswb-fft-btn,.dswb-fft-collapse-btn,.dswb-fft-fork-pill,.dswb-fft-menu button,.dswb-fft-deck::before,.dswb-fft-deck::after,.dswb-fft-stack-top,.dswb-fft-expanded,.dswb-fft-unfold-item,.dswb-fft-spin,.dswb-fft-rename-pop,.dswb-fft-rename-close,.dswb-fft-rename-input,.dswb-fft-toast{animation:none !important;transition:none !important}}
 `
 
 /**
@@ -531,22 +563,122 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
   }
 }
 
-function TurnJumpMenu({ menu, onClose, openSession }) {
-  const { node, turns, anchor, x, y } = menu
+/**
+ * Immutably update a branch node's title in the fork family tree without
+ * changing other nodes' references or layout/collapse state.
+ */
+export function updateTreeNodeTitle(node, targetId, nextTitle) {
+  if (!node || !targetId) return node
+  let changed = false
+  const nextChildren = Array.isArray(node.children)
+    ? node.children.map((child) => {
+      const updated = updateTreeNodeTitle(child, targetId, nextTitle)
+      if (updated !== child) changed = true
+      return updated
+    })
+    : node.children
+  const isTarget = String(node.id) === String(targetId)
+  if (!isTarget && !changed) return node
+  return {
+    ...node,
+    ...(isTarget ? { title: nextTitle } : null),
+    ...(changed ? { children: nextChildren } : null),
+  }
+}
+
+async function postTitleAction(url, payload) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  let rawText = ''
+  let json = null
+  try {
+    rawText = await res.text()
+    json = rawText ? JSON.parse(rawText) : null
+  } catch {
+    json = null
+  }
+  if (!res.ok || !json || json.ok !== true || json.error) {
+    const errMsg = (json && typeof json.error === 'string' && json.error.trim())
+      || (rawText && !rawText.trim().startsWith('<') ? rawText.trim().slice(0, 200) : '')
+      || `操作失败 (HTTP ${res.status})`
+    throw new Error(errMsg)
+  }
+  const nextTitle = typeof json.title === 'string' ? json.title.trim() : ''
+  if (!nextTitle) {
+    throw new Error('服务端未返回有效标题')
+  }
+  const updatedId = json.sessionId != null && String(json.sessionId)
+    ? String(json.sessionId)
+    : String(payload.sessionId)
+  return { sessionId: updatedId, title: nextTitle }
+}
+
+function RenameIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M8.6 2.8H3.8c-.83 0-1.5.67-1.5 1.5v7.9c0 .83.67 1.5 1.5 1.5h7.9c.83 0 1.5-.67 1.5-1.5V7.4" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M11.6 2.4l2 2-5.4 5.4-2.4.4.4-2.4 5.4-5.4z" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function AutoRenameIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M8.5 2.2l.85 2.65a2 2 0 0 0 1.3 1.3l2.65.85-2.65.85a2 2 0 0 0-1.3 1.3L8.5 11.8l-.85-2.65a2 2 0 0 0-1.3-1.3L3.7 7l2.65-.85a2 2 0 0 0 1.3-1.3L8.5 2.2Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      <path d="M3.3 11.4l.4 1.15 1.15.4-1.15.4-.4 1.15-.4-1.15-1.15-.4 1.15-.4.4-1.15Z" fill="currentColor" />
+    </svg>
+  )
+}
+
+function SpinnerIcon({ size = 14 }) {
+  return (
+    <svg className="dswb-fft-spin" width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeOpacity="0.24" strokeWidth="1.6" />
+      <path d="M8 2.5A5.5 5.5 0 0 1 13.5 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function CloseIcon({ size = 13 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function CheckIcon({ size = 14 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+      <path d="M3.2 8.4l3.1 3.1 6.5-6.6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function TurnJumpMenu({ menu, onClose, openSession, onRename, onAutoRename, busyKind }) {
+  const { node, turns = [], allowRename = false, anchor, x, y } = menu
   const ref = useRef(null)
   const [page, setPage] = useState(0)
   const pageSize = 8
   const pages = Math.ceil(turns.length / pageSize)
+  const hasTurns = turns.length > 0
   const single = turns.length === 1
+  const isBusy = Boolean(busyKind)
+  const showHeader = allowRename || turns.length > 1
 
   useLayoutEffect(() => {
     const popup = ref.current
+    if (!popup || typeof window === 'undefined') return
     const { offsetWidth: width, offsetHeight: height } = popup
     popup.style.left = Math.max(8, Math.min(x, window.innerWidth - width - 8)) + 'px'
     popup.style.top = Math.max(8, y + height + 8 <= window.innerHeight ? y : y - height) + 'px'
     popup.scrollTop = 0
-    popup.querySelector('[role=menuitem]')?.focus({ preventScroll: true })
-  }, [page, x, y])
+    popup.querySelector('[role=menuitem]:not(:disabled)')?.focus({ preventScroll: true })
+  }, [page, x, y, allowRename])
 
   useEffect(() => {
     const outside = e => { if (!ref.current?.contains(e.target)) onClose() }
@@ -567,13 +699,14 @@ function TurnJumpMenu({ menu, onClose, openSession }) {
       if (e.key === 'Escape') e.preventDefault()
       e.stopPropagation()
       onClose()
-      anchor.focus({ preventScroll: true })
+      anchor?.focus?.({ preventScroll: true })
       return
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
     e.preventDefault()
     e.stopPropagation()
     const items = [...ref.current.querySelectorAll('button:not(:disabled)')]
+    if (!items.length) return
     const index = items.indexOf(document.activeElement)
     const step = e.key === 'ArrowDown' ? 1 : -1
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (index + step + items.length) % items.length
@@ -581,10 +714,60 @@ function TurnJumpMenu({ menu, onClose, openSession }) {
   }
 
   return createPortal(
-    <div className="dswb-fft-menu" role="menu" aria-label="跳转到轮次" ref={ref}
-      style={{ width: single ? 'max-content' : 284 }} onKeyDown={handleKey}
-      onContextMenu={e => e.preventDefault()}>
-      {!single && <div className="dswb-fft-menu-label dswb-fft-menu-text">跳转到轮次 · {node.title}</div>}
+    <div
+      className="dswb-fft-menu"
+      role="menu"
+      aria-label={allowRename ? '分支操作与轮次跳转' : '跳转到轮次'}
+      ref={ref}
+      style={{
+        width: turns.length > 1 ? 284 : (allowRename ? undefined : 'max-content'),
+        minWidth: allowRename && turns.length <= 1 ? 204 : undefined,
+        maxWidth: allowRename && turns.length <= 1 ? 'min(284px, calc(100vw - 16px))' : undefined,
+      }}
+      onKeyDown={handleKey}
+      onContextMenu={e => e.preventDefault()}
+    >
+      {showHeader && (
+        <div className="dswb-fft-menu-label dswb-fft-menu-text" title={node.title}>
+          {allowRename ? node.title : `跳转到轮次 · ${node.title}`}
+        </div>
+      )}
+      {allowRename && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            disabled={isBusy}
+            onClick={() => {
+              onClose()
+              onRename?.(node, anchor, x, y)
+            }}
+          >
+            {busyKind === 'rename' ? <SpinnerIcon size={15} /> : <RenameIcon />}
+            <span className="dswb-fft-menu-text">{busyKind === 'rename' ? '正在重命名…' : '重命名'}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            disabled={isBusy}
+            onClick={() => {
+              onClose()
+              onAutoRename?.(node)
+            }}
+          >
+            {busyKind === 'refresh' ? <SpinnerIcon size={15} /> : <AutoRenameIcon />}
+            <span className="dswb-fft-menu-text">{busyKind === 'refresh' ? '正在生成标题…' : '自动重命名'}</span>
+          </button>
+        </>
+      )}
+      {allowRename && hasTurns && (
+        <>
+          <div className="dswb-fft-menu-sep" role="separator" />
+          {!single && <div className="dswb-fft-menu-sub">跳转到轮次</div>}
+        </>
+      )}
       {turns.slice(page * pageSize, (page + 1) * pageSize).map(t => (
         <button key={t.turn} type="button" role="menuitem" tabIndex={-1} title={t.preview}
           aria-label={`跳转到第 ${t.turn} 轮`}
@@ -611,6 +794,157 @@ function TurnJumpMenu({ menu, onClose, openSession }) {
           <button type="button" role="menuitem" tabIndex={-1} disabled={page + 1 === pages} onClick={() => setPage(page + 1)}>下一页</button>
         </div>
       )}
+    </div>,
+    document.body,
+  )
+}
+
+function BranchRenamePopover({ state, busy, onClose, onSubmit }) {
+  const { sessionId, initialTitle, anchor, x, y } = state
+  const [draft, setDraft] = useState(initialTitle || '')
+  const [localError, setLocalError] = useState('')
+  const popRef = useRef(null)
+  const inputRef = useRef(null)
+  const composingRef = useRef(false)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+
+  useLayoutEffect(() => {
+    const popup = popRef.current
+    if (!popup || typeof window === 'undefined') return
+    const rect = anchor?.isConnected ? anchor.getBoundingClientRect() : { left: x, top: y, bottom: y }
+    const { offsetWidth: width, offsetHeight: height } = popup
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+    const canBelow = rect.bottom + 6 + height + 8 <= window.innerHeight
+    const canAbove = rect.top - 6 - height >= 8
+    const top = canBelow
+      ? rect.bottom + 6
+      : (canAbove ? rect.top - 6 - height : Math.max(8, window.innerHeight - height - 8))
+    popup.style.left = Math.round(left) + 'px'
+    popup.style.top = Math.round(top) + 'px'
+  }, [anchor, x, y, localError])
+
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    if (!input) return
+    input.focus({ preventScroll: true })
+    input.select?.()
+  }, [])
+
+  useEffect(() => {
+    const onPointerDown = (e) => {
+      if (busyRef.current) return
+      if (!popRef.current?.contains(e.target)) onClose(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+    }
+  }, [onClose])
+
+  const submitForm = async (e) => {
+    if (e) e.preventDefault()
+    if (busy) return
+    const trimmed = draft.trim()
+    if (!trimmed) {
+      setLocalError('请输入分支标题')
+      inputRef.current?.focus?.({ preventScroll: true })
+      return
+    }
+    if (trimmed === (initialTitle || '').trim()) {
+      onClose(true)
+      return
+    }
+    setLocalError('')
+    const errMsg = await onSubmit(sessionId, trimmed)
+    if (errMsg) {
+      setLocalError(errMsg)
+      requestAnimationFrame(() => inputRef.current?.focus?.({ preventScroll: true }))
+    }
+  }
+
+  return createPortal(
+    <div
+      ref={popRef}
+      className="dswb-fft-rename-pop"
+      role="dialog"
+      aria-modal="false"
+      aria-label="重命名分支"
+      onPointerDown={e => e.stopPropagation()}
+      onClick={e => e.stopPropagation()}
+      onContextMenu={e => e.preventDefault()}
+      onKeyDown={(e) => {
+        if (e.nativeEvent?.isComposing || e.keyCode === 229 || composingRef.current) return
+        e.stopPropagation()
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          if (!busy) onClose(true)
+        }
+      }}
+    >
+      <div className="dswb-fft-rename-head">
+        <h3 className="dswb-fft-rename-title">重命名分支</h3>
+        <button
+          type="button"
+          className="dswb-fft-rename-close"
+          disabled={busy}
+          aria-label="关闭重命名表单 (Esc)"
+          title="关闭 (Esc)"
+          onClick={() => !busy && onClose(true)}
+        >
+          <CloseIcon size={13} />
+        </button>
+      </div>
+      <form className="dswb-fft-rename-form" onSubmit={submitForm}>
+        <input
+          ref={inputRef}
+          type="text"
+          className="dswb-fft-rename-input"
+          value={draft}
+          disabled={busy}
+          placeholder="输入分支名称"
+          aria-label="分支名称"
+          onCompositionStart={() => { composingRef.current = true }}
+          onCompositionEnd={() => { composingRef.current = false }}
+          onChange={(e) => {
+            setDraft(e.target.value)
+            if (localError) setLocalError('')
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent?.isComposing || e.keyCode === 229 || composingRef.current) return
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              e.stopPropagation()
+              submitForm()
+            }
+          }}
+        />
+        {localError && (
+          <div className="dswb-fft-rename-err" role="alert">
+            {localError}
+          </div>
+        )}
+        <div className="dswb-fft-rename-acts">
+          <button
+            type="button"
+            className="dswb-fft-btn"
+            disabled={busy}
+            title="取消 (Esc)"
+            onClick={() => !busy && onClose(true)}
+          >
+            取消
+          </button>
+          <button
+            type="submit"
+            className="dswb-fft-btn primary"
+            disabled={busy || !draft.trim()}
+            title="保存 (Enter)"
+          >
+            {busy ? <SpinnerIcon size={13} /> : null}
+            <span>{busy ? '保存中…' : '保存'}</span>
+          </button>
+        </div>
+      </form>
     </div>,
     document.body,
   )
@@ -733,36 +1067,174 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
   const [pages, setPages] = useState({})
   const [zoom, setZoom] = useState(1)
   const [menu, setMenu] = useState(null)
+  const [renameForm, setRenameForm] = useState(null)
+  const [pendingOps, setPendingOps] = useState({})
+  const [notice, setNotice] = useState(null)
   const closeMenu = useCallback(() => setMenu(null), [])
-  const turnMenuProps = (node, turns) => {
-    if (node.virtual || !turns.length) return {}
-    const show = (e, keyboard) => {
-      e.preventDefault()
-      e.stopPropagation()
-      const anchor = e.currentTarget
-      const rect = anchor.getBoundingClientRect()
-      setMenu({ node, turns, anchor, x: keyboard ? rect.left : e.clientX, y: keyboard ? rect.bottom : e.clientY })
-    }
-    return {
-      'aria-haspopup': 'menu',
-      onContextMenu: e => show(e, !e.clientX && !e.clientY),
-      onKeyDownCapture: e => {
-        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) show(e, true)
-      },
-    }
-  }
+  const mountedRef = useRef(true)
+  const pendingRef = useRef(new Set())
+  const noticeTimerRef = useRef(null)
+  const renameSeqRef = useRef(0)
+  const renameFormRef = useRef(null)
+  renameFormRef.current = renameForm
 
   const viewportRef = useRef(null)
   const dragRef = useRef(null)
 
   useEffect(() => {
+    mountedRef.current = true
     cancelWarmTeardown()
     acquireStyleTag()
     return () => {
+      mountedRef.current = false
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current)
+        noticeTimerRef.current = null
+      }
       releaseStyleTag()
       scheduleWarmTeardown()
     }
   }, [])
+
+  const showNotice = useCallback((kind, text) => {
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current)
+      noticeTimerRef.current = null
+    }
+    if (!mountedRef.current) return
+    setNotice({ kind, text })
+    if (kind === 'success') {
+      noticeTimerRef.current = setTimeout(() => {
+        noticeTimerRef.current = null
+        if (mountedRef.current) setNotice(null)
+      }, 3200)
+    }
+  }, [])
+
+  const applyUpdatedTitle = useCallback((targetId, nextTitle) => {
+    if (warmCache && warmCache.sessionId === sessionId && warmCache.data?.root) {
+      const nextCacheRoot = updateTreeNodeTitle(warmCache.data.root, targetId, nextTitle)
+      if (nextCacheRoot !== warmCache.data.root) {
+        warmCache = { ...warmCache, data: { ...warmCache.data, root: nextCacheRoot } }
+      }
+    }
+    if (!mountedRef.current) return
+    setData((prev) => {
+      if (!prev?.root) return prev
+      const nextRoot = updateTreeNodeTitle(prev.root, targetId, nextTitle)
+      if (nextRoot === prev.root) return prev
+      return { ...prev, root: nextRoot }
+    })
+    setSelected((prev) => {
+      if (!prev?.node || String(prev.node.id) !== String(targetId)) return prev
+      return { ...prev, node: { ...prev.node, title: nextTitle } }
+    })
+    setMenu((prev) => {
+      if (!prev?.node || String(prev.node.id) !== String(targetId)) return prev
+      return { ...prev, node: { ...prev.node, title: nextTitle } }
+    })
+  }, [sessionId])
+
+  const setOpBusy = useCallback((targetId, opKind) => {
+    if (opKind) pendingRef.current.add(targetId)
+    else pendingRef.current.delete(targetId)
+    if (!mountedRef.current) return
+    setPendingOps((prev) => {
+      if (opKind) return { ...prev, [targetId]: opKind }
+      if (!(targetId in prev)) return prev
+      const next = { ...prev }
+      delete next[targetId]
+      return next
+    })
+  }, [])
+
+  const closeRenameForm = useCallback((restoreFocus = false) => {
+    const anchor = renameFormRef.current?.anchor
+    setRenameForm(null)
+    if (restoreFocus && anchor?.isConnected) {
+      requestAnimationFrame(() => anchor.focus({ preventScroll: true }))
+    }
+  }, [])
+
+  const openRenameForm = useCallback((node, anchor, x, y) => {
+    const targetSessionId = node?.id ? String(node.id) : ''
+    if (!targetSessionId || node.virtual || pendingRef.current.has(targetSessionId)) return
+    setNotice(null)
+    renameSeqRef.current += 1
+    setRenameForm({
+      openSeq: renameSeqRef.current,
+      sessionId: targetSessionId,
+      initialTitle: node.title || '',
+      anchor,
+      x,
+      y,
+    })
+  }, [])
+
+  const handleSubmitRename = useCallback(async (targetSessionId, nextTitle) => {
+    const sid = targetSessionId ? String(targetSessionId) : ''
+    if (!sid || pendingRef.current.has(sid)) return null
+    setOpBusy(sid, 'rename')
+    try {
+      const result = await postTitleAction(RENAME_TITLE_API_URL, {
+        sessionId: sid,
+        title: nextTitle,
+      })
+      applyUpdatedTitle(result.sessionId, result.title)
+      if (mountedRef.current) {
+        closeRenameForm(true)
+        showNotice('success', `已重命名：${result.title}`)
+      }
+      return null
+    } catch (err) {
+      return String(err?.message || err || '重命名失败')
+    } finally {
+      setOpBusy(sid, null)
+    }
+  }, [applyUpdatedTitle, closeRenameForm, setOpBusy, showNotice])
+
+  const handleAutoRename = useCallback(async (node) => {
+    const targetSessionId = node?.id ? String(node.id) : ''
+    if (!targetSessionId || node?.virtual || pendingRef.current.has(targetSessionId)) return
+    setOpBusy(targetSessionId, 'refresh')
+    setNotice(null)
+    try {
+      const result = await postTitleAction(REFRESH_TITLE_API_URL, { sessionId: targetSessionId })
+      applyUpdatedTitle(result.sessionId, result.title)
+      showNotice('success', `已自动重命名：${result.title}`)
+    } catch (err) {
+      showNotice('error', String(err?.message || err || '自动重命名失败'))
+    } finally {
+      setOpBusy(targetSessionId, null)
+    }
+  }, [applyUpdatedTitle, setOpBusy, showNotice])
+
+  const turnMenuProps = (node, turns, allowRename = false) => {
+    const safeTurns = Array.isArray(turns) ? turns : []
+    if (node.virtual || (!allowRename && !safeTurns.length)) return {}
+    const show = (e, keyboard) => {
+      e.preventDefault()
+      e.stopPropagation()
+      const anchor = e.currentTarget
+      const rect = anchor.getBoundingClientRect()
+      setRenameForm(null)
+      setMenu({
+        node,
+        turns: safeTurns,
+        allowRename,
+        anchor,
+        x: keyboard ? rect.left : e.clientX,
+        y: keyboard ? rect.bottom : e.clientY,
+      })
+    }
+    return {
+      'aria-haspopup': 'menu',
+      onContextMenu: e => show(e, !e.clientX && !e.clientY),
+      onKeyDownCapture: e => {
+        if (e.key === 'ContextMenu' || (e.shiftKey && (e.key === 'F10' || e.key === 'f10'))) show(e, true)
+      },
+    }
+  }
 
   const fetchTree = useCallback(async (sid, signal) => {
     if (!sid) return
@@ -807,6 +1279,9 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
     setExpandedIds(new Set())
     setCollapsedForkIds(new Set())
     setSelected(null)
+    setMenu(null)
+    setRenameForm(null)
+    setNotice(null)
     fetchTree(sessionId, ctrl.signal)
     return () => ctrl.abort()
   }, [sessionId, fetchTree])
@@ -1041,6 +1516,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
 
               if (item.kind === 'branch') {
                 const isSel = selected?.kind === 'branch' && selected.id === item.node.id
+                const opKind = pendingOps[item.node.id]
                 const metaParts = [
                   item.node.forkTurn ? `自 T${item.node.forkTurn}` : '根会话',
                   `+${item.node.ownTurns.length} 轮`,
@@ -1051,7 +1527,8 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                     <button
                       type="button"
                       className={`dswb-fft-branch-card${item.node.isCurrent ? ' is-current' : ''}${isSel ? ' is-selected' : ''}`}
-                      {...turnMenuProps(item.node, item.node.ownTurns)}
+                      aria-busy={opKind ? 'true' : undefined}
+                      {...turnMenuProps(item.node, item.node.ownTurns, true)}
                       title={item.node.virtual ? item.node.title : `${item.node.title}（${metaParts.join(' · ')}）· 双击打开`}
                       onClick={() => setSelected({ kind: 'branch', id: item.node.id, node: item.node })}
                       onDoubleClick={() => {
@@ -1063,6 +1540,14 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                           <span className="dswb-fft-branch-idx">#{item.siblingIndex}</span>
                         )}
                         <span className="dswb-fft-branch-title">{item.node.title}</span>
+                        {opKind && (
+                          <span
+                            className="dswb-fft-branch-busy"
+                            title={opKind === 'refresh' ? '正在生成标题…' : '正在保存标题…'}
+                          >
+                            <SpinnerIcon size={12} />
+                          </span>
+                        )}
                         {item.node.isCurrent && <span className="dswb-fft-cur-tag">当前</span>}
                       </span>
                       <span className="dswb-fft-branch-meta">{metaParts.join(' · ')}</span>
@@ -1219,10 +1704,49 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
           </div>
         </div>
         <BranchMap layout={layout} viewportRef={viewportRef} zoom={zoom} />
+        {notice && (
+          <div
+            className={`dswb-fft-toast ${notice.kind === 'error' ? 'is-error' : 'is-success'}`}
+            role={notice.kind === 'error' ? 'alert' : 'status'}
+            aria-live={notice.kind === 'error' ? 'assertive' : 'polite'}
+          >
+            {notice.kind === 'success' && (
+              <span className="dswb-fft-toast-ico"><CheckIcon size={13} /></span>
+            )}
+            <span className="dswb-fft-toast-msg">{notice.text}</span>
+            <button
+              type="button"
+              className="dswb-fft-rename-close"
+              aria-label="关闭提示"
+              onClick={() => setNotice(null)}
+            >
+              <CloseIcon size={12} />
+            </button>
+          </div>
+        )}
         </div>
       )}
 
-      {menu && <TurnJumpMenu menu={menu} onClose={closeMenu} openSession={openSession} />}
+      {menu && (
+        <TurnJumpMenu
+          key={`${menu.node?.id || ''}:${menu.allowRename ? 'b' : 't'}:${menu.x}:${menu.y}`}
+          menu={menu}
+          onClose={closeMenu}
+          openSession={openSession}
+          onRename={openRenameForm}
+          onAutoRename={handleAutoRename}
+          busyKind={menu.allowRename && menu.node?.id ? pendingOps[menu.node.id] || null : null}
+        />
+      )}
+      {renameForm && (
+        <BranchRenamePopover
+          key={`${renameForm.sessionId}:${renameForm.openSeq}`}
+          state={renameForm}
+          busy={Boolean(pendingOps[renameForm.sessionId])}
+          onClose={closeRenameForm}
+          onSubmit={handleSubmitRename}
+        />
+      )}
       <div className="dswb-fft-footer">
         <div className="dswb-fft-preview-text">
           {selected?.kind === 'branch' ? (

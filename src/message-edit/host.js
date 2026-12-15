@@ -10,6 +10,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { activeMessages, projectTools } from '../compaction/tool-context.js'
 import {
   collectModifiedFilesAfter,
   computeTreeView,
@@ -71,26 +72,26 @@ function nextSeqOf(session, events) {
 
 async function interruptAgentIfRunning(agent) {
   if (!agent || agent.status !== 'running') return false
+  let timer
   try {
     if (typeof agent.cancel === 'function') {
       agent.cancel({ kind: 'user' }, { keepInbox: false })
     } else if (typeof agent.abort === 'function') {
       agent.abort()
     }
-  } catch (error) {
-    console.warn('[dswb-msg-edit] interrupt call failed:', error)
-  }
-  if (typeof agent.whenIdle === 'function') {
-    await Promise.race([
-      Promise.resolve().then(() => agent.whenIdle()).catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, INTERRUPT_WAIT_MS)),
-    ])
-  }
-  try {
-    if (agent.inbox && typeof agent.inbox.clear === 'function') {
-      agent.inbox.clear()
+    if (typeof agent.whenIdle === 'function') {
+      await Promise.race([
+        agent.whenIdle(),
+        new Promise((_, reject) => { timer = setTimeout(reject, INTERRUPT_WAIT_MS) }),
+      ])
     }
-  } catch { /* best-effort */ }
+    if (agent.status === 'running') throw new Error('busy')
+    agent.inbox?.clear?.()
+  } catch {
+    throw Object.assign(new Error('上一轮尚未停止，请稍后重试'), { status: 409 })
+  } finally {
+    clearTimeout(timer)
+  }
   return true
 }
 
@@ -103,7 +104,7 @@ function invalidateTokenMeter(ctx, sessionId) {
   } catch { /* optional service */ }
 }
 
-export function applyMessageEdit(ctx) {
+export function applyMessageEdit(ctx, projection = {}) {
   const { webServer, sessions, agents } = ctx
   const states = new Map()
   const locks = new Map()
@@ -111,7 +112,7 @@ export function applyMessageEdit(ctx) {
   function withSessionLock(sid, fn) {
     const prev = locks.get(sid) || Promise.resolve()
     const run = prev.then(fn, fn)
-    const cleanup = run.finally(() => {
+    const cleanup = run.catch(() => {}).then(() => {
       if (locks.get(sid) === cleanup) locks.delete(sid)
     })
     locks.set(sid, cleanup)
@@ -148,12 +149,14 @@ export function applyMessageEdit(ctx) {
   function ensurePatched(session, st) {
     if (!session || typeof session.deriveMessages !== 'function') return
     if (st.patched && session.deriveMessages === st.patch) return
+    st.restore?.()
+    const descriptor = Object.getOwnPropertyDescriptor(session, 'deriveMessages')
     const original = session.deriveMessages
     let cacheSig = ''
     let cacheOut = []
     const wrapper = function deriveMessagesWithEditVersions() {
       const hidden = st.hiddenRanges
-      if (!hidden || hidden.length === 0) return original.call(this)
+      if (!hidden.length && !st.toolEdits?.size) return original.call(this)
       let bounds = ''
       for (const r of hidden) bounds += `${r.start}-${r.end},`
       const surface = this.surface
@@ -161,15 +164,9 @@ export function applyMessageEdit(ctx) {
       if (!Array.isArray(nodes) || typeof this.deriveEventMessage !== 'function') {
         return original.call(this)
       }
-      const sig = `${nodes.length}:${bounds}:${surface.replaceGeneration ?? 0}`
+      const sig = `${nodes.length}:${bounds}:${surface.replaceGeneration ?? 0}:${surface.contentGeneration ?? 0}:${st.toolRevision}`
       if (sig === cacheSig) return cacheOut.slice()
-      const events = eventsOf(this)
-      const out = []
-      for (const seq of nodes) {
-        if (isSeqHidden(seq, hidden)) continue
-        const msg = this.deriveEventMessage(events[seq])
-        if (msg != null) out.push(msg)
-      }
+      const out = projectTools(activeMessages(this, eventsOf(this), hidden), st.toolEdits)
       cacheSig = sig
       cacheOut = out
       return out.slice()
@@ -180,29 +177,43 @@ export function applyMessageEdit(ctx) {
       value: wrapper,
     })
     st.patch = wrapper
+    st.restore = () => {
+      if (session.deriveMessages !== wrapper) return
+      if (descriptor) Object.defineProperty(session, 'deriveMessages', descriptor)
+      else delete session.deriveMessages
+    }
     st.patched = true
   }
 
-  function syncSessionState(session, { force = false } = {}) {
+  function syncSessionState(session, { force = false, toolsChanged = false } = {}) {
     const sid = String(session.id)
     const st = stateFor(sid)
     const events = eventsOf(session)
-    if (!force && st.tree && st.lastEventCount === events.length) {
-      if (st.hiddenRanges.length > 0) ensurePatched(session, st)
+    if (!force && st.tree && st.lastEventCount === events.length && st.store === projection.tools && st.session === session) {
+      if (st.hiddenRanges.length || st.toolEdits?.size) ensurePatched(session, st)
       return st
+    }
+    if (force || st.store !== projection.tools || st.session !== session) {
+      st.session = session
+      st.store = projection.tools
+      st.toolEdits = projection.tools?.read(sid)
+      st.toolRevision = (st.toolRevision ?? 0) + 1
     }
     const prevKey = st.hiddenRanges.map((r) => `${r.start}-${r.end}`).join(',')
     const tree = rebuildEditTree(events)
     const view = computeTreeView(tree)
     st.tree = tree
     st.hiddenRanges = view.hiddenRanges
+    st.hiddenTurns = view.hiddenRanges.length ? events
+      .filter(e => e?.type === 'turn/start' && isSeqHidden(e.seq, view.hiddenRanges))
+      .map(e => e.data.turn) : []
     st.switchers = view.switchers
     st.lastEventCount = events.length
-    if (st.hiddenRanges.length > 0) {
+    if (st.hiddenRanges.length || st.toolEdits?.size) {
       ensurePatched(session, st)
     }
     const nextKey = st.hiddenRanges.map((r) => `${r.start}-${r.end}`).join(',')
-    if (prevKey !== nextKey) {
+    if (prevKey !== nextKey || toolsChanged) {
       invalidateTokenMeter(ctx, session.id)
     }
     return st
@@ -215,6 +226,7 @@ export function applyMessageEdit(ctx) {
       sessionId: String(session.id),
       running: agent?.status === 'running',
       hiddenRanges: st.hiddenRanges.map((r) => ({ start: r.start, end: r.end })),
+      hiddenTurns: st.hiddenTurns,
       switchers: st.switchers,
     }
   }
@@ -318,6 +330,9 @@ export function applyMessageEdit(ctx) {
       const target = preEvents.find((e) => e && e.seq === seq)
       if (!target || !isRealUserMessage(target)) {
         return writeJson(res, 400, { ok: false, error: '只能编辑用户发送的消息' })
+      }
+      if (isSeqHidden(seq, syncSessionState(session).hiddenRanges)) {
+        return writeJson(res, 409, { ok: false, error: '该消息不在当前激活版本中' })
       }
       const { attachments } = extractUserMessageContent(target)
       const keptBlocks = attachments
@@ -431,6 +446,7 @@ export function applyMessageEdit(ctx) {
     try {
       await fn(req, res)
     } catch (error) {
+      if (error?.status === 409) return writeJson(res, 409, { ok: false, error: error.message })
       console.error('[dswb-msg-edit]', error?.stack || String(error))
       try {
         writeJson(res, 500, { ok: false, error: String(error?.message || error).slice(0, 160) })
@@ -447,6 +463,12 @@ export function applyMessageEdit(ctx) {
 
   // Ensure deriveMessages is patched before any LLM step runs (covers restarts & resumed sessions).
   if (typeof ctx.on === 'function') {
+    for (const agent of agents?.list?.() ?? []) {
+      if (agent.session) syncSessionState(agent.session)
+    }
+    ctx.on('agent/created', ({ agent }) => {
+      if (agent?.session) syncSessionState(agent.session)
+    }, { global: true })
     ctx.on('agent/pre-step', (payload, next) => {
       try {
         const session = payload?.agent?.session
@@ -455,7 +477,7 @@ export function applyMessageEdit(ctx) {
         console.error('[dswb-msg-edit] pre-step sync failed:', error)
       }
       return typeof next === 'function' ? next() : undefined
-    })
+    }, { global: true })
 
     ctx.on('agent/disposed', (payload) => {
       try {
@@ -463,26 +485,16 @@ export function applyMessageEdit(ctx) {
         const sid = agent?.id !== undefined ? String(agent.id) : null
         if (!sid) return
         const st = states.get(sid)
-        if (st && st.patched) {
-          const session = sessions?.get?.(sid) ?? agent.session
-          if (session) {
-            try { delete session.deriveMessages } catch { /* ignore */ }
-          }
-        }
+        if (st?.session && agent.session && agent.session !== st.session) return
+        st?.restore?.()
         states.delete(sid)
       } catch { /* ignore */ }
-    })
+    }, { global: true })
   }
 
   // Unwind all deriveMessages patches on plugin unload/reload.
   ctx.effect(() => () => {
-    for (const [sid, st] of states) {
-      if (!st.patched) continue
-      const session = sessions?.get?.(sid)
-      if (session) {
-        try { delete session.deriveMessages } catch { /* ignore */ }
-      }
-    }
+    for (const st of states.values()) st.restore?.()
     states.clear()
   })
 
