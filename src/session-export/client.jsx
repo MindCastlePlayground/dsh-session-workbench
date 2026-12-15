@@ -103,44 +103,44 @@ button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"]:focus-visible{
   outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px;
 }
 
-.dswb-se-sel-action{
-  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
-  padding:5px 10px;border:0;border-radius:0;background:transparent;
-  color:var(--dsw-alias-label-primary);font:var(--dsw-font-xs-13);cursor:pointer;
+.dswb-se-sel-action,.dswb-se-sel-pill{
+  appearance:none;-webkit-appearance:none;box-sizing:border-box;
+  display:inline-flex;align-items:center;justify-content:center;
+  margin:0;padding:5px 10px;border:0;border-radius:0;background:transparent;
+  color:var(--dsw-alias-label-primary,inherit);
+  font:var(--dsw-font-xs-13,13px/20px system-ui,sans-serif);
+  white-space:nowrap;cursor:pointer;
 }
-.dswb-se-sel-action:is(:hover,:focus-visible){
-  background:var(--dsw-alias-button-floating-hover);
+.dswb-se-sel-action{align-self:stretch}
+.dswb-se-sel-pill{position:fixed;z-index:2147483590}
+.dswb-se-sel-pill,
+[data-text-interaction-surface]:has(> .dswb-se-sel-action){
+  border-radius:999px;corner-shape:round;overflow:hidden;
+  background:var(--dsw-alias-button-floating-fill,var(--dsw-alias-bg-overlay,Canvas));
+  --dsw-elevation-stroke-color:var(--dsw-alias-border-l3);
+  box-shadow:var(--dsw-elevation-panel);
 }
-[data-selection-action-bar] .dswb-se-sel-action{
-  box-shadow:inset 1px 0 var(--dsw-alias-border-l3);
+@media (hover:hover){
+  .dswb-se-sel-action:hover,
+  .dswb-se-sel-pill:hover{
+    background:var(--dsw-alias-button-floating-hover,var(--dsw-alias-interactive-bg-hover-solid,rgba(128,128,128,.16)));
+  }
+}
+.dswb-se-sel-action:focus-visible,
+.dswb-se-sel-pill:focus-visible{
+  background:var(--dsw-alias-button-floating-hover,var(--dsw-alias-interactive-bg-hover-solid,rgba(128,128,128,.16)));
+}
+[data-selection-action-bar]:has(> button) .dswb-se-sel-action,
+[data-text-interaction-surface] > [data-slot="conversation.chat.text-interaction"]:has(> button) + .dswb-se-sel-action{
+  box-shadow:inset 1px 0 var(--dsw-alias-border-l2,var(--dsw-alias-border-l3,rgba(128,128,128,.22)));
 }
 /* DSH 0.2 positions a single Quote button, without the selection-actions slot. */
 [data-text-interaction-surface]:has(> .dswb-se-sel-action){
-  display:flex;flex-wrap:wrap;align-items:center;gap:6px;
+  display:inline-flex;align-items:center;gap:0;padding:0;
 }
-[data-text-interaction-surface] > .dswb-se-sel-action{
-  border-radius:999px;background:var(--dsw-alias-button-floating-fill);
-  --dsw-elevation-stroke-color:var(--dsw-alias-border-l3);box-shadow:var(--dsw-elevation-panel);
-}
-[data-text-interaction-surface] > .dswb-se-sel-action:is(:hover,:focus-visible){
-  background:var(--dsw-alias-button-floating-hover);
-}
-.dswb-se-sel-pill{
-  position:fixed;z-index:2147483590;appearance:none;-webkit-appearance:none;
-  display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 11px;
-  border:.5px solid var(--dsw-alias-border-l3,rgba(128,128,128,.28));border-radius:999px;
-  background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-2,#1f232c));
-  backdrop-filter:var(--dsw-menu-backdrop-filter,blur(18px) saturate(140%));
-  color:var(--dsw-alias-label-primary,#f9fafb);font:inherit;font-size:12px;font-weight:500;
-  box-shadow:0 8px 24px rgba(0,0,0,.28);cursor:pointer;
-  transition:background-color .14s ease,transform .12s ease;
-}
-.dswb-se-sel-pill:hover{
-  background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-layer-3,#2b303c));
-  transform:translateY(-1px);
-}
-.dswb-se-sel-pill:focus-visible{
-  outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:1px;
+/* Keep specificity below the native :hover and :focus-visible rules. */
+:where([data-text-interaction-surface]:has(> .dswb-se-sel-action)) > [data-slot="conversation.chat.text-interaction"] > button:where(:only-child){
+  align-self:stretch;margin:0;border-radius:0;background:transparent;box-shadow:none;
 }
 
 .dswb-se-backdrop{
@@ -319,7 +319,7 @@ button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"]:focus-visible{
 }
 @media (prefers-reduced-motion:reduce){
   .dswb-se-backdrop,.dswb-se-dialog,.dswb-se-popover{animation:none}
-  button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"],.dswb-se-sel-pill,.dswb-se-seg-btn,.dswb-se-close,.dswb-se-btn,.dswb-se-switch,.dswb-se-switch::after{transition:none}
+  button.dswb-se-turn-btn[${EXPORT_ATTRS.TURN_BTN}="1"],.dswb-se-seg-btn,.dswb-se-close,.dswb-se-btn,.dswb-se-switch,.dswb-se-switch::after{transition:none}
 }
 `
 
@@ -1057,8 +1057,7 @@ function renderSelectionButton(onClick, position) {
       onPointerDown={(e) => e.preventDefault()}
       onClick={onClick}
     >
-      <ExportImageGlyph size={14} />
-      <span>{position ? '导出选中为图片' : '导出图片'}</span>
+      {position ? '导出选中为图片' : '导出图片'}
     </button>
   )
 }
