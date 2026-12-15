@@ -8,13 +8,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { INSTALL_SOURCE, UPDATER_ROUTES, UPDATER_STATE } from './constants.js'
 
 export const UPDATER_CSS = `
-.dswb-upd-btn{appearance:none;display:inline-flex;align-items:center;gap:5px;min-height:24px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;font-weight:550;cursor:pointer;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease,color .15s ease}
-.dswb-upd-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l3);color:var(--dsw-alias-label-primary)}
-.dswb-upd-btn:disabled{opacity:.6;cursor:default}
-.dswb-upd-btn-accent{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent)}
-.dswb-upd-btn-accent:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 16%,transparent);color:var(--dsw-alias-state-business-primary)}
-.dswb-upd-btn-ok{color:var(--dsw-alias-state-success-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 10%,transparent)}
-.dswb-upd-btn-err{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}
+.dswb-upd-btn,.dswb-upd-act{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;padding:0 10px;border:none;border-radius:var(--dsw-radius-sm,8px);background:transparent;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;font-weight:500;line-height:18px;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,box-shadow .14s ease,color .14s ease}
+@media (hover:hover){.dswb-upd-btn:hover:not(:disabled),.dswb-upd-act:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}
+.dswb-upd-btn:active:not(:disabled),.dswb-upd-act:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}
+.dswb-upd-btn:disabled,.dswb-upd-close:disabled,.dswb-upd-act:disabled{opacity:.4;cursor:default}
+.dswb-upd-btn:focus-visible,.dswb-upd-close:focus-visible,.dswb-upd-act:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:1px}
+.dswb-upd-btn-accent{color:var(--dsw-alias-state-business-primary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent)}
+@media (hover:hover){.dswb-upd-btn-accent:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 16%,transparent);color:var(--dsw-alias-state-business-primary)}}
+.dswb-upd-btn-ok{color:var(--dsw-alias-state-success-primary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-success-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 10%,transparent)}
+.dswb-upd-btn-err{color:var(--dsw-alias-state-error-primary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}
 .dswb-upd-card{display:flex;flex-direction:column;gap:8px;padding:12px 14px;margin:0 0 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-card,12px);background:var(--dsw-alias-bg-layer-2);font-size:12px;color:var(--dsw-alias-label-primary)}
 .dswb-upd-card-accent{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 40%,transparent)}
 .dswb-upd-card-ok{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 40%,transparent)}
@@ -22,8 +24,9 @@ export const UPDATER_CSS = `
 .dswb-upd-top{display:flex;align-items:center;gap:8px;min-width:0}
 .dswb-upd-title{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary);margin:0}
 .dswb-upd-meta{font-size:11px;color:var(--dsw-alias-label-tertiary);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dswb-upd-close{appearance:none;margin-left:auto;width:24px;height:24px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;flex:none}
-.dswb-upd-close:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dswb-upd-close{box-sizing:border-box;appearance:none;margin-left:auto;width:28px;height:28px;padding:0;border:none;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;flex:none;transition:background-color .14s ease,color .14s ease}
+@media (hover:hover){.dswb-upd-close:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
+.dswb-upd-close:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}
 .dswb-upd-desc{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary);margin:0}
 .dswb-upd-warn{font-size:11.5px;line-height:1.45;color:var(--dsw-alias-state-warn-primary);padding:6px 9px;border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent);border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 30%,transparent)}
 .dswb-upd-errtext{font-size:12px;line-height:1.5;color:var(--dsw-alias-state-error-primary);margin:0}
@@ -31,12 +34,10 @@ export const UPDATER_CSS = `
 .dswb-upd-bar-fill{height:100%;border-radius:999px;background:var(--dsw-alias-state-business-primary);transition:width .2s ease}
 .dswb-upd-bar-indet{width:38%;animation:dswb-upd-slide 1.2s ease-in-out infinite}
 @keyframes dswb-upd-slide{0%{transform:translateX(-110%)}100%{transform:translateX(290%)}}
-.dswb-upd-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.dswb-upd-act{appearance:none;min-height:30px;padding:0 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl,9px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}
-.dswb-upd-act:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-border-l3)}
-.dswb-upd-act:disabled{opacity:.5;cursor:default}
-.dswb-upd-act-primary{background:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary-foreground,#fff);font-weight:600}
-.dswb-upd-act-primary:hover:not(:disabled){filter:brightness(1.06)}
+.dswb-upd-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:2px}
+.dswb-upd-act-primary{background:var(--dsw-alias-button-primary-fill,var(--dsw-alias-state-business-primary));box-shadow:none;color:var(--dsw-alias-label-primary-foreground,#fff);font-weight:600}
+@media (hover:hover){.dswb-upd-act-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-state-business-primary))}}
+.dswb-upd-act-primary:active:not(:disabled){background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-state-business-primary));opacity:.92}
 .dswb-upd-link{font-size:11.5px;color:var(--dsw-alias-state-business-primary);text-decoration:none}
 .dswb-upd-link:hover{text-decoration:underline}
 .dswb-upd-details{border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);padding:6px 10px}

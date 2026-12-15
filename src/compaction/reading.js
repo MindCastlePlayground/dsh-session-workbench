@@ -140,14 +140,17 @@ export function useReadingTools(root, sessionId, show, folding) {
 export const readingStyles = `
 [data-dswb-reading=hidden],[data-dswb-reading=fold]>:not(.dswb-read-turn),[data-dswb-reading=answers]>:not(.dswb-read-turn){display:none!important}
 [data-dswb-reading]:not([data-dswb-reading=hidden]){position:relative}
-.dswb-read-turn,.dswb-read-checkpoint{appearance:none;display:flex;align-items:center;gap:6px;border:0;background:none;color:var(--dsw-alias-label-secondary,#778194);font-size:12px;line-height:1.5;cursor:pointer;border-radius:7px;padding:4px 7px}
+.dswb-read-turn,.dswb-read-checkpoint{appearance:none;box-sizing:border-box;display:flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--dsw-alias-label-secondary,#778194);font:inherit;font-size:12px;line-height:18px;cursor:pointer;border-radius:var(--dsw-radius-sm,8px);min-height:26px;padding:4px 8px;transition:background-color .14s ease,color .14s ease,box-shadow .14s ease}
 .dswb-read-turn{position:absolute;left:0;bottom:1px;max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;z-index:1}
 .dswb-read-turn:before{content:"";flex:none;width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin-right:2px}
 .dswb-read-turn[aria-expanded=true]:before{transform:rotate(45deg) translateY(-2px)}
-.dswb-read-turn:hover,.dswb-read-checkpoint:hover{color:var(--dsw-alias-state-business-primary,#506bda);background:var(--dsw-alias-interactive-bg-hover,#8882)}
-.dswb-read-checkpoint{margin:2px auto;color:var(--dsw-alias-state-business-primary,#506bda)}
+@media (hover:hover){.dswb-read-turn:hover,.dswb-read-checkpoint:hover{color:var(--dsw-alias-state-business-primary,#506bda);background:var(--dsw-alias-interactive-bg-hover,#8882)}}
+.dswb-read-turn:active,.dswb-read-checkpoint:active{background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover,#8882))}
+.dswb-read-turn:focus-visible,.dswb-read-checkpoint:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#506bda));outline-offset:1px}
+.dswb-read-checkpoint{margin:2px auto;color:var(--dsw-alias-state-business-primary,#506bda);font-weight:500}
 [data-dswb-reading=fold]>.dswb-read-turn,[data-dswb-reading=answers]>.dswb-read-turn{position:relative;bottom:auto;margin:10px 0 5px}
-[data-dswb-reading=fold]>.dswb-read-turn{display:block;text-align:left;width:100%;max-width:100%;padding:11px 14px;border:1px solid var(--dsw-alias-border-l2,#8883);border-radius:12px;color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-layer-1,Canvas);box-shadow:0 4px 0 -1px var(--dsw-alias-bg-layer-2,Canvas),0 5px 0 -1px #8996ad4d,0 8px 0 -2px var(--dsw-alias-bg-layer-2,Canvas),0 9px 0 -2px #8996ad33;font-size:13px}
+[data-dswb-reading=fold]>.dswb-read-turn{display:block;text-align:left;width:100%;max-width:100%;padding:11px 14px;border:0;border-radius:12px;color:var(--dsw-alias-label-primary,CanvasText);background:var(--dsw-alias-bg-layer-1,Canvas);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3,#8883),0 4px 0 -1px var(--dsw-alias-bg-layer-2,Canvas),0 5px 0 -1px color-mix(in srgb,var(--dsw-alias-border-l2,#8996ad) 65%,transparent),0 8px 0 -2px var(--dsw-alias-bg-layer-2,Canvas),0 9px 0 -2px color-mix(in srgb,var(--dsw-alias-border-l2,#8996ad) 40%,transparent);font-size:13px;line-height:20px}
 [data-dswb-reading=fold]>.dswb-read-turn:before{display:inline-block;margin:0 12px 1px 0;color:var(--dsw-alias-state-business-primary,#506bda)}
-[data-dswb-reading=fold]>.dswb-read-turn:hover{border-color:var(--dsw-alias-state-business-primary,#506bda)}
+@media (hover:hover){[data-dswb-reading=fold]>.dswb-read-turn:hover{background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);box-shadow:inset 0 0 0 1px var(--dsw-alias-state-business-primary,#506bda),0 4px 0 -1px var(--dsw-alias-bg-layer-2,Canvas),0 5px 0 -1px color-mix(in srgb,var(--dsw-alias-border-l2,#8996ad) 65%,transparent),0 8px 0 -2px var(--dsw-alias-bg-layer-2,Canvas),0 9px 0 -2px color-mix(in srgb,var(--dsw-alias-border-l2,#8996ad) 40%,transparent)}}
+@media (prefers-reduced-motion:reduce){.dswb-read-turn,.dswb-read-checkpoint{transition:none}}
 `

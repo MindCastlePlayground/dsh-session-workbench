@@ -388,14 +388,14 @@ test('header rename controls use icon-only buttons with tooltips and never push 
     const styleEl = head.children.find((el) => el.dataset.dsm === 'header-actions')
     assert.ok(styleEl, 'header-actions style element should be mounted')
 
-    // CSS guarantees: reserved fixed-size trigger at rest, uniform 26x26 rename buttons, enlarged pin/action controls.
+    // CSS guarantees: match 28px header controls, with 26px buttons inside the inline editor.
     assert.match(styleEl.textContent, /\[data-dsm-hdr-rename-host\]\{[^}]*flex:0 0 auto/)
-    assert.match(styleEl.textContent, /\.dsm-hdr-pin\{[^}]*width:30px;height:30px/)
-    assert.match(styleEl.textContent, /\.dsm-hdr-rename-trigger\{[^}]*width:26px;height:26px/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-pin\{[^}]*width:28px;height:28px/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-rename-trigger\{[^}]*width:28px;height:28px/)
     assert.match(styleEl.textContent, /\.dsm-hdr-rename-btn\{[^}]*width:26px;height:26px/)
     assert.match(styleEl.textContent, /\.dsm-hdr-rename-cancel\{[^}]*width:26px;height:26px/)
     assert.match(styleEl.textContent, /\.dsm-hdr-acts\{[^}]*height:32px/)
-    assert.match(styleEl.textContent, /\.dsm-hdr-act\{[^}]*width:28px;height:26px/)
+    assert.match(styleEl.textContent, /\.dsm-hdr-act\{[^}]*width:28px;height:28px/)
 
     const seatProps = {
       sessionId: 'sess-1234567890',
@@ -409,8 +409,8 @@ test('header rename controls use icon-only buttons with tooltips and never push 
     const render = () => {
       reactRuntime.beginRender()
       tree = registeredSeat(seatProps)
-      // Connect ref for toolbarRef so useLayoutEffect finds titleCluster/navEl.
-      const toolbarVNode = collectNodes(tree, (n) => n.props?.className === 'dsm-hdr-acts')[0]
+      // Connect ref for the stable inline toggle so useLayoutEffect finds titleCluster/navEl.
+      const toolbarVNode = collectNodes(tree, (n) => n.props?.className?.includes('dsm-hdr-toggle'))[0]
       if (toolbarVNode?.props?.ref) toolbarVNode.props.ref.current = toolbar
       reactRuntime.flushEffects()
     }
@@ -423,6 +423,21 @@ test('header rename controls use icon-only buttons with tooltips and never push 
     const renameHost = crumbCurrent.children.find((el) => el.getAttribute('data-dsm-hdr-rename-host') === 'true')
     assert.ok(renameHost, 'renameHost should be mounted adjacent to titleSpan')
     assert.equal(titleSpan.getAttribute('data-dsm-title-editable'), 'true')
+
+    // Compact headers relocate each shortcut once and keep inline rename on the title.
+    const toggle = () => collectNodes(tree, (n) => n.props?.className?.includes('dsm-hdr-toggle'))[0]
+    const actionsIn = (root) => collectNodes(root, (n) => n.props?.['data-dsm-hdr-act'])
+      .map((n) => n.props['data-dsm-hdr-act']).sort()
+    const initialActions = actionsIn(tree)
+    assert.equal(toggle().props['aria-expanded'], false)
+    toggle().props.onClick()
+    assert.equal(toggle().props['aria-expanded'], true)
+    const quickPanel = collectNodes(tree, (n) => n.props?.toolbar === true)[0]
+    assert.deepEqual(actionsIn(quickPanel), initialActions.filter((name) => name !== 'rename'))
+    assert.deepEqual(actionsIn(tree), initialActions)
+    quickPanel.props.onClose()
+    assert.equal(toggle().props['aria-expanded'], false)
+    assert.deepEqual(actionsIn(tree), initialActions)
 
     const findRenamePortal = () => collectNodes(tree, (n) => n?.type === 'button' || n?.type === 'span' || n?.type === 'input')
     void findRenamePortal
@@ -631,7 +646,7 @@ test('header title removes width caps for widescreen display, syncs tooltip, exp
     const render = () => {
       reactRuntime.beginRender()
       tree = registeredSeat(seatProps)
-      const toolbarNode = collectNodes(tree, (n) => n?.props?.className === 'dsm-hdr-acts')[0]
+      const toolbarNode = collectNodes(tree, (n) => n?.props?.className?.includes('dsm-hdr-toggle'))[0]
       if (toolbarNode?.props?.ref && !toolbarNode.props.ref.current) {
         toolbarNode.props.ref.current = toolbar
       }
