@@ -254,6 +254,9 @@ function Picker({ sessionId, run, ctx }) {
               </>
             )}
             <hr />
+            <button role="menuitem" onClick={() => show('emergency')}><span>紧急压缩<small>在本机缩减轨迹，适合上下文已满时</small></span><span aria-hidden="true">›</span></button>
+            <button role="menuitem" onClick={() => show('partial')}><span>部分压缩<small>选择同一轮内连续的调用或回复</small></span><span aria-hidden="true">›</span></button>
+            <hr />
             <button role="menuitem" onClick={() => show('pins')}><span>固定上下文</span><span aria-hidden="true">›</span></button>
             <button role="menuitem" onClick={() => show('tools')}><span>工具调用</span><span aria-hidden="true">›</span></button>
             <button role="menuitem" onClick={() => show('history')}><span>压缩历史</span><span aria-hidden="true">›</span></button>

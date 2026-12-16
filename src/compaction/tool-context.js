@@ -1,4 +1,4 @@
-import { isSeqHidden } from '../message-edit/tree.js'
+import { isContextEventHidden } from './history.js'
 
 function invalid(message, status = 400) {
   throw Object.assign(new Error(message), { status })
@@ -36,7 +36,7 @@ export function activeMessages(session, events, hidden) {
   const messages = []
   for (const seq of session.surface.nodes) {
     const event = session.eventAt ? session.eventAt(seq) : events[seq]
-    if (!event || (event.type !== 'system/message' && isSeqHidden(seq, hidden))) continue
+    if (!event || (event.type !== 'system/message' && isContextEventHidden(event, hidden))) continue
     const message = session.deriveEventMessage(event)
     if (message) messages.push({ seq, turn: event.data?.turn, message })
   }

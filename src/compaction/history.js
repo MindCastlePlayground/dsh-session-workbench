@@ -1,5 +1,17 @@
 import { computeTreeView, isSeqHidden, rebuildEditTree } from '../message-edit/tree.js'
 
+function trajectoryOperation(event) {
+  if (event.type !== 'user/message' || event.data?.source?.kind !== 'compact-checkpoint' || event.surfaceOp?.op !== 'replace') return
+  return /^【(紧急压缩|部分压缩)】/u.exec(event.data.content?.[0]?.text)?.[1]
+}
+
+// A range can belong to a shared turn before the edited tail. Its checkpoint
+// is appended later, but must follow the visibility of the original turn.
+export function isContextEventHidden(event, hiddenRanges) {
+  const seq = trajectoryOperation(event) ? event.surfaceOp.startSeq : event.seq
+  return isSeqHidden(seq, hiddenRanges)
+}
+
 function textBlocks(content) {
   if (!Array.isArray(content)) return ''
   return content
@@ -62,8 +74,8 @@ function assistantOriginals(event) {
   return originals
 }
 
-function originalFor(event, validCheckpointSeqs, hiddenRanges) {
-  if (!event || !Number.isSafeInteger(event.seq) || isSeqHidden(event.seq, hiddenRanges)) return null
+function originalFor(event, validCheckpointSeqs) {
+  if (!event || !Number.isSafeInteger(event.seq)) return null
   if (event.type === 'user/message') {
     const kind = event.data?.source?.kind
     if (kind === 'compact-checkpoint' && validCheckpointSeqs.has(event.seq)) {
@@ -105,7 +117,7 @@ export function compressionHistory(events, detailSeq = null) {
 
   const summariesById = new Map()
   for (const event of events) {
-    if (event?.type !== 'compaction/summary' || isSeqHidden(event.seq, hiddenRanges) ||
+    if (event?.type !== 'compaction/summary' ||
         typeof event.data?.compactionId !== 'string') continue
     const id = event.data.compactionId
     if (!summariesById.has(id)) summariesById.set(id, [])
@@ -115,14 +127,16 @@ export function compressionHistory(events, detailSeq = null) {
   const checkpoints = []
   const validCheckpointSeqs = new Set()
   for (const event of events) {
-    if (event?.type !== 'user/message' || isSeqHidden(event.seq, hiddenRanges) ||
+    if (event?.type !== 'user/message' || isContextEventHidden(event, hiddenRanges) ||
         event.data?.source?.kind !== 'compact-checkpoint') continue
     const source = event.data.source
     if (typeof source.compactionId !== 'string' || event.surfaceOp?.op !== 'replace') continue
     const sourceSeqs = Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : []
     const sourceSeqSet = new Set(sourceSeqs)
+    const operation = trajectoryOperation(event)
     const candidates = (summariesById.get(source.compactionId) ?? []).filter((candidate) =>
       candidate.seq < event.seq
+      && (operation || !isSeqHidden(candidate.seq, hiddenRanges))
       && Array.isArray(candidate.data?.shadowedSeqs)
       && candidate.data.shadowedSeqs.every((seq) => Number.isSafeInteger(seq) && seq >= 0)
       && candidate.data.shadowedSeqs.every((seq) => sourceSeqSet.has(seq)),
@@ -137,6 +151,7 @@ export function compressionHistory(events, detailSeq = null) {
     const summary = summaryText(summaryEvent.data.summary) || messageText(event)
     const commandId = source.sourceCommandId ?? summaryEvent.data.sourceCommandId ?? null
     checkpoints.push({
+      ...(operation && { operation }),
       seq: event.seq,
       time: event.time ?? null,
       id: source.compactionId,
@@ -164,12 +179,12 @@ export function compressionHistory(events, detailSeq = null) {
     let beforeChars = 0
     for (const seq of checkpoint.detail.shadowedSeqs) {
       const event = bySeq.get(seq)
-      if (event && isSeqHidden(seq, hiddenRanges)) continue
+      if (event && isContextEventHidden(event, hiddenRanges)) continue
       if (!event) {
         missing++
         continue
       }
-      const original = originalFor(event, validCheckpointSeqs, hiddenRanges)
+      const original = originalFor(event, validCheckpointSeqs)
       if (!original) {
         continue
       }

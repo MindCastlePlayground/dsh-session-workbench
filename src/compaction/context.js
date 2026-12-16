@@ -3,6 +3,7 @@ import { computeTreeView, isSeqHidden, rebuildEditTree } from '../message-edit/t
 import { compressionHistory } from './history.js'
 import { contextTurns, trimmedTransfer } from './trim.js'
 import { toolRequest } from './tool-context.js'
+import { trajectoryRequest } from './trajectory.js'
 
 const LIMIT = 8000
 function invalid(message, status = 400) {
@@ -52,7 +53,7 @@ export function contextPins(db) {
   }
 }
 
-export function registerContextTools(ctx, pins, projection = {}) {
+export function registerContextTools(ctx, pins, projection = {}, summarizeRange) {
   let supported = false
   // The prompt registry is shared by agents. Resolve each session at request time.
   ctx.inject(['systemPrompt'], scope => {
@@ -88,6 +89,9 @@ export function registerContextTools(ctx, pins, projection = {}) {
       if (typeof sid !== 'string' || !sid) invalid('缺少会话')
       const session = ctx.sessions.get(sid)
       if (!session || session.header.origin === 'subagent') invalid('请在已打开的主会话中使用此功能', 404)
+      if (['trajectory', 'emergency', 'partial'].includes(action)) {
+        return send(200, await trajectoryRequest(ctx, session, projection, body, summarizeRange))
+      }
       if (['tools', 'tool-detail', 'tool-update'].includes(action)) {
         return send(200, toolRequest(session, body, projection, ctx.agents?.get(sid)))
       }

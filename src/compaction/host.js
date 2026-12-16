@@ -137,7 +137,12 @@ export function applyCompaction(ctx, projection = {}) {
     'workbench: compaction hooks',
   )
   registerRecall(ctx, store.get)
-  registerContextTools(ctx, store.pins, projection)
+  registerContextTools(ctx, store.pins, projection, (agent, text, signal) => {
+    const engine = ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction')
+    if (!engine?.config?.modelPolicies) throw Object.assign(new Error('当前引擎不支持模型摘要'), { status: 409 })
+    return summarize(ctx, shortPolicy(engine.config), { algorithm: 'trajectory', recall: store.get(agent.session.header).recall },
+      { messages: [{ role: 'user', content: [{ type: 'text', text }] }] }, agent, signal)
+  })
   async function handler(req, res) {
     const send = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })

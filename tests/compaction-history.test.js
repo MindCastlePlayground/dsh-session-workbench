@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { compressionHistory } from '../src/compaction/history.js'
+import { activeMessages } from '../src/compaction/tool-context.js'
 import { planBranchRecord, planSwitchRecord, rebuildEditTree } from '../src/message-edit/tree.js'
 
 const text = (value) => ({ type: 'text', text: value })
@@ -113,4 +114,22 @@ test('history hides compaction summaries and checkpoints inside an inactive edit
   events.push(event(events.length, 'hook/invoked', switchBack))
   assert.deepEqual(compressionHistory(events).map(({ seq }) => seq), [11, 7])
   assert.equal(compressionHistory(events, 11)[0].summary, 'Summary two.')
+})
+
+test('a partial checkpoint of an earlier shared step survives editing a later question', () => {
+  const events = fixture().slice(0, 4)
+  events.push(
+    event(4, 'user/message', { source: { kind: 'user' }, content: [text('Later question')] }, { surfaceOp: 'append' }),
+    event(5, 'compaction/summary', { compactionId: 'part', summary: [text('File opened')], shadowedSeqs: [1, 3] }),
+    event(6, 'user/message', {
+      source: { kind: 'compact-checkpoint', compactionId: 'part' }, content: [text('【部分压缩】File opened')],
+    }, { surfaceOp: { op: 'replace', startSeq: 1, endSeq: 3 }, sourceEventSeqs: [5, 1, 3] }),
+  )
+  const branch = planBranchRecord(events, rebuildEditTree(events), 4, 'Edited question', events.length)
+  events.push(event(events.length, 'hook/invoked', branch))
+  assert.equal(compressionHistory(events, 6)[0].operation, '部分压缩')
+  const session = { surface: { nodes: [0, 6, 4] }, deriveEventMessage: ev => ev.data }
+  const visible = hidden => activeMessages(session, events, hidden).map(m => m.seq)
+  assert.deepEqual(visible([{ start: 4, end: 6 }]), [0, 6])
+  assert.deepEqual(visible([{ start: 1, end: 3 }]), [0, 4])
 })

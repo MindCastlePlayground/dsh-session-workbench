@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { TrajectoryPanel, trajectoryStyles } from './trajectory-panel.jsx'
 
 const tabs = { pins: '固定上下文', tools: '工具调用', history: '压缩历史', trim: '裁剪上下文' }
+const trajectoryTabs = { emergency: '紧急压缩', partial: '部分压缩', history: '压缩历史' }
 const roles = { user: '提问', assistant: '回复', 'tool-call': '工具调用', tool: '工具结果', checkpoint: '上次压缩' }
 const toolModes = { original: '原始', edit: '已改写', omit: '已排除' }
 const TOOL_LIMIT = 32000
@@ -69,13 +71,17 @@ async function request(sessionId, action, args, signal) {
   return result
 }
 
+function historyLabel(item) {
+  return item.operation || (item.manual ? '手动压缩' : '自动压缩')
+}
+
 function History({ history, node, load, back }) {
   if (!history.length) return <p className="wc-empty">此会话还没有压缩记录</p>
   if (node) {
     const ratio = node.beforeChars > 0 ? node.afterChars / node.beforeChars * 100 : null
     return <>
       <button className="wc-link" onClick={back}>‹ 返回压缩历史</button>
-      <h3>{date(node.time)} · {node.manual ? '手动' : '自动'}压缩</h3>
+      <h3>{date(node.time)} · {historyLabel(node)}</h3>
       <p className="wc-muted">{node.count} 个来源节点{node.tokens != null && ' · 原文 ' + node.tokens.toLocaleString() + ' Token'}
         {node.model && ' · ' + node.model}</p>
       <h4>压缩摘要</h4>
@@ -95,7 +101,7 @@ function History({ history, node, load, back }) {
   }
   return history.map((item, i) => <button key={item.seq} className="wc-record" onClick={() => load(item.seq)}>
     <span className="wc-index">{history.length - i}</span>
-    <span><strong>{date(item.time)} · {item.manual ? '手动压缩' : '自动压缩'}</strong>
+    <span><strong>{date(item.time)} · {historyLabel(item)}</strong>
       <span className="wc-muted">{item.count} 个来源节点{item.tokens != null && ' · ' + item.tokens.toLocaleString() + ' Token'}</span>
       <span className="wc-preview">{item.preview}</span></span>
     <span>›</span>
@@ -450,6 +456,8 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
   const scroll = useRef(null)
   const detailAbort = useRef(null)
   const [tab, setTab] = useState(initial.tab)
+  const isTrace = tab === 'emergency' || tab === 'partial'
+  const panelTabs = ['emergency', 'partial'].includes(initial.tab) ? trajectoryTabs : tabs
   const [target, setTarget] = useState(initial.target)
   const [retry, setRetry] = useState(0)
   const [data, setData] = useState(null)
@@ -485,11 +493,12 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
     setPage(0)
     setQuery('')
     async function read() {
-      const action = tab === 'history' ? 'history' : tab === 'tools' ? 'tools' : 'list'
+      const action = isTrace ? 'trajectory' : tab === 'history' ? 'history' : tab === 'tools' ? 'tools' : 'list'
       const result = await request(sessionId, action, {}, signal)
       if (signal.aborted) return
-      if (target?.key && tab === 'history') {
-        const item = result.history.find(h => target.key === (h.manual ? '7:command' + h.commandId : '10:compaction' + h.id))
+      if ((target?.key || target?.seq != null) && tab === 'history') {
+        const item = result.history.find(h => target.seq != null ? h.seq === target.seq :
+          target.key === (h.manual ? '7:command' + h.commandId : '10:compaction' + h.id))
         if (item) {
           const detail = await request(sessionId, 'detail', { seq: item.seq }, signal)
           if (signal.aborted) return
@@ -614,10 +623,10 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
       setBusy(false)
     }
   }
-  function changeTab(key) {
+  function changeTab(key, nextTarget = null) {
     if (key === tab) return
     detailAbort.current?.abort()
-    setTarget(null)
+    setTarget(nextTarget)
     setData(null)
     setError('')
     setToolDetail(null)
@@ -647,12 +656,15 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
     onCancel={e => { e.preventDefault(); if (!busy) onClose() }}
     onClick={e => { if (e.target === ref.current && !busy) onClose() }}>
     <div className="wc-panel">
-      <header>{Object.entries(tabs).map(([key, title]) =>
+      <header>{Object.entries(panelTabs).map(([key, title]) =>
         <button key={key} aria-pressed={tab === key} disabled={busy} onClick={() => changeTab(key)}>{title}</button>)}
         <button className="wc-close" aria-label="关闭" disabled={busy} onClick={onClose}>×</button>
       </header>
       {error && <div className="wc-error" role="alert">{error}
-        {!data && <button onClick={() => setRetry(i => i + 1)}>重试</button>}</div>}
+        {(!data || isTrace) && <button disabled={busy} onClick={() => setRetry(i => i + 1)}>{data ? '刷新' : '重试'}</button>}</div>}
+      {isTrace && data ? <TrajectoryPanel key={tab} mode={tab} data={data} busy={busy}
+        execute={args => act(tab, { ...args, revision: data.revision })}
+        refresh={() => setRetry(i => i + 1)} history={() => changeTab('history', { seq: data.result.seq })} /> :
       <div className="wc-scroll" ref={scroll} aria-busy={busy}>
         {!data ? !error && <p className="wc-empty">正在读取会话…</p> : tab === 'history' ?
           <History history={data.history} node={node} load={seq => !busy && act('detail', { seq })}
@@ -718,7 +730,7 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
                 <button disabled={page >= pages - 1} onClick={() => { setPage(page + 1); scroll.current.scrollTop = 0 }}>下一页</button>
               </div>}
             </>}
-      </div>
+      </div>}
       {tab === 'trim' && data && !created && <footer>
         <span>已选 {selected.size} 轮</span>
         <button disabled={busy || !selected.size} onClick={() => setSelected(new Set())}>清空</button>
@@ -747,6 +759,7 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
 }
 
 export const contextStyles = `
+${trajectoryStyles}
 .dswb-cp-modes{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:2px 0}
 .dswb-cp-modes button{justify-content:center;padding:6px 8px;font-size:12px;line-height:18px;font-weight:500}
 .dswb-context{--wc-accent:var(--dsw-alias-state-business-primary,#4564ce);--wc-muted:var(--dsw-alias-label-secondary,#717b8e);--wc-line:var(--dsw-alias-border-l2,#8996ad38);--wc-fill:var(--dsw-alias-interactive-bg-hover,#8996ad15);--wc-active:var(--dsw-alias-interactive-bg-active,var(--wc-fill));margin:auto;padding:0;width:min(670px,calc(100vw - 28px));max-width:none;max-height:none;border:0;border-radius:16px;background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);font-size:14px;line-height:1.6;box-shadow:var(--dsw-elevation-panel,0 12px 55px #0002),inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3,var(--wc-line));overflow:hidden}
