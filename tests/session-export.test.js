@@ -278,12 +278,24 @@ test('DiagramsController mounts interactive portals on Mermaid and PlantUML code
     assert.equal(portalNodes[0].props.kind, 'mermaid')
     assert.equal(portalNodes[1].props.kind, 'plantuml')
 
-    // Mount one DiagramBlockPortal directly to verify toolbar action buttons
-    const p0 = reactHarness.mount(portalNodes[0].type, portalNodes[0].props, 'portal-0')
-    assert.equal(collectVNodes(p0.tree, (n) => n && n.props && n.props['data-dswb-dg-act'] === 'copy-code').length, 1)
-    assert.equal(collectVNodes(p0.tree, (n) => n && n.props && n.props['data-dswb-dg-act'] === 'copy-png').length, 1)
-    assert.equal(collectVNodes(p0.tree, (n) => n && n.props && n.props['data-dswb-dg-act'] === 'copy-jpg').length, 1)
-    p0.unmount()
+    // The shallow renderer needs a separate mount for the shared format controls.
+    for (const { type, props } of portalNodes) {
+      const portal = reactHarness.mount(type, props, `portal-${props.kind}`)
+      let buttons
+      try {
+        assert.equal(collectVNodes(portal.tree, n => n.props?.['data-dswb-dg-act'] === 'copy-code').length, 1)
+        const controls = collectVNodes(portal.tree, n => n.type?.name === 'FormatActionButtons')
+        assert.equal(controls.length, 1, `${props.kind} format controls`)
+        buttons = reactHarness.mount(controls[0].type, controls[0].props)
+        for (const action of ['copy-png', 'copy-jpg', 'download-png', 'download-jpg']) {
+          const matches = collectVNodes(buttons.tree, n => n.type === 'button' && n.props['data-dswb-dg-act'] === action)
+          assert.equal(matches.length, 1, `${props.kind} ${action}`)
+        }
+      } finally {
+        buttons?.unmount()
+        portal.unmount()
+      }
+    }
 
     mounted.unmount()
   } finally {
