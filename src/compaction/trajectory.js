@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { isSeqHidden } from '../message-edit/tree.js'
 import { projectTools } from './tool-context.js'
+import { blockText, previewRows, resultId, timeline } from './timeline.js'
+import { compactionIssue, manualTarget } from './diagnostics.js'
 
 function invalid(message, status = 400) {
   throw Object.assign(new Error(message), { status })
@@ -26,12 +28,12 @@ function describe(rows, edits) {
         const args = typeof block.arguments === 'string' ? block.arguments : JSON.stringify(block.arguments ?? {})
         lines.push(`调用 ${block.name} [${block.id}] ${args}`)
         if (args !== '{}') preview.push(args.slice(0, 124))
-      } else if (block.type === 'text' && block.text.trim()) {
-        const who = message.role === 'tool' ? `结果 [${message.toolCallId ?? message.source?.callId}]` : '助手'
-        lines.push(who + ' ' + block.text.trim())
-        preview.push(block.text.trim().slice(0, 124))
-      } else if (block.type === 'image' || block.type === 'file') {
-        lines.push('[附件未摘录]')
+      } else {
+        const value = blockText([block]).trim()
+        if (!value) continue
+        const who = message.role === 'tool' ? `结果 [${resultId(message)}]` : '助手'
+        lines.push(who + ' ' + value)
+        preview.push(value.slice(0, 124))
       }
     }
   }
@@ -75,9 +77,9 @@ function trajectory(ctx, session, projection) {
     if (pending.size !== calls.length || calls.some(call => !call.id)) { run = null; continue }
     while (pending.size && i + 1 < nodes.length) {
       const next = events[nodes[i + 1]]
-      if (next?.type !== 'tool/result' || next.data.turn !== turn || isSeqHidden(next.seq, state.hiddenRanges)) break
+      if (next?.type !== 'tool/result' || (next.data.turn ?? turn) !== turn || isSeqHidden(next.seq, state.hiddenRanges)) break
       const result = session.deriveEventMessage(next)
-      if (!result || !pending.delete(result.toolCallId ?? result.source?.callId)) break
+      if (!result || !pending.delete(resultId(result))) break
       rows.push({ seq: next.seq, turn, message: result })
       i++
     }
@@ -96,9 +98,14 @@ function trajectory(ctx, session, projection) {
     })
   }
   const hash = createHash('sha256')
-  hash.update(JSON.stringify([nodes, session.surface.contentGeneration, state.hiddenRanges]))
+  hash.update(JSON.stringify([nodes, events.length, session.surface.contentGeneration, state.hiddenRanges, [...(state.toolEdits ?? [])]]))
   for (const { steps } of runs) for (const step of steps) hash.update(JSON.stringify(step))
-  return { runs, revision: hash.digest('hex'), total: measurement.totalTokens, busy: turnOpen || compactOpen }
+  return {
+    runs, revision: hash.digest('hex'), total: measurement.totalTokens, busy: turnOpen || compactOpen,
+    rows: () => timeline(session, events, state, prices, runs),
+    nativeTarget: manualTarget(events, measurement), issue: compactionIssue(events),
+    toolCount: session.requestHeader?.()?.tools?.length ?? 0,
+  }
 }
 
 function localSummary(steps) {
@@ -128,7 +135,7 @@ function prepare(meter, steps, mode, summary = localSummary(steps)) {
   return { steps, message, summary, before, after }
 }
 
-function emergency(meter, runs) {
+function emergency(meter, runs, single = false) {
   // Preserve the latest exchange when a useful earlier reduction is possible.
   // A single oversized result can itself be the only useful target.
   const last = runs.at(-1)?.steps.at(-1)
@@ -136,10 +143,12 @@ function emergency(meter, runs) {
   for (const { steps } of runs) {
     const earlier = steps.at(-1) === last ? steps.slice(0, -1) : steps
     if (!earlier.length) continue
-    const plan = prepare(meter, earlier, 'emergency')
-    if (plan.before > plan.after && (!best || plan.before - plan.after > best.before - best.after)) best = plan
+    for (const group of single ? earlier.map(step => [step]) : [earlier]) {
+      const plan = prepare(meter, group, 'emergency')
+      if (plan.before > plan.after && (!best || plan.before - plan.after > best.before - best.after)) best = plan
+    }
   }
-  if (best || !last) return best
+  if (best || !last || single) return best
   const plan = prepare(meter, [last], 'emergency')
   return plan.before > plan.after ? plan : null
 }
@@ -151,9 +160,12 @@ function describePlan(plan) {
 
 function listing(ctx, trace) {
   const plan = emergency(ctx.tokenMeter, trace.runs)
+  const largest = plan?.steps.length > 1 && emergency(ctx.tokenMeter, trace.runs, true)
   return {
     revision: trace.revision, total: trace.total, busy: trace.busy,
+    timeline: previewRows(trace.rows()), nativeTarget: trace.nativeTarget, issue: trace.issue, toolCount: trace.toolCount,
     emergency: plan && { ...describePlan(plan), preview: plan.summary[0].text },
+    largest: largest ? { ...describePlan(largest), preview: largest.summary[0].text } : null,
     runs: trace.runs.map(({ turn, steps }) => ({
       turn, steps: steps.map(({ start, end, name, preview, tokens }) => ({ start, end, name, preview, tokens })),
     })),
@@ -230,6 +242,19 @@ export async function trajectoryRequest(ctx, session, projection, body, summariz
     invalid('当前宿主不支持轨迹压缩', 409)
   }
   if (body.action === 'trajectory') return listing(ctx, trajectory(ctx, session, projection))
+  if (body.action === 'trajectory-detail') {
+    const trace = trajectory(ctx, session, projection)
+    if (trace.revision !== body.revision) invalid('上下文已变化，请刷新轨迹', 409)
+    const row = trace.rows().find(item => item.seq === body.seq)
+    if (!row) invalid('未找到这条轨迹', 404)
+    if (body.index === undefined) return { text: row.text }
+    const call = Number.isSafeInteger(body.index) && row.calls[body.index]
+    if (!call) invalid('未找到这次调用', 404)
+    const detail = { args: call.args, text: call.text }
+    if (call.original !== undefined) detail.original = call.original
+    return detail
+  }
+  if (body.action === 'emergency' && ![undefined, 'range', 'largest'].includes(body.scope)) invalid('请选择紧急压缩范围')
   const agent = ctx.agents.get(session.id)
   if (!agent || agent.session !== session || !agent.runMaintenance || !ctx.sessions.flush || !('currentBatchPublication' in session)) {
     invalid('请在支持批量写入的 DSH 中打开主会话', 409)
@@ -242,13 +267,13 @@ export async function trajectoryRequest(ctx, session, projection, body, summariz
       if (trace.busy || trace.revision !== body.revision) invalid('上下文已变化，请刷新后重新选择', 409)
       const { plan, facts } = body.action === 'partial'
         ? await partial(ctx, trace, body, agent, summarizeRange, signal)
-        : { plan: emergency(ctx.tokenMeter, trace.runs), facts: { provider: 'local', model: 'emergency' } }
+        : { plan: emergency(ctx.tokenMeter, trace.runs, body.scope === 'largest'), facts: { provider: 'local', model: 'emergency' } }
       if (!plan) invalid('没有可缩小的完整轨迹')
       signal.throwIfAborted()
       if (body.method === 'model' && trajectory(ctx, session, projection).revision !== body.revision) {
         invalid('生成摘要时上下文发生变化，未替换原文，请刷新后重试', 409)
       }
-      const result = await commit(ctx, session, plan, facts)
+      const result = { ...await commit(ctx, session, plan, facts), mode: body.action }
       return { ...listing(ctx, trajectory(ctx, session, projection)), result }
     })
   } catch {

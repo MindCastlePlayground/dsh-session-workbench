@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { TrajectoryPanel, trajectoryStyles } from './trajectory-panel.jsx'
 
 const tabs = { pins: '固定上下文', tools: '工具调用', history: '压缩历史', trim: '裁剪上下文' }
-const trajectoryTabs = { emergency: '紧急压缩', partial: '部分压缩', history: '压缩历史' }
+const trajectoryTabs = { trace: '轨迹与压缩', history: '压缩历史' }
 const roles = { user: '提问', assistant: '回复', 'tool-call': '工具调用', tool: '工具结果', checkpoint: '上次压缩' }
 const toolModes = { original: '原始', edit: '已改写', omit: '已排除' }
 const TOOL_LIMIT = 32000
@@ -61,7 +61,7 @@ function validateTextDraft(text, original, editable) {
   return ''
 }
 
-async function request(sessionId, action, args, signal) {
+export async function request(sessionId, action, args, signal) {
   const res = await fetch('/dswb-context', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId, action, ...args }), signal,
@@ -456,8 +456,8 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
   const scroll = useRef(null)
   const detailAbort = useRef(null)
   const [tab, setTab] = useState(initial.tab)
-  const isTrace = tab === 'emergency' || tab === 'partial'
-  const panelTabs = ['emergency', 'partial'].includes(initial.tab) ? trajectoryTabs : tabs
+  const isTrace = tab === 'trace'
+  const panelTabs = initial.tab === 'trace' ? trajectoryTabs : tabs
   const [target, setTarget] = useState(initial.target)
   const [retry, setRetry] = useState(0)
   const [data, setData] = useState(null)
@@ -652,7 +652,7 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
     if (!next.delete(seq)) next.add(seq)
     setSelected(next)
   }
-  return <dialog ref={ref} className="dswb-context" aria-label="会话上下文"
+  return <dialog ref={ref} className={'dswb-context' + (isTrace ? ' wc-wide' : '')} aria-label="会话上下文"
     onCancel={e => { e.preventDefault(); if (!busy) onClose() }}
     onClick={e => { if (e.target === ref.current && !busy) onClose() }}>
     <div className="wc-panel">
@@ -662,8 +662,9 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
       </header>
       {error && <div className="wc-error" role="alert">{error}
         {(!data || isTrace) && <button disabled={busy} onClick={() => setRetry(i => i + 1)}>{data ? '刷新' : '重试'}</button>}</div>}
-      {isTrace && data ? <TrajectoryPanel key={tab} mode={tab} data={data} busy={busy}
-        execute={args => act(tab, { ...args, revision: data.revision })}
+      {isTrace && data ? <TrajectoryPanel data={data} busy={busy}
+        detail={(args, signal) => request(sessionId, 'trajectory-detail', { ...args, revision: data.revision }, signal)}
+        execute={(action, args) => act(action, { ...args, revision: data.revision })}
         refresh={() => setRetry(i => i + 1)} history={() => changeTab('history', { seq: data.result.seq })} /> :
       <div className="wc-scroll" ref={scroll} aria-busy={busy}>
         {!data ? !error && <p className="wc-empty">正在读取会话…</p> : tab === 'history' ?

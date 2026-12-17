@@ -1,7 +1,7 @@
 import React, { useRef, useState, useEffect, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { readingModes, readingStyles, useMessageFolding, useReadingTools } from './reading.js'
-import { ContextPanel, contextStyles } from './context-panel.jsx'
+import { ContextPanel, contextStyles, request as contextRequest } from './context-panel.jsx'
 
 const choices = [
   ['native', '原生压缩', '使用 DSH 默认策略，适合常规会话'],
@@ -254,8 +254,7 @@ function Picker({ sessionId, run, ctx }) {
               </>
             )}
             <hr />
-            <button role="menuitem" onClick={() => show('emergency')}><span>紧急压缩<small>在本机缩减轨迹，适合上下文已满时</small></span><span aria-hidden="true">›</span></button>
-            <button role="menuitem" onClick={() => show('partial')}><span>部分压缩<small>选择同一轮内连续的调用或回复</small></span><span aria-hidden="true">›</span></button>
+            <button role="menuitem" onClick={() => show('trace')}><span>轨迹与压缩<small>查看工具详情 · 紧急压缩 · 部分压缩</small></span><span aria-hidden="true">›</span></button>
             <hr />
             <button role="menuitem" onClick={() => show('pins')}><span>固定上下文</span><span aria-hidden="true">›</span></button>
             <button role="menuitem" onClick={() => show('tools')}><span>工具调用</span><span aria-hidden="true">›</span></button>
@@ -288,7 +287,12 @@ export function applyCompactionClient(ctx) {
     const result = await ctx.remote.commands.execute(sid, '/compact', [])
     if (!result.ok) throw new Error(result.error.message)
     if (!result.value) throw new Error('当前会话无法执行 /compact')
-    if (result.value.result.kind === 'error') throw new Error(result.value.result.text)
+    const { commandId, result: outcome } = result.value
+    if (outcome.kind === 'error') {
+      const detail = commandId && await contextRequest(sid, 'compaction-issue', { commandId }).catch(() => null)
+      throw new Error(detail?.issue || outcome.text)
+    }
+    if (outcome.text === 'No compactable history yet.') throw new Error('保留最近一步后，没有可供原生压缩的历史。')
   }
   ctx.effect(() => {
     const style = document.createElement('style')

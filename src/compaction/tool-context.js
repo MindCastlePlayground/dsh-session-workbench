@@ -1,4 +1,5 @@
 import { isContextEventHidden } from './history.js'
+import { blockText, resultId } from './timeline.js'
 
 function invalid(message, status = 400) {
   throw Object.assign(new Error(message), { status })
@@ -57,7 +58,7 @@ function pairsOf(messages, edits) {
         }
       }
     } else if (message.role === 'tool') {
-      const id = message.toolCallId ?? message.source?.callId
+      const id = resultId(message)
       const parent = pending.get(id)
       if (!parent || !message.id) continue
       pending.delete(id)
@@ -102,7 +103,7 @@ export function projectTools(messages, edits) {
 function describe({ seq, call, turn, result, override }, detail = false) {
   const rawArgs = typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments ?? {})
   const args = override?.args ?? rawArgs
-  const original = result.content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+  const original = blockText(result.content)
   const text = override?.text ?? original
   if (detail) return { args, text, textEditable: result.content.every(block => block.type === 'text') }
   const mode = override?.mode ?? 'original'

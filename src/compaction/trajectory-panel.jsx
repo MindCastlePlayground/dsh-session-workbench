@@ -1,126 +1,365 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 
-const fmt = n => n.toLocaleString()
+const fmt = n => n?.toLocaleString() ?? '—'
+const elapsed = ms => ms == null ? null : ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(1) + ' s'
+const labels = { assistant: '助手', user: '用户', checkpoint: '摘要', developer: '指令', tool: '工具', context: '环境', goal: '目标' }
+const states = { error: '失败', ok: '完成', pending: '未返回' }
 
-export function TrajectoryPanel({ mode, data, busy, execute, refresh, history }) {
-  const { runs, emergency, result } = data
-  const auto = mode === 'emergency'
-  const [index, setIndex] = useState(runs.length - 1)
-  const [anchor, setAnchor] = useState(null)
-  const [end, setEnd] = useState(null)
-  const [method, setMethod] = useState('local')
-  const run = auto ? runs.find(r => r.steps.some(step => step.start === emergency?.start)) : runs[index]
-  const steps = run?.steps || []
-  const startIndex = auto ? steps.findIndex(step => step.start === emergency?.start)
-    : anchor === null ? -1 : Math.min(anchor, end ?? anchor)
-  const endIndex = auto ? steps.findIndex(step => step.end === emergency?.end)
-    : Math.max(anchor, end ?? anchor)
-  const selected = startIndex < 0 ? [] : steps.slice(startIndex, endIndex + 1)
-  const tokens = selected.reduce((n, step) => n + step.tokens, 0)
-  const peak = Math.max(1, ...steps.map(step => step.tokens))
-  function choose(i) {
-    if (anchor === null || end !== null) {
-      setAnchor(i)
-      setEnd(null)
-    } else if (anchor === i) setAnchor(null)
-    else setEnd(i)
-  }
-  if (result) return <>
+function Detail({ row, index, load, pick }) {
+  const [value, setValue] = useState(null)
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+  const call = row.calls[index]
+  const [limit, setLimit] = useState(16000)
+  const box = useRef(null)
+  useEffect(() => {
+    if (!box.current) return
+    const viewport = box.current.closest('.wc-scroll')
+    if (box.current.getBoundingClientRect().bottom > viewport.getBoundingClientRect().bottom) {
+      box.current.previousElementSibling.scrollIntoView({ block: 'start' })
+    }
+  }, [value])
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    load({ seq: row.seq, index }, signal).then(data => {
+      if (!signal.aborted) setValue(data)
+    }).catch(e => { if (!signal.aborted) setError(e.message) })
+    return () => controller.abort()
+  }, [retry])
+  if (error) return <div className="wc-error" role="alert">{error}<button onClick={() => { setError(''); setRetry(n => n + 1) }}>重试</button></div>
+  if (!value) return <div className="wc-muted" role="status">正在读取原文…</div>
+  return <div className="wt-detail" ref={box}>
+    {call ? <>
+      <div><b>调用参数</b><small>{call.id} · {elapsed(call.ms) ?? states[call.status]}</small>
+        {pick && <button className="wc-link" onClick={pick}>{row.calls.length > 1 ? '选择整组调用' : '选择此步'}</button>}
+      </div>
+      <pre tabIndex={0}>{value.args}</pre>
+      <div><b>工具返回 · {states[call.status]}</b><small>{call.resultSeq != null && '#' + call.resultSeq + ' · '}{fmt(value.text.length)} 字符</small></div>
+    </> : <div><b>{labels[row.kind]}消息</b><small>#{row.seq}
+      {row.input != null && ' · 输入 ' + fmt(row.input) + ' / 输出 ' + fmt(row.output) + ' Token'}</small></div>}
+    <pre tabIndex={0}>{value.text.slice(0, limit) || (call?.status === 'pending' ? '尚未收到工具返回' : '无文本内容')}</pre>
+    {value.text.length > limit && <button className="wc-link" onClick={() => setLimit(value.text.length)}>展开全部 {fmt(value.text.length)} 字符</button>}
+    {value.original != null && <details><summary>裁剪前的返回 · {fmt(value.original.length)} 字符</summary>
+      <pre tabIndex={0}>{value.original}</pre>
+    </details>}
+  </div>
+}
+
+function Entry({ row, index, detail, peak, pick }) {
+  const [open, setOpen] = useState(false)
+  const call = row.calls[index]
+  const kind = call ? 'tool' : row.kind
+  const expandable = !!(call || row.preview || row.input != null || row.output != null)
+  const size = call ? call.tokens : row.tokens
+  const duration = elapsed(call ? call.ms : row.ms)
+  return <>
+    <button className={'wt-entry wt-' + kind} aria-expanded={expandable ? open : undefined}
+      data-result={call?.resultSeq} disabled={!expandable} onClick={() => setOpen(!open)}>
+      <span className="wt-badge">{labels[kind]}</span>
+      <span className="wt-main">
+        {call ? <>
+          <b>{call.name}</b>
+          {call.status !== 'ok' && <em>{states[call.status]}</em>}
+          {call.edited && <small>已改写</small>}{call.pruned && <small>已裁剪</small>}
+          <code>{call.args}</code>
+          <span className="wt-output">{call.preview || (call.status === 'pending' ? '等待返回' : '无文本返回')}</span>
+        </> : <span>{row.preview || (row.calls.length > 1 ? row.calls.length + ' 次并行调用' : '仅工具调用')}</span>}
+      </span>
+      <small className="wt-time">{duration}</small>
+      <span className="wt-price">{fmt(size)}
+        {size != null && <span><i style={{ width: Math.max(2, size * 100 / peak) + '%' }} /></span>}
+      </span>
+      <span className="wt-chevron" aria-hidden="true">{expandable && '›'}</span>
+    </button>
+    {open && <Detail row={row} index={index} load={detail} pick={pick} />}
+  </>
+}
+
+function Done({ data, refresh, history }) {
+  const { result, nativeTarget, toolCount } = data
+  return <>
     <div className="wc-scroll wc-trace wc-trace-done" role="status">
-      <h3>{auto ? '紧急' : '部分'}压缩已完成</h3>
+      <h3>{result.mode === 'emergency' ? '紧急' : '部分'}压缩已完成</h3>
       <p>已将 {result.count} 步轨迹替换为摘要，其他消息保持原样。</p>
       <div className="wc-trace-delta">{fmt(result.before)} → {fmt(result.after)} <small>Token</small></div>
-      <p className="wc-muted">所选区间预计减少 {fmt(result.before - result.after)} Token，当前上下文约 {fmt(data.total)} Token。</p>
+      <p className="wc-muted">选区预计减少 {fmt(result.before - result.after)} Token，当前上下文约 {fmt(data.total)} Token。</p>
+      <div className="wt-note">{nativeTarget
+        ? <>原生压缩保留最近一步，可替换约 {fmt(nativeTarget.tokens)} Token。
+          {nativeTarget.hasSteps ? <>摘要请求还需为压缩指令{toolCount ? '、' + toolCount + ' 个工具定义' : ''}和输出预留空间。</>
+            : '这部分已没有助手步骤，可直接继续对话。再次生成的摘要如果更长，DSH 会保留原文。'}</>
+        : '保留最近一步后，已无可供原生压缩的历史。可直接继续对话。'}</div>
       <div className="wc-text">{result.preview}</div>
       <button className="wc-link" onClick={history}>查看摘要与原文 ›</button>
     </div>
-    <footer><button className="wc-primary" onClick={refresh}>继续选择</button></footer>
+    <footer><button className="wc-primary" onClick={refresh}>返回轨迹</button></footer>
   </>
-  if (!run) return <div className="wc-scroll wc-trace">
-    <div className="wc-empty">{data.busy ? '当前任务尚未结束' : auto ? '没有可进一步缩小的完整轨迹' : '当前上下文中暂无完整调用或助手回复'}
-      <div><button className="wc-link" onClick={refresh}>刷新</button></div>
+}
+
+function matches(row, query, filter) {
+  if (filter === 'tools' && !row.calls.length) return false
+  if (filter === 'error' && !row.calls.some(c => c.status === 'error')) return false
+  return !query || row.preview.toLowerCase().includes(query) ||
+    row.calls.some(c => [c.name, c.id, c.args, c.preview].some(s => s?.toLowerCase().includes(query)))
+}
+
+function Overview({ rows, scroll }) {
+  const buckets = [
+    ['user', '输入', 0], ['assistant', '助手', 0], ['tool', '工具返回', 0],
+  ]
+  let largest
+  for (const row of rows) {
+    buckets[row.kind === 'assistant' ? 1 : 0][2] += row.tokens ?? 0
+    for (const call of row.calls) {
+      buckets[2][2] += call.tokens ?? 0
+      if (call.tokens > (largest?.tokens ?? 0)) largest = call
+    }
+  }
+  if (!largest) return null
+  function locate() {
+    const entry = scroll.current.querySelector('[data-result="' + largest.resultSeq + '"]')
+    entry?.scrollIntoView({ block: 'center' })
+    entry?.focus({ preventScroll: true })
+  }
+  return <div className="wt-overview">
+    <div className="wt-meter" aria-hidden="true">{buckets.map(([kind, , n]) => n > 0 &&
+      <i key={kind} className={'wt-' + kind} style={{ flexGrow: n }} />)}</div>
+    <div className="wt-legend">
+      {buckets.map(([kind, label, n]) => <span key={kind} className={'wt-' + kind}>{label} {fmt(n)}</span>)}
+      <small>Token</small>
+      <button className="wc-link" onClick={locate} title={largest.name + ' · ' + fmt(largest.tokens) + ' Token'}>定位最大返回 ↓</button>
     </div>
   </div>
+}
+
+export function TrajectoryPanel({ data, busy, execute, refresh, history, detail }) {
+  const { timeline, runs } = data
+  const [scope, setScope] = useState(data.largest ? 'largest' : 'range')
+  const [preview, setPreview] = useState(false)
+  const emergency = scope === 'largest' ? data.largest : data.emergency
+  const turns = [...new Set(timeline.map(r => r.turn))].sort((a, b) => b - a)
+  const [turn, setTurn] = useState(turns.length > 1 ? 'all' : turns[0])
+  const [anchor, setAnchor] = useState(null)
+  const [range, setRange] = useState([])
+  const [auto, setAuto] = useState(false)
+  const [method, setMethod] = useState('local')
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
+  const [notice, setNotice] = useState('')
+  const scroll = useRef(null)
+  useEffect(() => {
+    if (auto) scroll.current?.querySelector('.is-selected')?.scrollIntoView({ block: 'nearest' })
+  }, [auto, scope])
+  if (data.result) return <Done data={data} refresh={refresh} history={history} />
+  if (!timeline.length) return <div className="wc-scroll wc-empty">暂无可查看的轨迹
+    <div><button className="wc-link" onClick={refresh}>刷新</button></div>
+  </div>
+  const rows = turn === 'all' ? timeline : timeline.filter(row => row.turn === turn)
+  const calls = rows.flatMap(row => row.calls)
+  const errors = calls.filter(c => c.status === 'error').length
+  const peak = Math.max(1, ...rows.map(r => r.tokens ?? 0), ...calls.map(c => c.tokens ?? 0))
+  const steps = rows.filter(row => row.kind === 'assistant')
+  const search = query.trim().toLowerCase()
+  const shown = rows.filter(row => matches(row, search, filter))
+  const selected = new Set(range.map(step => step.start))
+  const tokens = range.reduce((n, step) => n + step.tokens, 0)
+  function reset() {
+    setAuto(false)
+    setPreview(false)
+    setRange([])
+    setAnchor(null)
+    setNotice('')
+  }
+  function choose(row) {
+    const run = runs[row.run]
+    const i = run.steps.findIndex(step => step.start === row.seq)
+    setNotice('')
+    setAuto(false)
+    if (!anchor || anchor.run !== row.run) {
+      if (anchor) setNotice('已从此步重新选择。选区限同一轮，不能跨越提问、指令或摘要。')
+      setAnchor({ run: row.run, i })
+      setRange([run.steps[i]])
+    } else {
+      setRange(anchor.i === i ? [] : run.steps.slice(Math.min(i, anchor.i), Math.max(i, anchor.i) + 1))
+      setAnchor(null)
+    }
+    if (query || filter !== 'all') { setQuery(''); setFilter('all') }
+  }
+  function recommend(next) {
+    const plan = next === 'largest' ? data.largest : data.emergency
+    const run = runs.find(r => r.steps.some(s => s.start === plan.start))
+    setScope(next)
+    setTurn(run.turn)
+    setQuery('')
+    setFilter('all')
+    setRange(run.steps.slice(run.steps.findIndex(s => s.start === plan.start), run.steps.findIndex(s => s.end === plan.end) + 1))
+    setAuto(true)
+    setAnchor(null)
+    setNotice('')
+  }
   return <>
-    <div className="wc-scroll wc-trace" aria-busy={busy}>
-      <div className="wc-trace-heading">
-        {auto ? <strong>第 {run.turn} 轮 · 建议压缩 {selected.length} 步</strong> :
-          <select aria-label="选择轨迹" disabled={busy} value={index} onChange={e => {
-            setIndex(Number(e.target.value)); setAnchor(null); setEnd(null)
-          }}>
-            {runs.map((r, i) => <option value={i} key={r.steps[0].start}>
-              第 {r.turn} 轮 · {r.steps.length} 步 · #{r.steps[0].start}–{r.steps.at(-1).end}
-            </option>).reverse()}
-          </select>}
-        <small>上下文约 {fmt(data.total)} Token</small>
-      </div>
-      <p className="wc-muted">{auto
-        ? '本地摘录调用参数和结果的首尾，优先保留最后一步。原文可在压缩历史中查看。'
-        : '点一步单独压缩，再点另一步选中连续区间。每步包括本次回复和配套的工具结果。'}</p>
-      {auto ? <details className="wc-trace-preview">
-        <summary>预览本地摘录 <strong>预计减少 {fmt(emergency.before - emergency.after)} Token</strong></summary>
-        <div className="wc-text">{emergency.preview}</div>
-      </details> : <div className="wc-trace-method">
-        <button disabled={busy} aria-pressed={method === 'local'} onClick={() => setMethod('local')}>本地摘录</button>
-        <button disabled={busy} aria-pressed={method === 'model'} onClick={() => setMethod('model')}>模型摘要</button>
-        <small>{method === 'local' ? '保留首尾片段，不调用模型' : '仅发送所选轨迹的文字和调用参数'}</small>
+    <div className="wt-controls">
+      <select aria-label="选择轮次" disabled={busy} value={turn} onChange={e => {
+        setTurn(e.target.value === 'all' ? 'all' : Number(e.target.value))
+        reset(); setQuery(''); setFilter('all'); scroll.current.scrollTop = 0
+      }}>
+        {turns.length > 1 && <option value="all">全部轮次</option>}
+        {turns.map(t => <option value={t} key={t}>第 {t} 轮</option>)}
+      </select>
+      <div className="wt-tabs">{[['all','全部'],['tools','工具'],['error','失败']].map(([id, label]) =>
+        <button key={id} aria-pressed={filter === id} disabled={busy} onClick={() => { setFilter(id); reset() }}>{label}</button>)}</div>
+      <input type="search" aria-label="搜索轨迹" placeholder="搜索工具、参数或消息预览" value={query} disabled={busy}
+        onChange={e => { setQuery(e.target.value); reset() }} />
+      <button className="wc-link" disabled={busy} onClick={refresh}>刷新</button>
+    </div>
+    <div className="wt-stats">
+      <span>{turn === 'all' ? turns.length + ' 轮' : '本轮'} <b>{steps.length}</b> 步</span><span>工具 <b>{calls.length}</b> 次</span>
+      <span className={errors ? 'wt-failed' : ''}>失败 <b>{errors}</b> 次</span>
+      <span>上下文约 <b>{fmt(data.total)}</b> Token</span>
+    </div>
+    <Overview rows={shown} scroll={scroll} />
+    {data.issue && <div className="wt-note">上次压缩 · {data.issue}</div>}
+    <div className="wc-scroll wc-trace" ref={scroll} aria-busy={busy}>
+      {!shown.length && <div className="wc-empty">没有符合条件的轨迹
+        <div><button className="wc-link" onClick={() => { setQuery(''); setFilter('all') }}>显示全部</button></div>
       </div>}
-      <div className="wc-trace-list">
-        {steps.map((step, i) => {
-          const active = i >= startIndex && i <= endIndex && startIndex >= 0
-          const Row = auto ? 'div' : 'button'
-          return <Row key={step.start} className={'wc-trace-row' + (active ? ' is-selected' : '')}
-            {...(!auto && { disabled: busy, 'aria-pressed': active, onClick: () => choose(i) })}>
-            <span className="wc-trace-point">{i + 1}</span>
-            <span className="wc-trace-info">
-              <strong>{step.name}</strong><span className="wc-preview">{step.preview}</span>
-            </span>
-            <span className="wc-trace-size">{fmt(step.tokens)}<small> Token</small>
-              <span><i style={{ width: Math.max(2, step.tokens * 100 / peak) + '%' }} /></span>
-            </span>
-          </Row>
-        })}
+      {shown.map((row, i) => {
+        const active = selected.has(row.seq)
+        const number = row.step ?? runs[row.run]?.steps.findIndex(step => step.start === row.seq) + 1
+        return <React.Fragment key={row.seq}>
+          {turn === 'all' && shown[i - 1]?.turn !== row.turn && <div className="wt-turn">第 {row.turn} 轮</div>}
+          <section className={'wt-group' + (active ? ' is-selected' : '')}>
+            {row.selectable ? <button className="wt-pick" aria-pressed={active} disabled={busy}
+              title={'选择第 ' + number + ' 步及配套工具结果'} aria-label={'选择第 ' + row.turn + ' 轮第 ' + number + ' 步'} onClick={() => choose(row)}>
+              {active ? '✓' : number}</button> : <small className="wt-lock">{row.tokens == null ? '历史' : row.kind === 'assistant' || row.kind === 'tool' ? '只读' : '·'}</small>}
+            <div>
+              {row.kind !== 'tool' && <Entry row={row} detail={detail} peak={peak} />}
+              {row.calls.map((call, index) => <Entry key={index} row={row} index={index} detail={detail} peak={peak}
+                pick={!busy && row.selectable && !active ? () => choose(row) : null} />)}
+            </div>
+          </section>
+        </React.Fragment>
+      })}
+    </div>
+    <div className="wt-actions">
+      <div className="wt-tabs">
+        <button aria-pressed={!auto} disabled={busy} onClick={reset}>部分压缩</button>
+        <button aria-pressed={auto} disabled={busy || !emergency} onClick={() => recommend(scope)}>紧急压缩</button>
       </div>
+      {auto ? <>
+        {data.largest && <select aria-label="紧急压缩范围" value={scope} disabled={busy} onChange={e => recommend(e.target.value)}>
+          <option value="largest">最大一步</option><option value="range">连续整段</option>
+        </select>}
+        <button className="wc-link wt-preview-toggle" aria-expanded={preview} onClick={() => setPreview(!preview)}>
+          {preview ? '收起摘录' : '预览本地摘录'} · 预计减少 {fmt(emergency.before - emergency.after)} Token
+        </button>
+        {preview && <div tabIndex={0} className="wc-text wt-preview">{emergency.preview}</div>}
+      </> : <select aria-label="摘要方式" value={method} disabled={busy} onChange={e => setMethod(e.target.value)}>
+        <option value="local">本地摘录</option><option value="model">模型摘要</option>
+      </select>}
+      <small>{data.busy ? '当前任务尚未结束，停止后请刷新。' : notice || (auto ? scope === 'largest'
+        ? '只摘录预计节省最多的一步，保留更多原文供原生压缩。'
+        : '按整段摘录，优先保留最后一步。完成后可直接继续对话。'
+        : !rows.some(r => r.selectable) ? '本轮暂无可压缩的完整步骤。'
+        : method === 'model' ? '仅将选中步骤的回复、工具参数及结果发给摘要模型。'
+        : '点步号选择起点和终点。并行调用一起选取，点工具行查看参数与返回。')}</small>
     </div>
     <footer className="wc-trace-footer">
-      {data.busy ? <button onClick={refresh}>任务结束后刷新</button> : <span aria-live="polite">
-        {selected.length ? `已选 ${selected.length} 步 · 约 ${fmt(tokens)} Token` : '请选择压缩范围'}
-      </span>}
-      <button className="wc-primary" disabled={busy || data.busy || !selected.length}
-        onClick={() => execute(auto ? {} : { start: selected[0].start, end: selected.at(-1).end, method })}>
-        {busy ? '正在压缩…' : auto ? '紧急压缩' : '压缩选中部分'}
+      <span aria-live="polite">{range.length ? '已选 ' + range.length + ' 步 · 约 ' + fmt(tokens) + ' Token' : '未选择步骤'}</span>
+      {!!range.length && <button className="wc-link" disabled={busy} onClick={reset}>清空</button>}
+      <button className="wc-primary" disabled={busy || data.busy || !range.length}
+        onClick={() => auto ? execute('emergency', { scope }) : execute('partial', { start: range[0].start, end: range.at(-1).end, method })}>
+        {busy ? '正在压缩…' : auto ? '执行紧急压缩' : '压缩选中部分'}
       </button>
     </footer>
   </>
 }
 
 export const trajectoryStyles = `
-.dswb-context .wc-trace{font-variant-numeric:tabular-nums}
-.dswb-context .wc-trace-heading,.dswb-context .wc-trace-method{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
-.dswb-context .wc-trace-heading{padding-top:9px;justify-content:space-between}
-.dswb-context .wc-trace select{max-width:100%;padding:6px 9px;color:inherit;font:inherit;font-weight:600;background:var(--dsw-alias-bg-layer-1,Canvas);border:1px solid var(--wc-line);border-radius:8px}
-.dswb-context .wc-trace-method,.dswb-context .wc-trace-preview{padding:6px;background:var(--wc-fill);border-radius:10px}
-.dswb-context .wc-trace-preview{padding:10px 12px;font-size:13px}
-.dswb-context .wc-trace-preview strong{float:right;color:var(--wc-accent);font-weight:500}
-.dswb-context .wc-trace-list{margin:14px 0}
-.dswb-context .wc-trace .wc-trace-row{position:relative;display:flex;align-items:center;gap:12px;width:100%;min-height:62px;height:auto;padding:9px 12px;text-align:left;font-size:13px;line-height:1.5;color:inherit;border-radius:0}
-.dswb-context .wc-trace .wc-trace-row.is-selected{background:color-mix(in srgb,var(--wc-accent) 9%,transparent)}
-.dswb-context .wc-trace-row.is-selected:is(:first-child,.wc-trace-row:not(.is-selected)+*){border-radius:10px 10px 0 0}
-.dswb-context .wc-trace-row.is-selected:not(:has(+.is-selected)){border-end-start-radius:10px;border-end-end-radius:10px}
-.dswb-context .wc-trace-point{display:grid;place-items:center;flex:none;width:24px;height:24px;border:1px solid var(--wc-line);border-radius:50%;font-size:12px;color:var(--wc-muted)}
-.dswb-context .is-selected>.wc-trace-point{background:var(--wc-accent);color:var(--dsw-alias-label-primary-foreground,#fff);border-color:transparent}
-.dswb-context .is-selected+.is-selected>.wc-trace-point:before{content:"";position:absolute;top:calc(-50% + 12px);height:calc(100% - 24px);width:2px;background:var(--wc-accent)}
-.dswb-context .wc-trace-info{flex:1;min-width:0}
-.dswb-context .wc-trace-info strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
-.dswb-context .wc-trace-info .wc-preview{color:var(--wc-muted);font-size:12px;font-weight:400}
-.dswb-context .wc-trace-size{min-width:90px;text-align:right;font-size:12px}
-.dswb-context .wc-trace-size>span{display:block;margin-top:6px;background:var(--wc-line);border-radius:4px}
-.dswb-context .wc-trace-size i{display:block;height:4px;border-radius:4px;background:var(--wc-muted)}
-.dswb-context .is-selected .wc-trace-size i{background:var(--wc-accent)}
-.dswb-context .wc-trace-footer{font-size:13px;font-variant-numeric:tabular-nums}
-.dswb-context .wc-trace-done{text-align:center}
-.dswb-context .wc-trace-done .wc-text{text-align:left;margin:18px 0;font-size:13px}
-.dswb-context .wc-trace-delta{font-size:26px;color:var(--wc-accent);font-weight:600}
-.dswb-context .wc-trace :focus-visible{outline:2px solid var(--wc-accent);outline-offset:-2px}
-@media(max-width:540px){.dswb-context .wc-trace .wc-trace-row{gap:8px;padding:9px 7px}.dswb-context .wc-trace-size{min-width:54px}.dswb-context .wc-trace-size small{display:none}.dswb-context .wc-trace-method small{width:100%;padding-left:6px}.dswb-context .wc-trace-footer{font-size:12px}.dswb-context .wc-trace-preview strong{float:none;display:block}}
+.dswb-context.wc-wide{width:min(940px,calc(100vw - 28px));font-variant-numeric:tabular-nums}
+.dswb-context.wc-wide .wc-panel{height:min(820px,90dvh)}
+.wc-wide :is(.wt-controls,.wt-stats,.wt-actions,.wt-tabs){display:flex;align-items:center;gap:10px}
+.wc-wide .wt-controls{padding:14px 22px 8px}
+.wc-wide :is(select,input[type=search]){border:1px solid var(--wc-line);border-radius:8px;background:var(--dsw-alias-bg-layer-1,Canvas);color:inherit;font:inherit;font-size:13px;padding:6px 10px;line-height:18px}
+.wc-wide select{cursor:pointer;font-weight:500}
+.wc-wide .wt-controls input[type=search]{margin:0 0 0 auto;width:min(280px,40%);min-width:0;padding:6px 10px}
+.wc-wide .wt-tabs{flex:none;gap:1px;padding:3px;border-radius:10px;background:var(--wc-fill)}
+.wc-wide .wt-stats{padding:4px 22px 8px;gap:18px;font-size:12px;color:var(--wc-muted)}
+.wc-wide .wt-overview{padding:0 22px 6px;border-bottom:1px solid var(--wc-line)}
+.wt-meter,.wt-legend{display:flex;align-items:center;gap:2px}
+.wt-meter i{height:6px;min-width:3px;border-radius:2px;background:var(--role)}
+.wt-legend{gap:16px;font-size:12px;color:var(--wc-muted);margin-top:2px}
+.wt-legend span:before{content:"";display:inline-block;width:7px;height:7px;background:var(--role);margin-right:6px;border-radius:2px}
+.wc-wide .wt-legend button{margin-left:auto;padding:0 2px}
+.wc-wide .wt-stats b{font-weight:600;font-size:14px;color:var(--dsw-alias-label-primary,CanvasText)}
+.wc-wide .wt-stats span:last-child{margin-left:auto}
+.wc-wide .wt-failed,.wc-wide .wt-failed b,.wt-main em{color:var(--dsw-alias-state-error,#c93838);font-style:normal}
+.wc-wide .wt-note{font-size:13px;line-height:1.65;background:var(--wc-fill);padding:10px 14px;border-radius:10px;text-align:left;margin:8px 20px}
+.wc-wide .wc-scroll.wc-trace{padding:0 14px 12px;scroll-padding-block:12px}
+.wc-wide .wt-turn{font-size:12px;font-weight:600;padding:8px 12px 4px;color:var(--wc-muted)}
+.wc-wide .wt-group{display:grid;grid-template-columns:46px minmax(0,1fr);align-items:start;padding:5px 4px;border-bottom:1px solid var(--wc-line)}
+.wc-wide .wt-group.is-selected{background:color-mix(in srgb,var(--wc-accent) 7%,transparent);box-shadow:inset 3px 0 var(--wc-accent)}
+.wc-wide .wt-group .wt-pick,.wt-group .wt-lock{margin:4px auto 0;display:grid;place-items:center;min-width:26px;height:26px;font-size:11px}
+.wc-wide .wt-group .wt-pick{padding:0 4px;border:1px solid var(--wc-line);border-radius:8px}
+.wc-wide .wt-group .wt-pick[aria-pressed=true]{background:var(--wc-accent);color:var(--dsw-alias-label-primary-foreground,#fff)}
+.wc-wide .wt-group .wt-entry{display:flex;align-items:center;width:100%;min-height:34px;height:auto;text-align:left;gap:10px;padding:6px;font-size:13px;line-height:20px;font-weight:400}
+.wc-wide .wt-group .wt-entry:disabled{cursor:default;opacity:1}
+.wt-assistant{--role:#9571c0}.wt-user,.wt-goal{--role:#5683ee}.wt-tool{--role:#dd8720}.wt-checkpoint,.wt-developer,.wt-context{--role:#209087}
+.wt-entry .wt-badge{flex:none;font-size:11px;font-weight:600;line-height:19px;padding:0 6px;color:color-mix(in srgb,var(--role) 72%,currentColor);background:color-mix(in srgb,var(--role) 12%,transparent);border-radius:4px}
+.wt-entry .wt-main{flex:1;display:flex;align-items:baseline;gap:8px;min-width:0}
+.wt-main :is(b,code,span){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wt-main b,.wt-main code,.wt-detail pre{font:12px/1.6 ui-monospace,Consolas,monospace}
+.wt-main b{font-weight:600;flex-shrink:0;max-width:38%}
+.wt-main code{color:var(--wc-muted);max-width:39%;min-width:28px}
+.wt-main em,.wt-main small{flex:none;font-size:11px}
+.wt-main .wt-output{flex:1;min-width:0}
+.wt-main .wt-output:before{content:"→";color:var(--wc-muted);margin-right:8px}
+.wt-entry .wt-time{width:62px;text-align:right;font-size:11px}
+.wt-entry .wt-price{width:66px;text-align:right;font-size:12px;line-height:16px}
+.wt-price>span{display:block;border-radius:3px;background:var(--wc-line);margin-top:3px}
+.wt-price i{display:block;height:3px;border-radius:3px;background:var(--role)}
+.wt-entry .wt-chevron{width:12px;font-size:17px;color:var(--wc-muted);text-align:center}
+.wt-entry[aria-expanded=true] .wt-chevron{transform:rotate(90deg)}
+.wc-wide .wt-detail{background:var(--wc-fill);border-radius:9px;padding:12px 14px;margin:4px 6px 10px;user-select:text}
+.wt-detail div{display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap;font-size:12px;overflow-wrap:anywhere}
+.wt-detail pre{max-height:24dvh;white-space:pre-wrap;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;margin:6px 0 12px;user-select:text}
+.wt-detail pre:last-child{margin-bottom:0}
+.wc-wide .wt-actions{border-top:1px solid var(--wc-line);padding:12px 20px;flex-wrap:wrap;gap:6px 12px}
+.wc-wide .wt-actions>small{flex:1 1 270px;line-height:1.5}
+.wc-wide .wt-actions .wt-preview-toggle{padding:0 3px}
+.wc-wide .wt-actions .wt-preview{flex:1 0 100%;max-height:18dvh;overflow:auto;overscroll-behavior:contain;padding:8px;background:var(--wc-fill);border-radius:6px;font-size:12px}
+.wc-wide .wc-trace-footer{font-size:13px}
+.wc-wide .wc-trace-done{padding-top:22px;text-align:center}
+.wc-wide .wc-trace-done .wc-text{text-align:left;margin:18px 20px;font-size:13px}
+.wc-wide .wc-trace-delta{font-size:26px;color:var(--wc-accent);font-weight:600}
+.wc-wide :focus-visible{outline:2px solid var(--wc-accent);outline-offset:-2px}
+@media(max-width:700px){
+.dswb-context.wc-wide{width:calc(100vw - 12px);border-radius:12px}
+.dswb-context.wc-wide .wc-panel{height:95dvh}
+.wc-wide .wt-controls{padding:8px 12px;flex-wrap:wrap;gap:6px}
+.wc-wide :is(select,input[type=search]){padding:5px 7px;font-size:12px}
+.wc-wide .wt-controls input[type=search]{order:4;width:100%}
+.wc-wide .wt-overview{padding:0 12px 2px}
+.wc-wide .wt-legend,.wc-wide .wt-legend button{gap:9px;font-size:10px}
+.wt-legend span:before{margin-right:3px;width:5px;height:5px}
+.wt-legend small{display:none}
+.wc-wide .wt-controls .wc-link{margin-left:auto;padding-inline:4px}
+.wc-wide .wt-stats{padding:0 12px 7px;gap:4px 10px;font-size:11px;flex-wrap:wrap}
+.wc-wide .wt-stats b{font-size:12px}
+.wc-wide .wc-scroll.wc-trace{padding-inline:5px}
+.wc-wide .wt-group{grid-template-columns:32px minmax(0,1fr);padding-inline:1px}
+.wc-wide .wt-group .wt-entry{gap:6px;padding-inline:4px}
+.wt-entry .wt-main{display:block;font-size:12px}
+.wt-entry .wt-main b{display:inline-block;max-width:78%;vertical-align:bottom;margin-right:6px}
+.wt-entry .wt-main code{max-width:100%;font-size:11px}
+.wt-entry .wt-time{display:none}
+.wt-entry .wt-price{width:45px;font-size:11px}
+.wt-entry .wt-chevron{width:7px}
+.wc-wide .wt-actions{padding:8px 12px;gap:5px 8px}
+.wc-wide .wt-actions>small{font-size:11px}
+.wc-wide .wt-note{margin:5px 12px;padding:6px 10px;font-size:12px}
+.wc-wide .wc-trace-footer{font-size:12px;gap:5px;padding:9px 10px}
+.wc-wide .wc-trace-footer button{font-size:12px;padding:0 9px}
+.wc-wide .wt-detail{margin-inline:0;padding:9px}
+}
 `

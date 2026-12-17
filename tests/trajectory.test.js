@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { trajectoryRequest } from '../src/compaction/trajectory.js'
+import { compactionIssue, manualTarget } from '../src/compaction/diagnostics.js'
 
 function fixture() {
   const events = []
@@ -83,6 +84,47 @@ test('a single oversized final result can be compressed', async () => {
   const output = await f.request('emergency', { revision: list.revision })
   assert.ok(output.result.after < output.result.before)
   assert.deepEqual(f.surface.nodes, [output.result.seq])
+})
+
+test('emergency can leave more material for native compression by reducing only the largest earlier step', async () => {
+  const f = fixture()
+  const first = f.assistant('keep '.repeat(600))
+  const start = f.calls(['a', 'b'])
+  f.result('b', 'small')
+  const end = f.result('a', 'large '.repeat(4000))
+  const last = f.calls(['c'])
+  const tail = f.result('c', 'ok')
+  const list = await f.request('trajectory')
+  assert.equal(list.emergency.count, 2)
+  assert.deepEqual([list.largest.start, list.largest.end], [start, end])
+  const result = await f.request('emergency', { revision: list.revision, scope: 'largest' })
+  assert.equal(result.result.count, 1)
+  assert.deepEqual(f.surface.nodes, [first, result.result.seq, last, tail])
+  assert.ok(result.nativeTarget.hasSteps)
+  assert.equal(result.timeline.flatMap(row => row.calls).length, 3)
+})
+
+test('pruned results retain the original duration and expose original text only in detail', async () => {
+  const f = fixture()
+  const seq = f.calls(['a'])
+  const started = f.add('tool/call', { callId: 'a', turn: 1, name: 'read' })
+  const original = f.result('a', 'before pruning')
+  const replacement = f.result('a', 'truncated')
+  f.events[started].time = 100
+  f.events[original].time = 152
+  f.events[replacement].time = 40000
+  f.events[replacement].surfaceOp = { op: 'replace', startSeq: original, endSeq: original }
+  f.surface.nodes.splice(1, 1)
+  const list = await f.request('trajectory')
+  const calls = list.timeline.flatMap(row => row.calls)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].ms, 52)
+  assert.equal(calls[0].resultSeq, replacement)
+  assert.equal(calls[0].pruned, true)
+  assert.ok(!JSON.stringify(list).includes('before pruning'))
+  const detail = await f.request('trajectory-detail', { revision: list.revision, seq, index: 0 })
+  assert.equal(detail.text, 'truncated')
+  assert.equal(detail.original, 'before pruning')
 })
 
 test('parallel calls stay together and model receives only the selected range', async () => {
@@ -168,4 +210,125 @@ test('trajectory uses tool overrides and excludes hidden branches', async () => 
   const preview = list.runs[0].steps[0].preview
   assert.match(preview, /edited result/)
   assert.ok(!preview.includes('original A') && !preview.includes('original B'))
+})
+
+test('timeline pairs parallel results by id and scopes reused ids to their assistant response', async () => {
+  const f = fixture()
+  const first = f.calls(['a', 'b'])
+  const b = f.result('b', 'B result')
+  const a = f.result('a', 'A result')
+  const second = f.calls(['a'], 2)
+  const reused = f.result('a', 'second A result', 2)
+  const list = await f.request('trajectory')
+  const row = list.timeline.find(item => item.seq === first)
+  assert.equal(row.kind, 'assistant')
+  assert.equal(row.selectable, true)
+  assert.deepEqual(row.calls.map(call => [call.name, call.resultSeq, call.status]), [
+    ['read', a, 'ok'], ['read', b, 'ok'],
+  ])
+  assert.deepEqual(await f.request('trajectory-detail', { revision: list.revision, seq: first, index: 0 }), {
+    args: '{}', text: 'A result',
+  })
+  const secondRow = list.timeline.find(item => item.seq === second)
+  assert.equal(secondRow.calls[0].resultSeq, reused)
+  assert.deepEqual(await f.request('trajectory-detail', { revision: list.revision, seq: second, index: 0 }), {
+    args: '{}', text: 'second A result',
+  })
+  f.assistant('new message', 3)
+  await assert.rejects(f.request('trajectory-detail', { revision: list.revision, seq: first, index: 0 }), { status: 409 })
+})
+
+test('compressed and unfinished calls remain visible for inspection and cannot be selected', async () => {
+  const f = fixture()
+  const call = f.calls(['a'])
+  f.result('a', 'large '.repeat(5000))
+  const tail = f.assistant('tail')
+  const initial = await f.request('trajectory')
+  await f.request('partial', { revision: initial.revision, start: call, end: call + 1, method: 'local' })
+  const unfinished = f.calls(['pending'], 2)
+  const list = await f.request('trajectory')
+  const old = list.timeline.find(item => item.seq === call)
+  assert.ok(old)
+  assert.equal(old.selectable, false)
+  const detail = await f.request('trajectory-detail', { revision: list.revision, seq: call, index: 0 })
+  assert.equal(detail.text, 'large '.repeat(5000))
+  const pending = list.timeline.find(item => item.seq === unfinished)
+  assert.equal(pending.selectable, false)
+  assert.equal(pending.calls[0].status, 'pending')
+  assert.equal(pending.calls[0].resultSeq, null)
+  assert.ok(list.timeline.some(item => item.seq === tail))
+})
+
+test('timeline excludes hidden and omitted content and extracts nested results using source call id', async () => {
+  const f = fixture()
+  const seq = f.message('assistant', [
+    { type: 'reasoning', text: 'private reasoning' },
+    { type: 'tool-call', id: 'keep', name: 'read', arguments: '{"path":"file"}' },
+    { type: 'tool-call', id: 'omit', name: 'write', arguments: '{"secret":"omitted args"}' },
+  ], 1)
+  const result = f.message('tool', [
+    { type: 'tool-result', content: f.text('nested result') },
+  ], 1, { source: { callId: 'keep' } })
+  const omitted = f.result('omit', 'omitted output')
+  const hidden = f.assistant('hidden secret', 2)
+  f.state.hiddenRanges = [{ start: hidden, end: hidden }]
+  f.state.toolEdits.set(omitted, { call_id: 'omit', result_id: f.events[omitted].data.message.id, mode: 'omit' })
+  const list = await f.request('trajectory')
+  const row = list.timeline.find(item => item.seq === seq)
+  assert.equal(row.calls.length, 1)
+  assert.equal(row.calls[0].resultSeq, result)
+  assert.match(row.calls[0].preview, /nested result/)
+  assert.deepEqual(await f.request('trajectory-detail', { revision: list.revision, seq, index: 0 }), {
+    args: '{"path":"file"}', text: 'nested result',
+  })
+  const serialized = JSON.stringify(list)
+  for (const secret of ['private reasoning', 'omitted args', 'omitted output', 'hidden secret']) {
+    assert.ok(!serialized.includes(secret))
+  }
+  assert.ok(!list.timeline.some(item => item.seq === hidden))
+})
+
+test('user messages and checkpoints appear as read-only timeline boundaries', async () => {
+  const f = fixture()
+  const user = f.message('user', f.text('question'), 1, { source: { kind: 'user' } })
+  const answer = f.assistant('answer '.repeat(5000))
+  const initial = await f.request('trajectory')
+  const compressed = await f.request('partial', {
+    revision: initial.revision, start: answer, end: answer, method: 'local',
+  })
+  const list = await f.request('trajectory')
+  const userRow = list.timeline.find(item => item.seq === user)
+  const checkpoint = list.timeline.find(item => item.seq === compressed.result.seq)
+  assert.equal(userRow.kind, 'user')
+  assert.equal(userRow.selectable, false)
+  assert.equal(checkpoint.kind, 'checkpoint')
+  assert.equal(checkpoint.selectable, false)
+})
+
+test('native compaction diagnostics match the command and suppress unknown errors', () => {
+  const end = (sourceCommandId, error) => ({ type: 'compaction/end', data: { sourceCommandId, error } })
+  const events = [
+    end('first', 'summary is not smaller than the shadowed content (120 estimated framed tokens >= 90)'),
+    end('second', 'secret provider error'),
+    end('third', 'maximum context length exceeded'),
+  ]
+  assert.match(compactionIssue(events, 'first'), /120.*90/)
+  assert.equal(compactionIssue(events, 'second'), null)
+  assert.equal(compactionIssue(events, 'missing'), null)
+  assert.match(compactionIssue(events, 'third'), /窗口/)
+})
+
+test('manual native target protects the system head and an incomplete parallel tail', () => {
+  const f = fixture()
+  const head = f.add('system/message', { message: { role: 'system', content: f.text('system') } })
+  f.surface.nodes.push(head)
+  const earlier = f.assistant('earlier')
+  const call = f.calls(['a', 'b'])
+  const result = f.result('b', 'B')
+  f.result('a', 'A')
+  const nodes = [head, earlier, call, result, result + 1].map(seq => ({ seq, tokens: 10 }))
+  assert.deepEqual(manualTarget(f.events, { nodes }), { tokens: 10, hasSteps: true })
+  f.assistant('tail')
+  nodes.push({ seq: f.events.length - 1, tokens: 10 })
+  assert.deepEqual(manualTarget(f.events, { nodes }), { tokens: 40, hasSteps: true })
 })

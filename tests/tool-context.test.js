@@ -47,6 +47,15 @@ function fixture(t) {
   }
 }
 
+test('nested tool results expose their text and keep non-text editing protections', t => {
+  const { messages, request, update } = fixture(t)
+  delete messages[2].toolCallId
+  messages[2].content = [{ type: 'tool-result', toolCallId: 'b', content: [{ type: 'text', text: 'nested' }] }]
+  assert.equal(request('tools').items[0].preview, 'nested')
+  assert.equal(request('tool-detail', { seq: 2 }).textEditable, false)
+  assert.throws(() => update('edit', [2], 'replace'), { status: 400 })
+})
+
 test('parallel tools are paired by ID and can be summarized, excluded and restored across reloads', t => {
   const { messages, session, request, update, restart } = fixture(t)
   const original = structuredClone(messages)
