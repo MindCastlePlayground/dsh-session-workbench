@@ -54,7 +54,7 @@ export function contextPins(db) {
   }
 }
 
-export function registerContextTools(ctx, pins, projection = {}, summarizeRange) {
+export function registerContextTools(ctx, pins, projection = {}, summarizeRange, rangeRoute) {
   let supported = false
   // The prompt registry is shared by agents. Resolve each session at request time.
   ctx.inject(['systemPrompt'], scope => {
@@ -95,7 +95,12 @@ export function registerContextTools(ctx, pins, projection = {}, summarizeRange)
         return send(200, { issue: compactionIssue(session.snapshotEvents(), body.commandId) })
       }
       if (['trajectory', 'trajectory-detail', 'trajectory-preview', 'emergency', 'partial'].includes(action)) {
-        return send(200, await trajectoryRequest(ctx, session, projection, body, summarizeRange))
+        const result = await trajectoryRequest(ctx, session, projection, body, summarizeRange)
+        if (action === 'trajectory' && rangeRoute) {
+          const agent = ctx.agents.get(sid)
+          result.summaryRoute = agent ? rangeRoute(agent) : null
+        }
+        return send(200, result)
       }
       if (['tools', 'tool-detail', 'tool-update'].includes(action)) {
         return send(200, toolRequest(session, body, projection, ctx.agents?.get(sid)))

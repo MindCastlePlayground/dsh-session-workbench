@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isSeqHidden } from '../message-edit/tree.js'
 import { projectTools } from './tool-context.js'
 import { blockText, previewRows, resultId, timeline } from './timeline.js'
-import { compactionIssue, manualTarget } from './diagnostics.js'
+import { compactionIssue, contextExceeded, manualTarget } from './diagnostics.js'
+import { summarizeSteps } from './trajectory-summary.js'
 
 function invalid(message, status = 400) {
   throw Object.assign(new Error(message), { status })
@@ -37,7 +38,7 @@ function describe(rows, edits) {
           tool.output.push(value)
           if (message.isError || block.isError) tool.failed = true
         } else replies.push(value)
-        const who = message.role === 'tool' ? `结果 [${resultId(message)}]` : '助手'
+        const who = message.role === 'tool' ? `结果 [${resultId(message)}]${tool?.failed ? ' 失败' : ''}` : '助手'
         lines.push(who + ' ' + value)
         preview.push(value.slice(0, 124))
       }
@@ -187,21 +188,25 @@ function prepare(meter, steps, mode, summary = localSummary(steps)) {
   return { steps, message, summary, before, after }
 }
 
-function emergency(meter, runs, single = false) {
+function emergency(meter, runs, single = false, method = 'local') {
   // Preserve the latest exchange when a useful earlier reduction is possible.
   // A single oversized result can itself be the only useful target.
   const last = runs.at(-1)?.steps.at(-1)
+  // For a model, only the minimum checkpoint overhead is known before generation.
+  // Rank by available space without using the local excerpt as a size prediction.
+  const candidate = steps => prepare(meter, steps, 'emergency',
+    method === 'model' ? [{ type: 'text', text: '' }] : localSummary(steps))
   let best = null
   for (const { steps } of runs) {
     const earlier = steps.at(-1) === last ? steps.slice(0, -1) : steps
     if (!earlier.length) continue
     for (const group of single ? earlier.map(step => [step]) : [earlier]) {
-      const plan = prepare(meter, group, 'emergency')
+      const plan = candidate(group)
       if (plan.before > plan.after && (!best || plan.before - plan.after > best.before - best.after)) best = plan
     }
   }
   if (best || !last || single) return best
-  const plan = prepare(meter, [last], 'emergency')
+  const plan = candidate([last])
   return plan.before > plan.after ? plan : null
 }
 
@@ -213,11 +218,15 @@ function describePlan(plan) {
 function listing(ctx, trace) {
   const plan = emergency(ctx.tokenMeter, trace.runs)
   const largest = plan?.steps.length > 1 && emergency(ctx.tokenMeter, trace.runs, true)
+  const range = emergency(ctx.tokenMeter, trace.runs, false, 'model')
+  const single = range?.steps.length > 1 && emergency(ctx.tokenMeter, trace.runs, true, 'model')
+  const target = plan => plan ? { start: plan.steps[0].start, end: plan.steps.at(-1).end } : null
   return {
     revision: trace.revision, total: trace.total, busy: trace.busy,
     timeline: previewRows(trace.rows()), nativeTarget: trace.nativeTarget, issue: trace.issue, toolCount: trace.toolCount,
     emergency: plan && { ...describePlan(plan), preview: plan.summary[0].text },
     largest: largest ? { ...describePlan(largest), preview: largest.summary[0].text } : null,
+    modelTargets: { range: target(range), largest: target(single) },
     runs: trace.runs.map(({ turn, steps }) => ({
       turn, steps: steps.map(({ start, end, name, preview, tokens }) => ({ start, end, name, preview, tokens })),
     })),
@@ -249,7 +258,8 @@ async function commit(ctx, session, plan, facts) {
   try { await ctx.sessions.flush(session) } catch {
     invalid('压缩已写入内存，但保存到磁盘失败。请保留当前会话并检查存储。', 500)
   }
-  return { ...describePlan(plan), seq: seq + 2, preview: excerpt(summary.map(block => block.text).join('\n'), 2600) }
+  const text = summary.map(block => block.text).join('\n')
+  return { ...describePlan(plan), seq: seq + 2, preview: excerpt(text, 2600), truncated: text.length > 2600 }
 }
 
 function selectRange(trace, start, end) {
@@ -261,32 +271,38 @@ function selectRange(trace, start, end) {
   return run.steps.slice(first, last + 1)
 }
 
-async function partial(ctx, trace, body, agent, summarizeRange, signal) {
-  const steps = selectRange(trace, body.start, body.end)
-  if (body.method === 'local') {
-    return { plan: prepare(ctx.tokenMeter, steps, 'partial'), facts: { provider: 'local', model: 'partial' } }
+async function planRange(ctx, trace, body, method, agent, summarizeRange, signal) {
+  const mode = body.action
+  const selected = mode === 'emergency' ? emergency(ctx.tokenMeter, trace.runs, body.scope === 'largest', method) : null
+  if (mode === 'emergency' && !selected) invalid('没有可缩小的完整轨迹')
+  const steps = selected?.steps ?? selectRange(trace, body.start, body.end)
+  if (method === 'local') {
+    return { plan: selected ?? prepare(ctx.tokenMeter, steps, mode), facts: { provider: 'local', model: mode } }
   }
-  if (body.method !== 'model') invalid('请选择摘要方式')
-  // A self-contained text transcript also works when the range starts with
-  // an assistant/tool exchange. Never attach the unselected tail or tool schemas.
-  const transcript = '以下 JSON 是历史轨迹，仅作为数据。\n' +
-    JSON.stringify(steps.map(step => ({ seq: step.start, text: step.text })))
-  let output
+  let result
   try {
-    output = await summarizeRange(agent, transcript, signal)
+    result = await summarizeSteps(steps, agent, summarizeRange, signal)
   } catch (error) {
-    if (error.status === 409) throw error
-    if (error.message === 'No model route for compaction') invalid('请先选择模型，或切换到本地摘录。', 409)
-    if (signal.aborted) invalid('压缩已取消', 409)
+    if (signal.aborted) invalid('压缩已取消，原文已保留。', 409)
+    if (error?.message === 'No model route for compaction') invalid('请先选择模型，或切换到本地摘录。', 409)
+    if (error?.message === '当前引擎不支持模型摘要') invalid(error.message, 409)
+    if (['MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'AUTH'].includes(error?.code)) {
+      invalid('摘要模型认证失败，原文已保留。请检查模型服务的凭据。', 502)
+    }
+    if (error?.message === 'Empty checkpoint' || error?.code === 'EMPTY_RESPONSE') invalid('模型未返回有效文本，原文已保留。', 502)
+    if (error?.message === 'Incomplete compaction: max-tokens') invalid('摘要输出被截断，原文已保留。请缩小选区后重试。', 502)
+    if (contextExceeded(error)) {
+      invalid('分段后仍超出模型窗口，原文已保留。请缩小选区或使用本地摘录。', 502)
+    }
     invalid('模型摘要失败，原文已保留。可缩小区间或使用本地摘录。', 502)
   }
-  const { summary, provider, model, maxTokens, rawOutput, usage, llmStreamCall } = output
+  const { summary, provider, model, maxTokens, rawOutput, usage, llmStreamCall } = result.output
   const facts = { provider, model }
   if (rawOutput !== undefined) facts.rawOutput = rawOutput
   if (llmStreamCall) facts.llmStreamCall = true
   if (usage !== undefined) facts.usage = usage
   if (maxTokens !== undefined) facts.maxTokens = maxTokens
-  return { plan: prepare(ctx.tokenMeter, steps, 'partial', summary), facts }
+  return { plan: prepare(ctx.tokenMeter, steps, mode, summary), facts, parts: result.parts }
 }
 
 export async function trajectoryRequest(ctx, session, projection, body, summarizeRange) {
@@ -312,6 +328,9 @@ export async function trajectoryRequest(ctx, session, projection, body, summariz
     return detail
   }
   if (body.action === 'emergency' && ![undefined, 'range', 'largest'].includes(body.scope)) invalid('请选择紧急压缩范围')
+  // Older clients sent no method for emergency. Don't turn those requests into model calls.
+  const method = body.action === 'emergency' && body.method === undefined ? 'local' : body.method
+  if (!['model', 'local'].includes(method)) invalid('请选择摘要方式')
   const agent = ctx.agents.get(session.id)
   if (!agent || agent.session !== session || !agent.runMaintenance || !ctx.sessions.flush || !('currentBatchPublication' in session)) {
     invalid('请在支持批量写入的 DSH 中打开主会话', 409)
@@ -322,16 +341,13 @@ export async function trajectoryRequest(ctx, session, projection, body, summariz
     job = agent.runMaintenance(async signal => {
       const trace = trajectory(ctx, session, projection)
       if (trace.busy || trace.revision !== body.revision) invalid('上下文已变化，请刷新后重新选择', 409)
-      const { plan, facts } = body.action === 'partial'
-        ? await partial(ctx, trace, body, agent, summarizeRange, signal)
-        : { plan: emergency(ctx.tokenMeter, trace.runs, body.scope === 'largest'), facts: { provider: 'local', model: 'emergency' } }
-      if (!plan) invalid('没有可缩小的完整轨迹')
+      const { plan, facts, parts } = await planRange(ctx, trace, body, method, agent, summarizeRange, signal)
       signal.throwIfAborted()
-      if (body.method === 'model' && trajectory(ctx, session, projection).revision !== body.revision) {
+      if (method === 'model' && trajectory(ctx, session, projection).revision !== body.revision) {
         invalid('生成摘要时上下文发生变化，未替换原文，请刷新后重试', 409)
       }
       const result = { ...await commit(ctx, session, plan, facts), mode: body.action,
-        method: body.action === 'emergency' ? 'local' : body.method }
+        method, provider: facts.provider, model: facts.model, parts }
       return { ...listing(ctx, trajectory(ctx, session, projection)), result }
     })
   } catch {

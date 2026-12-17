@@ -78,14 +78,17 @@ function Entry({ row, index, detail, peak, pick }) {
 
 function Done({ data, refresh, history, onClose }) {
   const { result, nativeTarget, toolCount } = data
+  const saved = (result.before - result.after) / result.before * 100
   return <>
     <div className="wc-scroll wc-trace wc-trace-done" role="status">
       <h3>{result.mode === 'emergency' ? '紧急' : '部分'}压缩已完成</h3>
       <p>已用{result.method === 'model' ? '模型摘要' : '本地摘录'}替换 {result.count} 步轨迹，选区外的消息保持原样。</p>
+      {result.method === 'model' && <p className="wc-muted wt-model">{result.provider} / {result.model}
+        {result.parts > 1 && ' · 已合并 ' + result.parts + ' 段摘要'}</p>}
       <div className="wc-trace-delta">{fmt(result.before)} → {fmt(result.after)} <small>Token</small></div>
-      <p className="wc-muted">选区约减少 {fmt(result.before - result.after)} Token（{Math.round((result.before - result.after) / result.before * 100)}%），当前上下文约 {fmt(data.total)} Token。</p>
+      <p className="wc-muted">选区约减少 {fmt(result.before - result.after)} Token（{saved > 99.9 ? '>99.9' : saved.toFixed(1)}%），当前上下文约 {fmt(data.total)} Token。</p>
       <div className="wt-summary">
-        <div><strong>写入的摘要</strong><button className="wc-link" onClick={history}>查看摘要与原文 ›</button></div>
+        <div><strong>{result.truncated ? '摘要节选' : '写入的摘要'}</strong><button className="wc-link" onClick={history}>查看摘要与原文 ›</button></div>
         <div className="wc-text" tabIndex={0}>{result.preview}</div>
       </div>
       <div className="wt-note">{nativeTarget
@@ -153,26 +156,28 @@ function useLocalPlan(range, load) {
 }
 
 export function TrajectoryPanel({ data, busy, execute, refresh, history, detail, previewRange, acp, onClose }) {
-  const { timeline, runs } = data
-  const [scope, setScope] = useState(data.largest ? 'largest' : 'range')
+  const { timeline, runs, summaryRoute } = data
+  const [scope, setScope] = useState(data.modelTargets?.largest ? 'largest' : 'range')
   const [preview, setPreview] = useState(false)
-  const emergency = scope === 'largest' ? data.largest : data.emergency
   const turns = [...new Set(timeline.map(r => r.turn))].sort((a, b) => b - a)
   const [turn, setTurn] = useState(turns.length > 1 ? 'all' : turns[0])
   const [anchor, setAnchor] = useState(null)
   const [range, setRange] = useState([])
   const [auto, setAuto] = useState(false)
-  const [method, setMethod] = useState('local')
+  const [method, setMethod] = useState('model')
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
   const [notice, setNotice] = useState('')
   const scroll = useRef(null)
-  const local = auto || method === 'local'
+  const local = method === 'local'
+  const localTargets = { largest: data.largest, range: data.emergency }
+  const targets = local ? localTargets : data.modelTargets
+  const emergency = targets?.[scope]
   const partial = useLocalPlan(!acp && !data.result && !auto && local ? range : null, previewRange)
   const plan = auto ? emergency : partial
   useEffect(() => {
     if (auto) scroll.current?.querySelector('.is-selected')?.scrollIntoView({ block: 'nearest' })
-  }, [auto, scope])
+  }, [auto, scope, method])
   if (data.result) return <Done data={data} refresh={refresh} history={history} onClose={onClose} />
   if (!timeline.length) return <div className="wc-scroll wc-empty">暂无可查看的轨迹
     <div><button className="wc-link" onClick={refresh}>刷新</button></div>
@@ -214,9 +219,25 @@ export function TrajectoryPanel({ data, busy, execute, refresh, history, detail,
     }
     if (query || filter !== 'all') { setQuery(''); setFilter('all') }
   }
-  function recommend(next) {
-    const plan = next === 'largest' ? data.largest : data.emergency
+  function changeMethod(next) {
+    const available = next === 'local' ? localTargets : data.modelTargets
+    const nextScope = available?.largest && (!auto || scope === 'largest') ? 'largest' : 'range'
+    setMethod(next)
+    setPreview(false)
+    setScope(nextScope)
+    if (!auto) return
+    const plan = available?.[nextScope]
+    if (!plan) {
+      reset()
+      setNotice('当前方式没有可自动压缩的步骤，可手动选取。')
+      return
+    }
+    recommend(nextScope, plan)
+    if (plan.start !== emergency.start || plan.end !== emergency.end) setNotice('已按新方式重新选取范围，请核对高亮步骤。')
+  }
+  function recommend(next, plan = targets[next]) {
     const run = runs.find(r => r.steps.some(s => s.start === plan.start))
+    setPreview(false)
     setScope(next)
     setTurn(run.turn)
     setQuery('')
@@ -276,19 +297,18 @@ export function TrajectoryPanel({ data, busy, execute, refresh, history, detail,
         <button aria-pressed={!auto} disabled={busy} onClick={() => auto && reset()}>部分压缩</button>
         <button aria-pressed={auto} disabled={busy || !emergency} title={emergency ? '自动选择可缩减的步骤' : '暂无能缩小上下文的完整步骤'} onClick={() => recommend(scope)}>紧急压缩</button>
       </div>
-      {auto ? <>
-        {data.largest && <select aria-label="紧急压缩范围" value={scope} disabled={busy} onChange={e => recommend(e.target.value)}>
+      {auto && targets.largest && <select aria-label="紧急压缩范围" value={scope} disabled={busy} onChange={e => recommend(e.target.value)}>
           <option value="largest">最大一步</option><option value="range">连续整段</option>
-        </select>}
-      </> : <select aria-label="摘要方式" value={method} disabled={busy} onChange={e => { setMethod(e.target.value); setPreview(false) }}>
-        <option value="local">本地摘录</option><option value="model">模型摘要</option>
       </select>}
-      <small>{data.busy ? '当前任务尚未结束，停止后请刷新。' : notice || (auto
-        ? '已自动选中' + (scope === 'largest' ? '预计节省最多的一步' : '可缩减的连续步骤') + '，用本地摘录替换，不调用模型。'
+      <select aria-label="摘要方式" value={method} disabled={busy} onChange={e => changeMethod(e.target.value)}>
+        <option value="model">模型摘要</option><option value="local">本地摘录</option>
+      </select>
+      <small aria-live="polite">{data.busy ? '当前任务尚未结束，停止后请刷新。'
         : !rows.some(r => r.selectable) ? '暂无可压缩的完整步骤。'
-        : !range.length ? '点步号选一步，再点另一端选连续多步。点工具行查看参数与结果。'
-        : method === 'model' ? '只把选中步骤的回复、工具参数和结果发给摘要模型，用摘要替换选区。'
-        : '用本地摘录替换选区，不调用模型。原文可在压缩历史中查看。')}</small>
+        : !local && summaryRoute === null ? '当前会话没有可用的摘要模型。请选好模型后刷新，或切换到本地摘录。'
+        : notice || (!range.length ? '点步号选一步，再点另一端选连续多步。点工具行查看参数与结果。'
+        : local ? '在本机摘录选区，不调用模型。可先预览摘录。'
+        : <>仅将选中步骤的回复、工具参数和结果发给 {summaryRoute ? <b>{summaryRoute.provider} / {summaryRoute.model}</b> : '摘要模型'}。超出窗口时会分段请求。</>)}</small>
       {!!range.length && local && <div className="wt-plan" aria-live="polite">
         {plan?.error ? <span role="alert">{plan.error}</span>
           : !plan ? '正在估算摘录大小…'
@@ -306,8 +326,8 @@ export function TrajectoryPanel({ data, busy, execute, refresh, history, detail,
     <footer className="wc-trace-footer">
       <span aria-live="polite">{range.length ? span + (local ? '' : ' · 约 ' + fmt(tokens) + ' Token') : '未选择步骤'}</span>
       {!!range.length && <button className="wc-link" disabled={busy} onClick={reset}>清空</button>}
-      <button className="wc-primary" disabled={busy || data.busy || !range.length || (local && (!plan || !!plan.error || plan.after >= plan.before))}
-        onClick={() => auto ? execute('emergency', { scope }) : execute('partial', { start: range[0].start, end: range.at(-1).end, method })}>
+      <button className="wc-primary" disabled={busy || data.busy || !range.length || (local ? !plan || !!plan.error || plan.after >= plan.before : summaryRoute === null)}
+        onClick={() => auto ? execute('emergency', { scope, method }) : execute('partial', { start: range[0].start, end: range.at(-1).end, method })}>
         {busy ? local ? '正在压缩…' : '正在生成摘要…' : auto ? '执行紧急压缩' : '压缩选中部分'}
       </button>
     </footer>
@@ -365,7 +385,7 @@ export const trajectoryStyles = `
 .wt-detail pre{max-height:24dvh;white-space:pre-wrap;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;margin:6px 0 12px;user-select:text}
 .wt-detail pre:last-child{margin-bottom:0}
 .wc-wide .wt-actions{border-top:1px solid var(--wc-line);padding:12px 20px;flex-wrap:wrap;gap:6px 12px}
-.wc-wide .wt-actions>small{flex:1 1 270px;line-height:1.5}
+.wc-wide .wt-actions>small{flex:1 1 270px;line-height:1.5;overflow-wrap:anywhere}
 .wc-wide .wt-plan{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;flex:1 0 100%;gap:2px 8px;font-size:12px}
 .wc-wide .wt-plan strong{color:var(--wc-accent);font-weight:600}
 .wc-wide .wt-plan [role=alert]{color:var(--dsw-alias-state-error,#c93838)}
@@ -373,6 +393,7 @@ export const trajectoryStyles = `
 .wc-wide .wt-actions .wt-preview{flex:1 0 100%;max-height:18dvh;overflow:auto;overscroll-behavior:contain;padding:8px;background:var(--wc-fill);border-radius:6px;font-size:12px}
 .wc-wide .wc-trace-footer{font-size:13px}
 .wc-wide .wc-trace-done{padding-top:22px;text-align:center}
+.wc-wide .wt-model{overflow-wrap:anywhere;font-size:13px}
 .wc-wide .wt-summary{margin:20px 20px 14px;text-align:left;font-size:13px}
 .wc-wide .wt-summary>div:first-child{display:flex;align-items:center;justify-content:space-between}
 .wc-wide .wt-summary .wc-text{padding:12px;border-radius:9px;border:1px solid var(--wc-line);line-height:1.8}

@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { registerRecall } from './recall.js'
-import { summarize } from './summary.js'
+import { summarize, summaryRoute } from './summary.js'
 import { contextPins, registerContextTools } from './context.js'
 import { toolEditStore } from './tool-context.js'
 
@@ -145,10 +145,11 @@ export function applyCompaction(ctx, projection = {}) {
     if (projection.tools === store.tools) delete projection.tools
     store.close()
   }, 'workbench: compaction hooks and preferences')
+  const engineFor = agent => ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction')
   function attach(agent) {
     if (disposed || !agent || agent.session.header.origin === 'subagent') return false
     projection.sync?.(agent.session)
-    const engine = engineTarget(ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction'))
+    const engine = engineTarget(engineFor(agent))
     if (!engine) return false
     if (!mounted.has(engine)) {
       const restore = installEngine(engine, store.get)
@@ -173,11 +174,16 @@ export function applyCompaction(ctx, projection = {}) {
     { global: true },
   )
   registerRecall(ctx, header => disposed ? native : store.get(header))
-  registerContextTools(ctx, store.pins, projection, (agent, text, signal) => {
-    const engine = ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction')
+  registerContextTools(ctx, store.pins, projection, (agent, text, signal, last = true) => {
+    const engine = engineFor(agent)
     if (!engine?.config?.modelPolicies) throw Object.assign(new Error('当前引擎不支持模型摘要'), { status: 409 })
-    return summarize(ctx, shortPolicy(engine.config), { algorithm: 'trajectory', recall: store.get(agent.session.header).recall },
+    return summarize(ctx, shortPolicy(engine.config), { algorithm: 'trajectory', recall: last && store.get(agent.session.header).recall },
       { messages: [{ role: 'user', content: [{ type: 'text', text }] }] }, agent, signal)
+  }, agent => {
+    const config = engineFor(agent)?.config
+    if (!config?.modelPolicies) return null
+    const { provider, model } = summaryRoute(config, agent, true)
+    return provider && model ? { provider, model } : null
   })
   async function handler(req, res) {
     const send = (status, body) => {

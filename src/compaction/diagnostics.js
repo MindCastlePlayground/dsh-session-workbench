@@ -1,3 +1,8 @@
+export function contextExceeded(error) {
+  const detail = typeof error === 'string' ? error : [error?.code, error?.failure?.code, error?.message].join(' ')
+  return /context[_ -](?:length|window)[_ -]exceeded|maximum context length|prompt (?:is )?too long|too many input tokens|exceeds? (?:the )?(?:context window|maximum input)|上下文.*超限/i.test(detail)
+}
+
 // The host flattens provider failures and a rejected checkpoint into the same
 // command response. Only report recognized causes, never raw provider text.
 export function compactionIssue(events, commandId) {
@@ -10,7 +15,7 @@ export function compactionIssue(events, commandId) {
   }
   const size = /summary is not smaller than the shadowed content \((\d+) estimated framed tokens >= (\d+)\)/i.exec(error)
   if (size) return `摘要连同包装占 ${size[1]} Token，可替换的原文只有 ${size[2]} Token。DSH 保留了原文，可直接继续对话。`
-  if (/context[_ -](?:length|window)[_ -]exceeded|maximum context length|prompt (?:is )?too long|too many input tokens|exceeds? (?:the )?(?:context window|maximum input)|上下文.*超限/i.test(error)) {
+  if (contextExceeded(error)) {
     return '摘要请求仍超出模型窗口。原生压缩还会携带系统提示和工具定义，可先在轨迹中分段压缩较大的工具结果。'
   }
   if (/summarization truncated at the token cap|incomplete compaction: max-tokens/i.test(error)) {

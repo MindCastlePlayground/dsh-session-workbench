@@ -2,6 +2,19 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { trajectoryRequest } from '../src/compaction/trajectory.js'
 import { compactionIssue, manualTarget } from '../src/compaction/diagnostics.js'
+import { summaryRoute } from '../src/compaction/summary.js'
+
+test('trajectory follows the current selection and its summary policy before the next turn', () => {
+  const agent = {
+    model: { current: () => ({ provider: 'picked', model: 'new' }) },
+    session: { requestHeader: () => ({ config: { provider: 'previous', model: 'old' } }) },
+  }
+  const policy = { modelPolicies: [], maxTokens: 960 }
+  assert.deepEqual(summaryRoute(policy, agent, true), { provider: 'picked', model: 'new', maxTokens: 960 })
+  assert.equal(summaryRoute(policy, agent, false).model, 'old')
+  policy.modelPolicies.push({ provider: 'picked', model: 'new', summarizationProvider: 'summary', summarizationModel: 'small', maxTokens: 512 })
+  assert.deepEqual(summaryRoute(policy, agent, true), { provider: 'summary', model: 'small', maxTokens: 512 })
+})
 
 function fixture() {
   const events = []
@@ -134,6 +147,58 @@ test('a single oversized final result can be compressed', async () => {
   const output = await f.request('emergency', { revision: list.revision })
   assert.ok(output.result.after < output.result.before)
   assert.deepEqual(f.surface.nodes, [output.result.seq])
+})
+
+test('model overflow splits complete steps, then a single oversized result, without losing text', async () => {
+  for (const action of ['emergency', 'partial']) {
+    const f = fixture()
+    const start = f.calls(['huge'])
+    const raw = '开始' + '🍎'.repeat(5000) + '最后一行'
+    f.result('huge', raw)
+    const end = f.assistant('下一步'.repeat(700))
+    const tail = f.assistant('outside')
+    const { revision } = await f.request('trajectory')
+    const accepted = []
+    const { result } = await f.request(action, { method: 'model', revision, start, end, scope: 'range' }, async (_, transcript, signal, last) => {
+      const rows = JSON.parse(transcript.slice(transcript.indexOf('\n') + 1))
+      if (rows.length > 1 || rows[0].text.length > 6000) {
+        throw Object.assign(new Error('input rejected'), { code: 'CONTEXT_WINDOW_EXCEEDED' })
+      }
+      accepted.push({ ...rows[0], last })
+      return { summary: f.text('摘要' + accepted.length), provider: 'p', model: 'm', llmStreamCall: true,
+        rawOutput: f.text('raw'), usage: { inputTokens: 100, outputTokens: 10 } }
+    })
+    assert.equal(result.parts, 3)
+    assert.deepEqual(accepted.map(p => p.seq), [start, start, end])
+    assert.deepEqual(accepted.map(p => p.last), [false, false, true])
+    assert.ok(accepted.every(p => p.text.isWellFormed()))
+    assert.equal(accepted[1].offset, accepted[0].text.length)
+    assert.ok((accepted[0].text + accepted[1].text).endsWith(raw))
+    assert.match(result.preview, /摘要1[\s\S]*摘要2[\s\S]*摘要3/)
+    const checkpoint = f.events[result.seq - 1].data
+    assert.equal(checkpoint.llmStreamCall, undefined)
+    assert.equal(checkpoint.rawOutput, undefined)
+    assert.deepEqual(checkpoint.usage, { inputTokens: 300, outputTokens: 30 })
+    assert.deepEqual(f.surface.nodes, [result.seq, tail])
+  }
+})
+
+test('a failed later part or persistent overflow never writes a partial model checkpoint', async () => {
+  for (const persistent of [false, true]) {
+    const f = fixture()
+    const start = f.assistant('logs '.repeat(3000))
+    const { revision } = await f.request('trajectory')
+    let calls = 0
+    await assert.rejects(f.request('emergency', { revision, method: 'model' }, async () => {
+      calls++
+      if (persistent || calls === 1) throw new Error('maximum context length exceeded')
+      if (calls === 2) return { summary: f.text('first part'), provider: 'p', model: 'm' }
+      throw new Error('network failure')
+    }), /原文已保留/)
+    assert.equal(calls, persistent ? 4 : 3)
+    assert.deepEqual(f.surface.nodes, [start])
+    assert.equal(f.events.length, 1)
+  }
 })
 
 test('emergency can leave more material for native compression by reducing only the largest earlier step', async () => {
@@ -384,4 +449,80 @@ test('manual native target protects the system head and an incomplete parallel t
   f.assistant('tail')
   nodes.push({ seq: f.events.length - 1, tokens: 10 })
   assert.deepEqual(manualTarget(f.events, { nodes }), { tokens: 40, hasSteps: true })
+})
+
+test('emergency model summarizes the recommended scope with complete parallel results', async () => {
+  for (const scope of ['range', 'largest']) {
+    const f = fixture()
+    f.assistant('outside first')
+    f.message('user', f.text('boundary'), 1)
+    f.assistant('earlier '.repeat(600))
+    const start = f.calls(['a', 'b'])
+    f.result('b', 'B-result '.repeat(4000))
+    const end = f.result('a', 'A-result '.repeat(4000))
+    const tail = f.calls(['c'])
+    f.result('c', 'unselected tail')
+    const list = await f.request('trajectory')
+    const chosen = list.modelTargets[scope]
+    const before = structuredClone(f.events)
+    let input
+    const output = await f.request('emergency', { revision: list.revision, scope, method: 'model' }, async (agent, transcript) => {
+      assert.equal(agent, f.agent)
+      input = transcript
+      return { summary: f.text('真实摘要'), provider: 'provider-test', model: 'model-test', usage: { input: 42 }, maxTokens: 1000, rawOutput: '真实摘要', llmStreamCall: true }
+    })
+    assert.ok(input.includes('B-result '.repeat(4000).trimEnd()))
+    assert.ok(input.includes('A-result '.repeat(4000).trimEnd()))
+    assert.ok(!input.includes('unselected tail') && !input.includes('outside first'))
+    assert.deepEqual([output.result.start, output.result.end], [chosen.start, chosen.end])
+    assert.equal(output.result.mode, 'emergency')
+    assert.equal(output.result.method, 'model')
+    assert.equal(output.result.provider, 'provider-test')
+    assert.equal(output.result.model, 'model-test')
+    assert.equal(output.result.parts, 1)
+    assert.ok(output.result.after < output.result.before)
+    const checkpoint = f.events[before.length + 1].data
+    assert.equal(checkpoint.provider, 'provider-test')
+    assert.equal(checkpoint.model, 'model-test')
+    assert.deepEqual(checkpoint.usage, { input: 42 })
+    assert.equal(checkpoint.maxTokens, 1000)
+    assert.equal(checkpoint.rawOutput, '真实摘要')
+    assert.equal(checkpoint.llmStreamCall, true)
+    assert.deepEqual(checkpoint.summary, f.text('真实摘要'))
+    assert.match(f.events[before.length + 2].data.content[0].text, /紧急压缩/)
+    assert.deepEqual(f.events.slice(0, before.length), before)
+    assert.ok(f.surface.nodes.includes(tail))
+    assert.ok(chosen.start <= start && chosen.end === end)
+  }
+})
+
+test('emergency model errors and concurrent changes leave original surface intact', async () => {
+  for (const summarize of [
+    async () => { throw new Error('network failed') },
+    async () => ({ summary: [], provider: 'p', model: 'm' }),
+    async () => ({ summary: null, provider: 'p', model: 'm' }),
+    async () => ({ summary: [{ type: 'text', text: '   ' }], provider: 'p', model: 'm' }),
+    async () => ({ summary: [{ type: 'image', text: 'invalid' }], provider: 'p', model: 'm' }),
+    async () => ({ summary: [{ type: 'text', text: 'x'.repeat(100000) }], provider: 'p', model: 'm' }),
+  ]) {
+    const f = fixture()
+    f.calls(['a'])
+    f.result('a', 'large '.repeat(3000))
+    const list = await f.request('trajectory')
+    const before = structuredClone(f.events)
+    const nodes = f.surface.nodes.slice()
+    await assert.rejects(f.request('emergency', { revision: list.revision, method: 'model' }, summarize))
+    assert.deepEqual(f.events, before)
+    assert.deepEqual(f.surface.nodes, nodes)
+  }
+  const f = fixture()
+  f.calls(['a'])
+  f.result('a', 'large '.repeat(3000))
+  const list = await f.request('trajectory')
+  await assert.rejects(f.request('emergency', { revision: list.revision, method: 'unknown' }), { status: 400 })
+  await assert.rejects(f.request('emergency', { revision: list.revision, method: 'model' }, async () => {
+    f.assistant('new activity')
+    return { summary: f.text('summary'), provider: 'p', model: 'm' }
+  }), { status: 409 })
+  assert.ok(!f.events.some(event => event.type === 'compaction/summary'))
 })
