@@ -311,11 +311,14 @@ test('native compaction diagnostics match the command and suppress unknown error
     end('first', 'summary is not smaller than the shadowed content (120 estimated framed tokens >= 90)'),
     end('second', 'secret provider error'),
     end('third', 'maximum context length exceeded'),
+    end('reload', 'Error: statement has been finalized (private detail)'),
   ]
   assert.match(compactionIssue(events, 'first'), /120.*90/)
   assert.equal(compactionIssue(events, 'second'), null)
   assert.equal(compactionIssue(events, 'missing'), null)
   assert.match(compactionIssue(events, 'third'), /窗口/)
+  assert.match(compactionIssue(events, 'reload'), /已关闭的数据库语句/)
+  assert.doesNotMatch(compactionIssue(events, 'reload'), /private detail/)
 })
 
 test('manual native target protects the system head and an incomplete parallel tail', () => {

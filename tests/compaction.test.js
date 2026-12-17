@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { preferences, installEngine } from '../src/compaction/host.js'
+import { preferences, installEngine, applyCompaction } from '../src/compaction/host.js'
 import { registerRecall } from '../src/compaction/recall.js'
 import { merge, sentences, collect, extract } from '../src/compaction/anchors.js'
 
@@ -64,6 +64,92 @@ test('native and optimized compaction share a preset without sharing policy chan
   assert.doesNotMatch(JSON.stringify(result.summary), /workbench_recall/)
   restore()
   assert.equal(engine.summarize, original)
+})
+
+// Cordis wraps each service lookup and each method read independently.
+function serviceProxy(engine) {
+  return new Proxy(engine, {
+    get(target, key, receiver) {
+      if (key === Symbol.for('cordis.original')) return target
+      const value = Reflect.get(target, key, receiver)
+      return typeof value === 'function' ? new Proxy(value, {}) : value
+    },
+  })
+}
+
+test('preset lookups and late callbacks cannot keep a closed SQLite store on the engine', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dswb-preset-'))
+  const previous = process.env.DSH_SESSIONS_MANAGER_STAR_DIR
+  process.env.DSH_SESSIONS_MANAGER_STAR_DIR = dir
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_SESSIONS_MANAGER_STAR_DIR
+    else process.env.DSH_SESSIONS_MANAGER_STAR_DIR = previous
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const agent = { session: { header: { id: 'reload' } } }
+  class Engine {
+    config = { modelPolicies: [], maxTokens: 4096 }
+    summarize(input) { return input }
+    compactPressure() { return this.config.maxTokens }
+  }
+  const engine = new Engine()
+  const events = new Map()
+  const cleanup = []
+  const ctx = {
+    agents: { list: () => [agent], get: () => agent },
+    get: name => name === 'agentPresets' ? { serviceFor: () => serviceProxy(engine) } : undefined,
+    effect: setup => cleanup.push(setup()),
+    on: (name, fn) => events.set(name, fn),
+    webServer: { register: () => () => {} },
+    tools: { include() {} },
+    inject() {},
+  }
+  const projection = {}
+  applyCompaction(ctx, projection)
+  const cachedSummary = engine.summarize
+  const cachedPressure = engine.compactPressure
+  assert.notEqual(cachedSummary, Engine.prototype.summarize)
+  for (let i = 0; i < 10; i++) {
+    events.get('agent/created')({ agent })
+    events.get('agent-preset/selected')('reload')
+  }
+  assert.equal(engine.summarize, cachedSummary)
+  assert.equal(engine.compactPressure, cachedPressure)
+  for (const dispose of cleanup.reverse()) dispose()
+  events.get('agent/created')({ agent })
+  assert.equal(projection.tools, undefined)
+  assert.equal(engine.summarize, Engine.prototype.summarize)
+  assert.equal(engine.compactPressure, Engine.prototype.compactPressure)
+  assert.equal(cachedSummary.call(engine, 'native', agent), 'native')
+  assert.equal(cachedPressure.call(engine, agent), 4096)
+})
+
+test('overlapping module reloads use only the current policy and leave later third-party hooks intact', async () => {
+  const agent = { session: { header: { id: 'overlap' } } }
+  const engine = {
+    config: { modelPolicies: [], maxTokens: 4096 },
+    summarize(input) { return input },
+    compactPressure() { return this.config.maxTokens },
+  }
+  const original = Object.getOwnPropertyDescriptor(engine, 'compactPressure')
+  const first = preferences(':memory:')
+  first.set(agent.session.header, active)
+  const off = installEngine(serviceProxy(engine), first.get)
+  assert.equal(engine.compactPressure(agent), 1024)
+  const reloaded = await import('../src/compaction/host.js?reload')
+  const next = reloaded.installEngine(serviceProxy(engine), () => native)
+  assert.equal(engine.compactPressure(agent), 4096)
+  off()
+  first.close()
+  off()
+  assert.equal(engine.summarize('native', agent), 'native')
+  const captured = engine.summarize
+  const external = function (...args) { return captured.apply(this, args) }
+  engine.summarize = external
+  next()
+  assert.equal(engine.summarize, external)
+  assert.equal(engine.summarize('external', agent), 'external')
+  assert.deepEqual(Object.getOwnPropertyDescriptor(engine, 'compactPressure'), original)
 })
 
 test('corrections affect only referenced sentences, even after checkpoint replay', () => {

@@ -59,36 +59,73 @@ function shortPolicy(config) {
   return { ...tune(config), modelPolicies: config.modelPolicies.map(tune) }
 }
 
-// The native command, step boundary, model switch and overflow share this engine.
-// Never change its shared config while other sessions are running.
-export function installEngine(engine, get) {
+// Cordis returns a fresh proxy for the same service and for each method read.
+// Patch the underlying service once, but keep the caller's receiver at invocation.
+const engineTarget = engine => engine?.[Symbol.for('cordis.original')] ?? engine
+// A fresh module instance can overlap the previous one during hot reload.
+const installation = Symbol.for('dsh-session-workbench.compaction.v1')
+
+function patchEngine(engine) {
   const methods = ['summarize', 'compactPressure']
   if (!engine?.config?.modelPolicies || methods.some((key) => typeof engine[key] !== 'function')) return null
   const descriptors = methods.map((key) => Object.getOwnPropertyDescriptor(engine, key))
   const original = engine.summarize
   const pressure = engine.compactPressure
   const config = shortPolicy(engine.config)
+  const owners = []
+  function choiceFor(agent) {
+    // The host or a later plugin can still hold a method after teardown.
+    const owner = owners.at(-1)
+    return owner ? owner.get(agent.session.header) : native
+  }
   const hooks = [
     function (input, agent, signal) {
-      const choice = get(agent.session.header)
+      const choice = choiceFor(agent)
       if (choice.algorithm === 'native') return original.call(this, input, agent, signal)
       return summarize(this.ctx, config, choice, input, agent, signal)
     },
     function (agent, ...args) {
-      if (get(agent.session.header).algorithm === 'native') return pressure.call(this, agent, ...args)
+      if (choiceFor(agent).algorithm === 'native') return pressure.call(this, agent, ...args)
       const target = Object.create(this, { config: { value: config } })
       return pressure.call(target, agent, ...args)
     },
   ]
-  methods.forEach((key, i) => {
-    engine[key] = hooks[i]
-  })
-  return () =>
+  function restore() {
     methods.forEach((key, i) => {
-      if (engine[key] !== hooks[i]) return
+      if (Object.getOwnPropertyDescriptor(engine, key)?.value !== hooks[i]) return
       if (descriptors[i]) Object.defineProperty(engine, key, descriptors[i])
       else delete engine[key]
     })
+  }
+  const state = { owners, restore }
+  Object.defineProperty(engine, installation, { value: state, configurable: true })
+  try {
+    methods.forEach((key, i) => { engine[key] = hooks[i] })
+  } catch (error) {
+    delete engine[installation]
+    restore()
+    throw error
+  }
+  return state
+}
+
+// During a reload the new scope can attach before the old scope disposes.
+// Only the latest active scope selects policy. Never chain preference readers.
+export function installEngine(service, get) {
+  const engine = engineTarget(service)
+  if (!engine) return null
+  const state = Object.getOwnPropertyDescriptor(engine, installation)?.value ?? patchEngine(engine)
+  if (!state) return null
+  const owner = { get }
+  state.owners.push(owner)
+  return () => {
+    const index = state.owners.indexOf(owner)
+    if (index < 0) return
+    state.owners.splice(index, 1)
+    if (state.owners.length) return
+    delete engine[installation]
+    state.restore()
+  }
 }
 
 export function applyCompaction(ctx, projection = {}) {
@@ -97,15 +134,21 @@ export function applyCompaction(ctx, projection = {}) {
     join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'sessions-manager')
   mkdirSync(folder, { recursive: true })
   const store = preferences(join(folder, 'compaction.sqlite'))
-  projection.tools = store.tools
-  ctx.effect(() => () => { delete projection.tools })
-  ctx.effect(() => () => store.close(), 'workbench: compression preferences')
   // Web and Desktop share one engine per preset revision, unlike a flat host.
   const mounted = new Map()
+  let disposed = false
+  projection.tools = store.tools
+  ctx.effect(() => () => {
+    disposed = true
+    for (const restore of mounted.values()) restore()
+    mounted.clear()
+    if (projection.tools === store.tools) delete projection.tools
+    store.close()
+  }, 'workbench: compaction hooks and preferences')
   function attach(agent) {
-    if (!agent || agent.session.header.origin === 'subagent') return false
+    if (disposed || !agent || agent.session.header.origin === 'subagent') return false
     projection.sync?.(agent.session)
-    const engine = ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction')
+    const engine = engineTarget(ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction'))
     if (!engine) return false
     if (!mounted.has(engine)) {
       const restore = installEngine(engine, store.get)
@@ -129,14 +172,7 @@ export function applyCompaction(ctx, projection = {}) {
     },
     { global: true },
   )
-  ctx.effect(
-    () => () => {
-      for (const restore of mounted.values()) restore()
-      mounted.clear()
-    },
-    'workbench: compaction hooks',
-  )
-  registerRecall(ctx, store.get)
+  registerRecall(ctx, header => disposed ? native : store.get(header))
   registerContextTools(ctx, store.pins, projection, (agent, text, signal) => {
     const engine = ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction')
     if (!engine?.config?.modelPolicies) throw Object.assign(new Error('当前引擎不支持模型摘要'), { status: 409 })

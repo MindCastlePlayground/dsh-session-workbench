@@ -5,6 +5,9 @@ export function compactionIssue(events, commandId) {
     (commandId === undefined || e.data.sourceCommandId === commandId))
   const error = end?.data.error
   if (typeof error !== 'string') return null
+  if (/\bstatement has been finalized\b/i.test(error)) {
+    return '压缩时访问了已关闭的数据库语句。请重启运行 DSH 的服务或桌面应用，再重试原生压缩。'
+  }
   const size = /summary is not smaller than the shadowed content \((\d+) estimated framed tokens >= (\d+)\)/i.exec(error)
   if (size) return `摘要连同包装占 ${size[1]} Token，可替换的原文只有 ${size[2]} Token。DSH 保留了原文，可直接继续对话。`
   if (/context[_ -](?:length|window)[_ -]exceeded|maximum context length|prompt (?:is )?too long|too many input tokens|exceeds? (?:the )?(?:context window|maximum input)|上下文.*超限/i.test(error)) {
