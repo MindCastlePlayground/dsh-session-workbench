@@ -94,7 +94,7 @@ export function registerContextTools(ctx, pins, projection = {}, summarizeRange)
         if (typeof body.commandId !== 'string' || !body.commandId) invalid('缺少压缩命令编号')
         return send(200, { issue: compactionIssue(session.snapshotEvents(), body.commandId) })
       }
-      if (['trajectory', 'trajectory-detail', 'emergency', 'partial'].includes(action)) {
+      if (['trajectory', 'trajectory-detail', 'trajectory-preview', 'emergency', 'partial'].includes(action)) {
         return send(200, await trajectoryRequest(ctx, session, projection, body, summarizeRange))
       }
       if (['tools', 'tool-detail', 'tool-update'].includes(action)) {

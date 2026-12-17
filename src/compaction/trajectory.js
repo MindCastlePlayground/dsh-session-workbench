@@ -18,19 +18,25 @@ function excerpt(text, limit) {
 // into a checkpoint, an HTTP preview, or a second model request.
 function describe(rows, edits) {
   const messages = projectTools(rows, edits)
-  const names = []
+  const tools = new Map()
+  const replies = []
   const lines = []
   const preview = []
   for (const message of messages) {
     for (const block of message.content) {
       if (block.type === 'tool-call') {
-        names.push(block.name)
         const args = typeof block.arguments === 'string' ? block.arguments : JSON.stringify(block.arguments ?? {})
+        tools.set(block.id, { name: block.name, args, output: [], failed: false })
         lines.push(`调用 ${block.name} [${block.id}] ${args}`)
         if (args !== '{}') preview.push(args.slice(0, 124))
       } else {
         const value = blockText([block]).trim()
         if (!value) continue
+        const tool = message.role === 'tool' && tools.get(resultId(message))
+        if (tool) {
+          tool.output.push(value)
+          if (message.isError || block.isError) tool.failed = true
+        } else replies.push(value)
         const who = message.role === 'tool' ? `结果 [${resultId(message)}]` : '助手'
         lines.push(who + ' ' + value)
         preview.push(value.slice(0, 124))
@@ -39,7 +45,12 @@ function describe(rows, edits) {
   }
   if (!lines.length) return null
   const text = lines.join('\n')
-  return { name: names.join(' · ') || '助手回复', text, preview: (preview.join(' · ') || text).replace(/\s+/gu, ' ').slice(0, 124) }
+  const calls = [...tools.values()]
+  return {
+    name: calls.map(call => call.name).join(' · ') || '助手回复', text,
+    preview: (preview.join(' · ') || text).replace(/\s+/gu, ' ').slice(0, 124),
+    summarize: limit => calls.length ? summarizeCalls(calls, replies.join(' '), limit) : excerptResult(text, limit),
+  }
 }
 
 // Walk the actual surface, not log seq intervals. Protected nodes, hidden edit
@@ -108,18 +119,59 @@ function trajectory(ctx, session, projection) {
   }
 }
 
+function excerptResult(raw, limit) {
+  if (raw.length <= limit) return raw
+  const lines = []
+  const folded = raw.replace(/(.)\1{15,}/gu, (run, char) => char.repeat(3) + '[×' + run.length / char.length + ']')
+  for (const line of folded.split(/\r?\n/)) {
+    if (lines.at(-1)?.text === line) lines.at(-1).count++
+    else lines.push({ text: line, count: 1 })
+  }
+  const text = lines.map(({ text, count }) => count > 1 && text ? text + ' [×' + count + ']' : text).join('\n')
+  if (text.length <= limit) return text
+
+  // Reserve half for a diagnostic buried in the middle of a long line.
+  const budget = Math.floor((limit - 6) / 2)
+  const head = Math.ceil((limit - 6 - budget) / 2)
+  const tail = limit - 6 - budget - head
+  const middle = text.slice(head, -tail)
+  const errors = /error|exception|fatal|panic|traceback|\bfail(?:ed|ure)?\b|错误|报错|失败|异常|崩溃|超时/gi
+  const location = /\.\w{1,8}:\d+|\bline\s+\d+|第\s*\d+\s*行/i
+  let best
+  for (let match; (match = errors.exec(middle));) {
+    const start = Math.max(0, Math.min(middle.length - budget, match.index - Math.floor(budget / 4)))
+    const window = middle.slice(start, start + budget)
+    if (location.test(window)) { best = window; break }
+    best ??= window
+    errors.lastIndex = start + budget
+  }
+  return best ? text.slice(0, head) + '\n…\n' + best.trim() + '\n…\n' + text.slice(-tail) : excerpt(text, limit)
+}
+
+function summarizeCalls(calls, reply, limit) {
+  // Pair each result with its own arguments, even if parallel calls finished out of order.
+  const intro = reply ? excerpt(reply.replace(/\s+/gu, ' '), Math.floor(limit / 5)) + '\n' : ''
+  const max = Math.max(1, Math.floor((limit - intro.length) / 72))
+  const visible = calls.length <= max ? calls : [...calls].sort((a, b) => b.failed - a.failed).slice(0, max)
+  const omitted = calls.length > max ? '\n… 另有 ' + (calls.length - max) + ' 次调用' : ''
+  let remaining = limit - intro.length - omitted.length
+  const parts = visible.map(({ name, args, output, failed }, i) => {
+    const budget = Math.floor(remaining / (visible.length - i))
+    const label = excerpt(name, Math.min(32, Math.floor(budget / 4))) + (failed ? ' 失败' : '')
+    const params = args === '{}' ? '' : ' ' + excerpt(args.replace(/\s+/gu, ' '), Math.floor(budget / 4))
+    const prefix = label + params + ' → '
+    const line = prefix + excerptResult(output.join('\n') || '无文本返回', budget - prefix.length)
+    remaining -= line.length + 1
+    return line
+  })
+  return intro + parts.join('\n') + omitted
+}
+
 function localSummary(steps) {
   // Keep the first and most recent steps when even the list of tools is huge.
   const sample = steps.length <= 16 ? steps : [...steps.slice(0, 2), ...steps.slice(-14)]
   const limit = Math.min(480, Math.floor(2400 / sample.length))
-  const lines = sample.map(step => {
-    const flat = step.text.replace(/\s+/gu, ' ')
-    const failure = step.text.match(/^.*?(?:error\b|failed\b|exception\b|失败|报错|错误).{0,100}/imu)
-    const clipped = excerpt(flat, limit)
-    const error = failure && excerpt(failure[0].trim().replace(/\s+/gu, ' '), 90)
-    const note = error && !clipped.includes(error) ? ' · ' + error : ''
-    return '#' + step.start + ' ' + clipped + note
-  })
+  const lines = sample.map(step => '#' + step.start + ' ' + step.summarize(limit))
   if (sample.length < steps.length) lines.splice(2, 0, `… 省略 ${steps.length - sample.length} 步 …`)
   return [{ type: 'text', text: lines.join('\n') }]
 }
@@ -197,7 +249,7 @@ async function commit(ctx, session, plan, facts) {
   try { await ctx.sessions.flush(session) } catch {
     invalid('压缩已写入内存，但保存到磁盘失败。请保留当前会话并检查存储。', 500)
   }
-  return { ...describePlan(plan), seq: seq + 2, preview: excerpt(summary.map(block => block.text).join('\n'), 420) }
+  return { ...describePlan(plan), seq: seq + 2, preview: excerpt(summary.map(block => block.text).join('\n'), 2600) }
 }
 
 function selectRange(trace, start, end) {
@@ -242,9 +294,14 @@ export async function trajectoryRequest(ctx, session, projection, body, summariz
     invalid('当前宿主不支持轨迹压缩', 409)
   }
   if (body.action === 'trajectory') return listing(ctx, trajectory(ctx, session, projection))
-  if (body.action === 'trajectory-detail') {
+  if (body.action === 'trajectory-detail' || body.action === 'trajectory-preview') {
     const trace = trajectory(ctx, session, projection)
     if (trace.revision !== body.revision) invalid('上下文已变化，请刷新轨迹', 409)
+    if (body.action === 'trajectory-preview') {
+      const steps = selectRange(trace, body.start, body.end)
+      const plan = prepare(ctx.tokenMeter, steps, 'partial')
+      return { ...describePlan(plan), preview: plan.summary[0].text }
+    }
     const row = trace.rows().find(item => item.seq === body.seq)
     if (!row) invalid('未找到这条轨迹', 404)
     if (body.index === undefined) return { text: row.text }
@@ -273,7 +330,8 @@ export async function trajectoryRequest(ctx, session, projection, body, summariz
       if (body.method === 'model' && trajectory(ctx, session, projection).revision !== body.revision) {
         invalid('生成摘要时上下文发生变化，未替换原文，请刷新后重试', 409)
       }
-      const result = { ...await commit(ctx, session, plan, facts), mode: body.action }
+      const result = { ...await commit(ctx, session, plan, facts), mode: body.action,
+        method: body.action === 'emergency' ? 'local' : body.method }
       return { ...listing(ctx, trajectory(ctx, session, projection)), result }
     })
   } catch {

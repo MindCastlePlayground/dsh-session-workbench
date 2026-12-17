@@ -75,6 +75,56 @@ test('emergency reduces earlier large steps while retaining the last short excha
   assert.deepEqual(f.events[before.length + 1].data.shadowedSeqs, [a, b])
 })
 
+test('a local range preview is read-only and matches the stored checkpoint', async () => {
+  const f = fixture()
+  const start = f.calls(['a', 'b'])
+  f.result('b', 'first result')
+  const end = f.result('a', 'log '.repeat(5000))
+  const tail = f.assistant('outside selection')
+  const { revision } = await f.request('trajectory')
+  const range = { revision, start, end }
+  const before = structuredClone(f.events)
+  const preview = await f.request('trajectory-preview', range)
+  assert.equal(preview.count, 1)
+  assert.ok(preview.before > preview.after)
+  assert.doesNotMatch(preview.preview, /outside selection/)
+  await assert.rejects(f.request('trajectory-preview', { ...range, end: end - 1 }), { status: 400 })
+  assert.deepEqual(f.events, before)
+  const { result } = await f.request('partial', { ...range, method: 'local' })
+  assert.deepEqual([result.before, result.after], [preview.before, preview.after])
+  assert.equal(f.events[result.seq - 1].data.summary[0].text, preview.preview)
+  assert.deepEqual(f.surface.nodes, [result.seq, tail])
+  await assert.rejects(f.request('trajectory-preview', range), { status: 409 })
+})
+
+test('a short step can be previewed even if the checkpoint would be larger', async () => {
+  const f = fixture()
+  const start = f.assistant('ok')
+  const { revision } = await f.request('trajectory')
+  const range = { revision, start, end: start }
+  const plan = await f.request('trajectory-preview', range)
+  assert.ok(plan.after >= plan.before)
+  await assert.rejects(f.request('partial', { ...range, method: 'local' }), /没有缩小/)
+  assert.deepEqual(f.surface.nodes, [start])
+})
+
+test('local excerpts reserve space for parallel results and diagnostics inside long lines', async () => {
+  const f = fixture()
+  const start = f.message('assistant', [
+    { type: 'tool-call', id: 'a', name: 'build', arguments: JSON.stringify({ script: 'large input '.repeat(2000) }) },
+    { type: 'tool-call', id: 'b', name: 'scan', arguments: '{}' },
+  ], 1)
+  f.result('b', 'scanning\n'.repeat(300) + '2 files found')
+  const log = 'start ' + 'log '.repeat(900) + '错误: 配置解析失败 at src/cfg.ts:42 ' + 'log '.repeat(900) + 'end'
+  const end = f.message('tool', f.text(log), 1, { toolCallId: 'a', isError: true })
+  const { revision, emergency } = await f.request('trajectory')
+  const { preview } = await f.request('trajectory-preview', { revision, start, end })
+  assert.equal(preview, emergency.preview)
+  assert.match(preview, /build 失败.*start[\s\S]*配置解析失败 at src\/cfg.ts:42[\s\S]*end/)
+  assert.match(preview, /scan → scanning \[×300\]\n2 files found/)
+  assert.ok(preview.length <= 490)
+})
+
 test('a single oversized final result can be compressed', async () => {
   const f = fixture()
   const a = f.calls(['a'])

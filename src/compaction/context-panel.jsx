@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { TrajectoryPanel, trajectoryStyles } from './trajectory-panel.jsx'
 
 const tabs = { pins: '固定上下文', tools: '工具调用', history: '压缩历史', trim: '裁剪上下文' }
@@ -451,7 +451,7 @@ function Tools({
   </>
 }
 
-export function ContextPanel({ sessionId, ctx, initial, onClose }) {
+export function ContextPanel({ sessionId, ctx, initial, onClose, acp }) {
   const ref = useRef(null)
   const scroll = useRef(null)
   const detailAbort = useRef(null)
@@ -652,6 +652,9 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
     if (!next.delete(seq)) next.add(seq)
     setSelected(next)
   }
+  const revision = data?.revision
+  const previewRange = useCallback((args, signal) =>
+    request(sessionId, 'trajectory-preview', { ...args, revision }, signal), [sessionId, revision])
   return <dialog ref={ref} className={'dswb-context' + (isTrace ? ' wc-wide' : '')} aria-label="会话上下文"
     onCancel={e => { e.preventDefault(); if (!busy) onClose() }}
     onClick={e => { if (e.target === ref.current && !busy) onClose() }}>
@@ -662,7 +665,8 @@ export function ContextPanel({ sessionId, ctx, initial, onClose }) {
       </header>
       {error && <div className="wc-error" role="alert">{error}
         {(!data || isTrace) && <button disabled={busy} onClick={() => setRetry(i => i + 1)}>{data ? '刷新' : '重试'}</button>}</div>}
-      {isTrace && data ? <TrajectoryPanel data={data} busy={busy}
+      {isTrace && data ? <TrajectoryPanel data={data} busy={busy} acp={acp}
+        previewRange={previewRange} onClose={onClose}
         detail={(args, signal) => request(sessionId, 'trajectory-detail', { ...args, revision: data.revision }, signal)}
         execute={(action, args) => act(action, { ...args, revision: data.revision })}
         refresh={() => setRetry(i => i + 1)} history={() => changeTab('history', { seq: data.result.seq })} /> :
