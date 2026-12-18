@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { Readable } from 'node:stream'
 import http from 'node:http'
+import tls from 'node:tls'
 
 import { compareSemver, isNewerVersion, normalizeVersion, parseSemver } from '../src/updater/semver.js'
 import {
@@ -598,6 +599,39 @@ test('createProxyFetch routes HTTP requests through proxy and follows redirects'
   } finally {
     await new Promise((resolve) => proxyServer.close(resolve))
   }
+})
+
+test('createProxyFetch sends the HTTPS request over the established CONNECT tunnel', async (t) => {
+  // Keep the tunnel readable while letting Node's real https.request choose its socket.
+  t.mock.method(tls, 'connect', ({ socket }) => {
+    assert.ok(socket, 'unexpected direct TLS connection')
+    return socket
+  })
+
+  const origin = http.createServer((req, res) => res.end(req.url))
+  const proxy = http.createServer()
+  let tunnel
+  let authority
+  proxy.on('connect', (req, socket) => {
+    authority = req.url
+    tunnel = socket
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+    origin.emit('connection', socket)
+  })
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    tunnel?.destroy()
+    proxy.close()
+  })
+
+  const pFetch = createProxyFetch({
+    env: { HTTPS_PROXY: `http://127.0.0.1:${proxy.address().port}` },
+    readWinProxy: () => ({ enabled: false }),
+  })
+  const res = await pFetch('https://updates.test/latest?channel=stable', { signal: AbortSignal.timeout(3000) })
+  assert.equal(authority, 'updates.test:443')
+  assert.equal(res.status, 200)
+  assert.equal(await res.text(), '/latest?channel=stable')
 })
 
 for (const api of ['create', 'createSession']) {

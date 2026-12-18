@@ -511,7 +511,7 @@ async function singleProxiedRequest(targetUrl, proxyUrl, init, trace) {
         path: `${targetUrl.pathname}${targetUrl.search}`,
         method,
         headers,
-        agent: false,
+        // Leave agent unset so Node uses the TLS socket from the CONNECT tunnel.
         createConnection: () => tlsSocket,
       })
 
