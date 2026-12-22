@@ -62,8 +62,10 @@ export const CLS = Object.freeze({
   SEG_CHIP_UNREAD: 'dswb-seg-chip--unread',
   WS_TAIL: 'dswb-ws-tail',
   WS_WAIT: 'dswb-ws-wait',
+  WS_ERR: 'dswb-ws-err',
   WS_PILL: 'dswb-ws-pill',
   WS_PILL_RUN: 'dswb-ws-pill--run',
+  WS_PILL_BG: 'dswb-ws-pill--bg',
   WS_PILL_UNREAD: 'dswb-ws-pill--unread',
   WS_DOT_DONE: 'dswb-ws-dot-done',
   MSG_ROOT: 'dswb-msg-root',
@@ -78,12 +80,14 @@ export const CLS = Object.freeze({
   MSG_ROW: 'dswb-msg-row',
   MSG_ROW_ACTIVE: 'dswb-msg-row--active',
   MSG_ROW_RUNNING: 'dswb-msg-row--running',
+  MSG_ROW_BG: 'dswb-msg-row--bg',
   MSG_ROW_UNREAD: 'dswb-msg-row--unread',
   MSG_ROW_WAITING: 'dswb-msg-row--waiting',
   MSG_ROW_FAILED: 'dswb-msg-row--failed',
   MSG_RAIL: 'dswb-msg-rail',
   MSG_DOT: 'dswb-msg-dot',
   MSG_DOT_WAIT: 'dswb-msg-dot--wait',
+  MSG_DOT_BG: 'dswb-msg-dot--bg',
   MSG_DOT_ERR: 'dswb-msg-dot--err',
   MSG_DOT_UNREAD: 'dswb-msg-dot--unread',
   MSG_DOT_IDLE: 'dswb-msg-dot--idle',
@@ -101,6 +105,7 @@ export const CLS = Object.freeze({
   TAG: 'dswb-tag',
   TAG_WARN: 'dswb-tag--warn',
   TAG_RUN: 'dswb-tag--run',
+  TAG_BG: 'dswb-tag--bg',
   TAG_ERR: 'dswb-tag--err',
   TAG_UNREAD: 'dswb-tag--unread',
   MSG_SUMMARY: 'dswb-msg-summary',
@@ -186,7 +191,10 @@ ${DOM_ATTRS.NATIVE_SCROLLPORT} ${DOM_ATTRS.NATIVE_LIST_AREA}{overflow-anchor:non
 .${CLS.MSG_RAIL}{flex:none;width:14px;height:19px;display:inline-flex;align-items:center;justify-content:center}
 .${CLS.MSG_DOT}{width:6px;height:6px;border-radius:50%;flex:none}
 .${CLS.MSG_DOT_WAIT}{background:var(--dsw-alias-state-warn-primary,#eab308);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-warn-primary,#eab308) 18%,transparent)}
+.${CLS.MSG_DOT_BG}{width:10px;height:10px;border:1.6px dashed #14b8a6;background:color-mix(in srgb,#14b8a6 20%,transparent);animation:${CLS.SPIN} 5s linear infinite}
 .${CLS.MSG_DOT_ERR}{background:var(--dsw-alias-state-error-primary,#dc2626);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 16%,transparent)}
+.${CLS.WS_ERR}{width:6px;height:6px;border-radius:50%;flex:none;background:var(--dsw-alias-state-error-primary,#dc2626);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 18%,transparent)}
+.${CLS.WS_PILL_BG}{color:#14b8a6;border:.5px dashed color-mix(in srgb,#14b8a6 52%,transparent);background:color-mix(in srgb,#14b8a6 14%,transparent)}
 .${CLS.MSG_DOT_UNREAD}{background:var(--dsw-alias-state-success-primary,#2f8f4e);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-success-primary,#2f8f4e) 16%,transparent)}
 .${CLS.MSG_DOT_IDLE}{width:4px;height:4px;background:var(--dsw-alias-state-idle-primary,var(--dsw-alias-border-l3));opacity:.55}
 
@@ -210,6 +218,7 @@ ${DOM_ATTRS.NATIVE_SCROLLPORT} ${DOM_ATTRS.NATIVE_LIST_AREA}{overflow-anchor:non
 .${CLS.TAG}{display:inline-flex;align-items:center;height:16px;padding:0 5px;box-sizing:border-box;border-radius:999px;font-size:10.5px;font-weight:550;line-height:1;white-space:nowrap}
 .${CLS.TAG_WARN}{color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#eab308) 72%,var(--dsw-alias-label-primary));border:.5px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary,#eab308) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#eab308) 12%,transparent)}
 .${CLS.TAG_RUN}{color:var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7));background:color-mix(in srgb,var(--dsw-alias-state-business-primary,var(--dsw-static-deepseek-450,#4f6ef7)) 12%,transparent)}
+.${CLS.TAG_BG}{color:color-mix(in srgb,#14b8a6 82%,var(--dsw-alias-label-primary));border:.5px dashed color-mix(in srgb,#14b8a6 46%,transparent);background:color-mix(in srgb,#14b8a6 12%,transparent)}
 .${CLS.TAG_ERR}{color:var(--dsw-alias-state-error-primary,#dc2626);background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#dc2626) 12%,transparent)}
 .${CLS.TAG_UNREAD}{color:var(--dsw-alias-state-success-primary,#2f8f4e);background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#2f8f4e) 12%,transparent)}
 

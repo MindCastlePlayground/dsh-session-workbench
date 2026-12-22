@@ -7,10 +7,11 @@ import { apply as applyMessageEdit, inject as messageEditServices } from './mess
 import { apply as applyDiagrams, inject as diagramsServices } from './diagrams/client.jsx'
 import { apply as applySessionImageExport, inject as sessionImageExportServices } from './session-export/client.jsx'
 import { apply as applyInputHistory, inject as inputHistoryServices } from './input-history/client.jsx'
+import { apply as applyPermissionControl, inject as permissionControlServices } from './permission-control/client.jsx'
 import { applyPerfClient } from './perf/client.js'
 
 const search = createSearchClient(React)
-export const inject = [...new Set([...managerServices, ...search.inject, ...workspaceStatusServices, ...messageEditServices, ...diagramsServices, ...sessionImageExportServices, ...inputHistoryServices])]
+export const inject = [...new Set([...managerServices, ...search.inject, ...workspaceStatusServices, ...messageEditServices, ...diagramsServices, ...sessionImageExportServices, ...inputHistoryServices, ...permissionControlServices])]
 
 export function apply(ctx) {
   applyPerfClient(ctx)
@@ -21,5 +22,6 @@ export function apply(ctx) {
   applyDiagrams(ctx)
   applySessionImageExport(ctx)
   applyInputHistory(ctx)
+  applyPermissionControl(ctx)
   ctx.inject(['slots', 'remote', 'remote.commands', 'sessions'], applyCompactionClient)
 }

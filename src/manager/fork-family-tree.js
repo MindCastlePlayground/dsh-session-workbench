@@ -6,7 +6,8 @@
 // each child branch only carries its own post-fork turns (avoiding duplicated
 // inherited prefixes).
 
-import { canonicalForkCut, sharedForkPrefix } from './lineage.js'
+import { canonicalForkCut, sharesForkPrefixAt } from './lineage.js'
+import { EDIT_EVENT_SOURCE, isSeqHidden, mergeRanges, rebuildEditTree } from '../message-edit/tree.js'
 
 const MAX_PREVIEW_LEN = 76
 
@@ -38,27 +39,116 @@ function compactPreview(raw, maxLen = MAX_PREVIEW_LEN) {
   return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s
 }
 
+function isGoalUserMessage(msg) {
+  const src = msg && typeof msg === 'object' ? msg.source : null
+  return Boolean(src && typeof src === 'object' && src.kind === 'goal')
+}
+
+/**
+ * Compute the "latest/main" view of an in-session edit tree:
+ * for each branchPoint on the main path, its latest resent version is treated
+ * as the primary trunk, while older versions are collected in `supersededRanges`
+ * and surfaced via `editHistoryByStartSeq`.
+ */
+function buildLatestEditView(events) {
+  let hasEditHook = false
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]
+    if (ev?.type === 'hook/invoked' && ev.data?.source === EDIT_EVENT_SOURCE) {
+      hasEditHook = true
+      break
+    }
+  }
+  if (!hasEditHook) return null
+  const tree = rebuildEditTree(events)
+  if (!tree.branchPoints.size) return null
+
+  const mainVersions = new Set(['root'])
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const bp of tree.branchPoints.values()) {
+      if (!mainVersions.has(bp.parentVersionId) || !bp.versionIds.length) continue
+      const latestId = bp.versionIds[bp.versionIds.length - 1]
+      if (!mainVersions.has(latestId)) {
+        mainVersions.add(latestId)
+        changed = true
+      }
+    }
+  }
+
+  const rawSuperseded = []
+  for (const ver of tree.versions.values()) {
+    if (mainVersions.has(ver.id)) continue
+    for (const seg of ver.segments) {
+      rawSuperseded.push({ start: seg.start, end: seg.end === null ? Infinity : seg.end })
+    }
+  }
+  const supersededRanges = mergeRanges(rawSuperseded)
+
+  const editHistories = []
+  for (const bp of tree.branchPoints.values()) {
+    if (!mainVersions.has(bp.parentVersionId) || bp.versionIds.length < 2) continue
+    const latestId = bp.versionIds[bp.versionIds.length - 1]
+    const latestVer = tree.versions.get(latestId)
+    if (!latestVer) continue
+    const latestStart = latestVer.segments?.[0]?.start ?? null
+    editHistories.push({
+      branchPointId: bp.id,
+      anchorCutSeq: bp.anchorCutSeq,
+      latestVersionId: latestId,
+      activeVersionId: bp.activeVersionId,
+      latestUserMsgSeq: latestVer.userMsgSeq,
+      latestStartSeq: latestStart,
+      totalVersions: bp.versionIds.length,
+      versions: bp.versionIds.map((vid, idx) => {
+        const v = tree.versions.get(vid)
+        return {
+          id: vid,
+          index: idx + 1,
+          isLatest: vid === latestId,
+          isActive: vid === bp.activeVersionId,
+          userMsgSeq: v?.userMsgSeq ?? null,
+          messageId: v?.messageId ?? null,
+          preview: v?.preview ?? '',
+          createdAt: v?.createdAt ?? 0,
+          segments: Array.isArray(v?.segments) ? v.segments.map((sg) => ({ start: sg.start, end: sg.end })) : [],
+          forkCount: 0,
+        }
+      }),
+    })
+  }
+
+  return { supersededRanges, editHistories }
+}
+
 /**
  * Extract lightweight turn descriptors from a session event log.
- * Returns turns sorted by ascending turn number / seq:
- *   [{ turn, startSeq, endSeq, preview, timestamp }]
+ * - Filters out superseded edit versions from the main trunk while attaching
+ *   `editHistory` to the latest resent turn (so old messages remain accessible).
+ * - Merges Goal-mode triggered turns into the preceding triggering turn node
+ *   with `goalGroup` metadata instead of emitting standalone Goal nodes.
+ * - Assigns continuous 1-based logical `turn` numbers while preserving `rawTurn`.
  */
 export function extractSessionTurns(events) {
   if (!Array.isArray(events) || events.length === 0) return []
-  const turns = []
+  const editView = buildLatestEditView(events)
+  const supersededRanges = editView?.supersededRanges ?? []
+  const rawTurns = []
   let current = null
   let pendingUserText = ''
   let pendingUserMessageId = null
   let pendingUserSeq = null
   let pendingUserTs = null
-  let autoTurn = 0
+  let pendingIsGoal = false
+  let autoRawTurn = 0
 
   const flushCurrent = (endSeq) => {
     if (!current) return
     if (Number.isSafeInteger(endSeq) && endSeq >= current.endSeq) {
       current.endSeq = endSeq
     }
-    turns.push(current)
+    rawTurns.push(current)
     current = null
   }
 
@@ -66,10 +156,17 @@ export function extractSessionTurns(events) {
     const ev = events[i]
     if (!ev || typeof ev !== 'object') continue
     const seq = Number.isSafeInteger(ev.seq) ? ev.seq : i
+    if (supersededRanges.length && isSeqHidden(seq, supersededRanges)) continue
     const ts = Number.isFinite(ev.time) ? ev.time : (Number.isFinite(ev.timestamp) ? ev.timestamp : (Number.isFinite(ev.ts) ? ev.ts : null))
 
     if (ev.type === 'user/message') {
-      if (!isInjectedUserMessage(ev.data)) {
+      if (isGoalUserMessage(ev.data)) {
+        if (current) {
+          if (!current.hasRealUser) current.isGoalTurn = true
+        } else {
+          pendingIsGoal = true
+        }
+      } else if (!isInjectedUserMessage(ev.data)) {
         const text = compactPreview(extractTextFromContent(ev.data?.content))
         const messageId = typeof ev.data?.id === 'string' && ev.data.id ? ev.data.id : null
         // The inbox claim and its user/message describe the same prompt.
@@ -77,11 +174,14 @@ export function extractSessionTurns(events) {
         if (current) {
           if (!current.preview) current.preview = text
           if (!current.messageId) current.messageId = messageId
+          current.hasRealUser = true
+          current.isGoalTurn = false
         } else if (text || messageId) {
           pendingUserText = text
           pendingUserMessageId = messageId
           pendingUserSeq = seq
           pendingUserTs = ts
+          pendingIsGoal = false
         }
       }
       if (current) current.endSeq = Math.max(current.endSeq, seq)
@@ -90,7 +190,12 @@ export function extractSessionTurns(events) {
 
     if (ev.type === 'agent/inbox/spliced' && Array.isArray(ev.data?.inserted)) {
       for (const msg of ev.data.inserted) {
-        if (!msg || isInjectedUserMessage(msg)) continue
+        if (!msg) continue
+        if (isGoalUserMessage(msg)) {
+          if (!current && !pendingUserText && !pendingUserMessageId) pendingIsGoal = true
+          continue
+        }
+        if (isInjectedUserMessage(msg)) continue
         const text = compactPreview(extractTextFromContent(msg.content))
         const messageId = typeof msg.id === 'string' && msg.id ? msg.id : null
         if (text) {
@@ -98,6 +203,7 @@ export function extractSessionTurns(events) {
           pendingUserMessageId = messageId
           pendingUserSeq = seq
           pendingUserTs = ts
+          pendingIsGoal = false
           break
         }
       }
@@ -108,19 +214,22 @@ export function extractSessionTurns(events) {
     if (ev.type === 'turn/start') {
       flushCurrent(seq - 1)
       const explicitTurn = Number.isSafeInteger(ev.data?.turn) && ev.data.turn > 0 ? ev.data.turn : null
-      autoTurn = explicitTurn ?? (autoTurn + 1)
+      autoRawTurn = explicitTurn ?? (autoRawTurn + 1)
       current = {
-        turn: autoTurn,
+        rawTurn: autoRawTurn,
         startSeq: pendingUserSeq !== null ? Math.min(pendingUserSeq, seq) : seq,
         endSeq: seq,
         preview: pendingUserText || '',
         messageId: pendingUserMessageId,
         timestamp: pendingUserTs ?? ts,
+        hasRealUser: Boolean(pendingUserText || pendingUserMessageId),
+        isGoalTurn: pendingIsGoal && !pendingUserText && !pendingUserMessageId,
       }
       pendingUserText = ''
       pendingUserMessageId = null
       pendingUserSeq = null
       pendingUserTs = null
+      pendingIsGoal = false
       continue
     }
 
@@ -139,15 +248,73 @@ export function extractSessionTurns(events) {
   if (current) {
     flushCurrent(current.endSeq)
   } else if (pendingUserText || pendingUserMessageId) {
-    autoTurn += 1
-    turns.push({
-      turn: autoTurn,
+    autoRawTurn += 1
+    rawTurns.push({
+      rawTurn: autoRawTurn,
       startSeq: pendingUserSeq ?? 0,
       endSeq: pendingUserSeq ?? 0,
       preview: pendingUserText,
       messageId: pendingUserMessageId,
       timestamp: pendingUserTs,
+      hasRealUser: true,
+      isGoalTurn: false,
     })
+  }
+
+  // Merge Goal-mode turns into the preceding triggering turn node, and assign
+  // continuous 1-based logical turn numbers while keeping `rawTurn`.
+  const turns = []
+  for (const rt of rawTurns) {
+    if (rt.isGoalTurn && turns.length > 0) {
+      const prev = turns[turns.length - 1]
+      prev.endSeq = Math.max(prev.endSeq, rt.endSeq)
+      if (!prev.goalGroup) {
+        prev.goalGroup = {
+          count: 2,
+          goalTurns: 1,
+          startRawTurn: prev.rawTurn,
+          endRawTurn: rt.rawTurn,
+        }
+      } else {
+        prev.goalGroup.count += 1
+        prev.goalGroup.goalTurns += 1
+        prev.goalGroup.endRawTurn = rt.rawTurn
+      }
+      continue
+    }
+    const entry = {
+      turn: turns.length + 1,
+      rawTurn: rt.rawTurn,
+      startSeq: rt.startSeq,
+      endSeq: rt.endSeq,
+      preview: rt.preview,
+      messageId: rt.messageId,
+      timestamp: rt.timestamp,
+    }
+    turns.push(entry)
+  }
+
+  // Attach editHistory to the corresponding main-trunk turn.
+  if (editView?.editHistories?.length && turns.length) {
+    for (const eh of editView.editHistories) {
+      let target = null
+      if (Number.isSafeInteger(eh.latestUserMsgSeq)) {
+        target = turns.find((t) => eh.latestUserMsgSeq >= t.startSeq && eh.latestUserMsgSeq <= t.endSeq)
+      }
+      if (!target && Number.isSafeInteger(eh.latestStartSeq)) {
+        target = turns.find((t) => t.startSeq >= eh.latestStartSeq)
+      }
+      if (target) {
+        target.editHistory = {
+          branchPointId: eh.branchPointId,
+          anchorCutSeq: eh.anchorCutSeq,
+          latestVersionId: eh.latestVersionId,
+          activeVersionId: eh.activeVersionId,
+          totalVersions: eh.totalVersions,
+          versions: eh.versions,
+        }
+      }
+    }
   }
 
   return turns
@@ -161,16 +328,19 @@ export function resolveForkTurn(parentTurns, inheritedEventCount) {
   if (!Array.isArray(parentTurns) || parentTurns.length === 0) return null
   if (!Number.isSafeInteger(inheritedEventCount) || inheritedEventCount <= 0) return null
   const atSeq = inheritedEventCount - 1
-  let matched = null
-  for (const t of parentTurns) {
-    if (t.startSeq <= atSeq) {
-      matched = t.turn
-      if (t.endSeq >= atSeq) return t.turn
+  let lo = 0
+  let hi = parentTurns.length - 1
+  let matchedIdx = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    if (parentTurns[mid].startSeq <= atSeq) {
+      matchedIdx = mid
+      lo = mid + 1
     } else {
-      break
+      hi = mid - 1
     }
   }
-  return matched
+  return matchedIdx >= 0 ? parentTurns[matchedIdx].turn : null
 }
 
 /**
@@ -225,24 +395,24 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
     if (!Number.isSafeInteger(s.inheritedEventCount) || s.inheritedEventCount <= 0) continue
     if (!s.events.length) continue
     let bestParent = null
+    let bestCut = -1
     let bestScore = -1
     for (const cand of byId.values()) {
       if (cand.id === s.id || !cand.events.length) continue
       if (cand.events.length < s.inheritedEventCount) continue
-      // Prefer older / non-child sessions that share the full inherited prefix.
-      const { firstMessage, count } = sharedForkPrefix(cand.events, s.events, s.inheritedEventCount)
-      if (firstMessage > count || count < s.inheritedEventCount) continue
       const candCut = Number.isSafeInteger(cand.inheritedEventCount) ? cand.inheritedEventCount : 0
-      // Avoid cycles: candidate should have a strictly smaller inherited prefix or earlier creation time.
-      // A native fork at the same cut is a sibling, not evidence of ancestry.
-      // Only a strictly earlier cut can identify an ancestor from shared prefix.
+      // Avoid cycles and skip siblings/descendants BEFORE expensive prefix comparison.
       if (candCut >= s.inheritedEventCount) continue
+      // Prune candidates that cannot beat the current best deepest ancestor.
+      if (candCut < bestCut) continue
+      if (!sharesForkPrefixAt(cand.events, s.events, s.inheritedEventCount)) continue
       // Deepest compatible ancestor wins; tie-break by earlier createdAt then id.
       const score = candCut * 1e6 + (cand.createdAt !== null && s.createdAt !== null && cand.createdAt <= s.createdAt ? 1000 : 0)
       if (
         score > bestScore ||
         (score === bestScore && bestParent && (cand.createdAt ?? Infinity) < (bestParent.createdAt ?? Infinity))
       ) {
+        bestCut = candCut
         bestScore = score
         bestParent = cand
       }
@@ -276,6 +446,7 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
   // Preserve sibling groups whose explicit parent log was deleted. The virtual
   // node is part of the returned tree contract and is never an openable session.
   const virtualNodes = new Map()
+  const virtualMaxSource = new Map()
   for (const s of byId.values()) {
     const missingParent = s.parentSession
     if (!missingParent || byId.has(missingParent) || parentOf.has(s.id)) continue
@@ -295,15 +466,21 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
         missingSessionId: missingParent,
       })
     }
-    const virtual = virtualNodes.get(virtualId)
     const cut = Number.isSafeInteger(s.inheritedEventCount) ? s.inheritedEventCount : 0
-    if (cut > virtual.events.length && s.events.length) {
-      virtual.events = s.events.slice(0, cut)
-      virtual.turns = extractSessionTurns(virtual.events)
+    const prev = virtualMaxSource.get(virtualId)
+    if (s.events.length && (!prev || cut > prev.cut)) {
+      virtualMaxSource.set(virtualId, { cut, events: s.events })
     }
     parentOf.set(s.id, virtualId)
     if (!childrenMap.has(virtualId)) childrenMap.set(virtualId, [])
     childrenMap.get(virtualId).push(s.id)
+  }
+  for (const [virtualId, best] of virtualMaxSource.entries()) {
+    const virtual = virtualNodes.get(virtualId)
+    if (virtual && best.cut > 0) {
+      virtual.events = best.events.slice(0, best.cut)
+      virtual.turns = extractSessionTurns(virtual.events)
+    }
   }
   const nodeById = new Map([...byId, ...virtualNodes])
 
@@ -352,6 +529,26 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
       .map((kidId) => buildNode(kidId, s, depth + 1))
       .filter(Boolean)
 
+    // Attribute child forks that originated from a superseded edit version.
+    const editForkCounts = new Map()
+    for (const kid of rawKids) {
+      if (!Number.isSafeInteger(kid.inheritedEventCount) || kid.inheritedEventCount <= 0) continue
+      const atSeq = kid.inheritedEventCount - 1
+      for (const t of ownTurns) {
+        if (!t.editHistory?.versions?.length) continue
+        for (const v of t.editHistory.versions) {
+          if (v.isLatest) continue
+          const hit = Array.isArray(v.segments) && v.segments.some((sg) => atSeq >= sg.start && atSeq <= (sg.end ?? Infinity))
+          if (hit) {
+            kid.forkEditVersionId = v.id
+            kid.forkEditVersionIndex = v.index
+            editForkCounts.set(v.id, (editForkCounts.get(v.id) || 0) + 1)
+            break
+          }
+        }
+      }
+    }
+
     rawKids.sort((a, b) => {
       const fa = a.forkTurn ?? Number.MAX_SAFE_INTEGER
       const fb = b.forkTurn ?? Number.MAX_SAFE_INTEGER
@@ -389,11 +586,33 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
       totalTurnCount: s.turns.length,
       ownTurns: ownTurns.map((t) => ({
         turn: t.turn,
+        rawTurn: t.rawTurn ?? t.turn,
         startSeq: t.startSeq,
         endSeq: t.endSeq,
         preview: t.preview || `第 ${t.turn} 轮`,
         messageId: t.messageId ?? null,
         timestamp: t.timestamp,
+        ...(t.goalGroup ? { goalGroup: { ...t.goalGroup } } : {}),
+        ...(t.editHistory ? {
+          editHistory: {
+            branchPointId: t.editHistory.branchPointId,
+            anchorCutSeq: t.editHistory.anchorCutSeq,
+            latestVersionId: t.editHistory.latestVersionId,
+            activeVersionId: t.editHistory.activeVersionId,
+            totalVersions: t.editHistory.totalVersions,
+            versions: t.editHistory.versions.map((v) => ({
+              id: v.id,
+              index: v.index,
+              isLatest: v.isLatest,
+              isActive: v.isActive,
+              userMsgSeq: v.userMsgSeq,
+              messageId: v.messageId,
+              preview: v.preview,
+              createdAt: v.createdAt,
+              forkCount: editForkCounts.get(v.id) || 0,
+            })),
+          },
+        } : {}),
       })),
       children: rawKids,
     }

@@ -730,17 +730,22 @@ export function WorkspaceStatus({
     ),
     canPortal && isWide && mode === VIEW_MODE.WORKSPACES && anchors.workspaceRows.map((entry) => {
       const counts = projected.counts.get(entry.key)
+      const extras = projected.workspaceExtras?.get(entry.key)
       const legacyGroup = legacyActivity.byGroup.get(entry.key)
-      const running = counts?.running ?? 0
+      const bgWaiting = extras?.bgWaiting ?? 0
+      const running = extras ? extras.selfRunning : (counts?.running ?? 0)
       const unread = counts?.unread ?? 0
-      const waiting = legacyGroup?.waiting ?? 0
+      const waiting = Math.max(counts?.waiting ?? 0, legacyGroup?.waiting ?? 0)
+      const failed = extras?.failed ?? 0
       const recentDone = (legacyGroup?.done ?? 0) > 0
-      if (running <= 0 && unread <= 0 && waiting <= 0 && !recentDone) return null
+      if (running <= 0 && bgWaiting <= 0 && unread <= 0 && waiting <= 0 && failed <= 0 && !recentDone) return null
       return createPortal(
         React.createElement(WorkspaceRowTail, {
           running,
+          bgWaiting,
           unread,
           waiting,
+          failed,
           recentDone,
         }),
         entry.hostEl,

@@ -37,9 +37,69 @@ const BRANCH_PALETTE = [
 ]
 
 // Single-slot short-lived warm cache (cleared automatically after UNLOAD_DELAY_MS).
-let warmCache = null // { sessionId, data, expandedIds }
+let warmCache = null // { sessionId, data, expandedIds, memberIds }
+const WARM_FAMILY_LRU_MAX = 5
+const warmFamilyLru = new Map() // rootId -> { data, memberIds, expandedIds }
 let warmTeardownTimer = null
 let activeStyleUsers = 0
+
+function collectTreeMemberIds(root, out = new Set()) {
+  if (!root || typeof root !== 'object') return out
+  if (root.id && !root.virtual) out.add(root.id)
+  if (Array.isArray(root.children)) {
+    for (const c of root.children) collectTreeMemberIds(c, out)
+  }
+  return out
+}
+
+function patchClientTreeCurrent(tree, targetSid) {
+  if (!tree || !tree.root) return tree
+  if (tree.currentSessionId === targetSid) return tree
+  const cloneNode = (node) => ({
+    ...node,
+    isCurrent: node.id === targetSid,
+    children: Array.isArray(node.children) ? node.children.map(cloneNode) : [],
+  })
+  return { ...tree, currentSessionId: targetSid, root: cloneNode(tree.root) }
+}
+
+function lookupWarmFamily(sid) {
+  if (!sid) return null
+  if (warmCache && warmCache.memberIds?.has(sid) && warmCache.data) {
+    return {
+      data: patchClientTreeCurrent(warmCache.data, sid),
+      expandedIds: warmCache.expandedIds,
+      exact: warmCache.sessionId === sid,
+    }
+  }
+  for (const [rootId, entry] of warmFamilyLru.entries()) {
+    if (entry.memberIds?.has(sid) && entry.data) {
+      warmFamilyLru.delete(rootId)
+      warmFamilyLru.set(rootId, entry)
+      return {
+        data: patchClientTreeCurrent(entry.data, sid),
+        expandedIds: entry.expandedIds,
+        exact: false,
+      }
+    }
+  }
+  return null
+}
+
+function storeWarmFamily(sid, data, expandedIds = new Set()) {
+  const memberIds = collectTreeMemberIds(data?.root)
+  if (sid) memberIds.add(sid)
+  warmCache = { sessionId: sid, data, expandedIds, memberIds }
+  const rootId = data?.root?.id || sid
+  if (rootId) {
+    if (warmFamilyLru.has(rootId)) warmFamilyLru.delete(rootId)
+    warmFamilyLru.set(rootId, { data, memberIds, expandedIds })
+    while (warmFamilyLru.size > WARM_FAMILY_LRU_MAX) {
+      const oldest = warmFamilyLru.keys().next().value
+      warmFamilyLru.delete(oldest)
+    }
+  }
+}
 
 function acquireStyleTag() {
   activeStyleUsers += 1
@@ -138,6 +198,21 @@ const FORK_TREE_CSS = `
 @media (hover:hover){.dswb-fft-turn-card:hover{border-color:var(--fft-stroke);transform:translateY(-1px)}}
 .dswb-fft-turn-card.is-selected{border-color:var(--dsw-alias-state-business-primary,#5b7cfa);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 26%,transparent)}
 .dswb-fft-turn-head{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:10px;color:var(--dsw-alias-label-tertiary,#8b95a7);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.dswb-fft-turn-badges{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.dswb-fft-turn-card.is-edited,.dswb-fft-fork-card.is-edited{border-color:color-mix(in srgb,#f59e0b 65%,var(--dsw-alias-border-l2,#8885));box-shadow:3px 3px 0 color-mix(in srgb,#f59e0b 24%,var(--dsw-alias-bg-layer-1,#161b26)),6px 6px 0 color-mix(in srgb,#f59e0b 12%,var(--dsw-alias-bg-layer-1,#161b26))}
+.dswb-fft-edit-pill{appearance:none;display:inline-flex;align-items:center;gap:2px;font-size:9.5px;font-weight:600;padding:0 5px;height:16px;line-height:16px;border-radius:999px;border:.5px solid color-mix(in srgb,#f59e0b 48%,transparent);background:color-mix(in srgb,#f59e0b 16%,transparent);color:color-mix(in srgb,#fbbf24 82%,var(--dsw-alias-label-primary,inherit));cursor:pointer;white-space:nowrap}
+@media (hover:hover){.dswb-fft-edit-pill:hover{background:color-mix(in srgb,#f59e0b 28%,transparent)}}
+.dswb-fft-goal-pill{display:inline-flex;align-items:center;gap:2px;font-size:9.5px;font-weight:600;padding:0 5px;height:16px;line-height:16px;border-radius:999px;border:.5px solid color-mix(in srgb,#14b8a6 46%,transparent);background:color-mix(in srgb,#14b8a6 15%,transparent);color:color-mix(in srgb,#2dd4bf 82%,var(--dsw-alias-label-primary,inherit));white-space:nowrap}
+.dswb-fft-edit-pop{position:fixed;z-index:2147483610;width:min(320px,calc(100vw - 24px));max-height:min(340px,calc(100vh - 80px));overflow-y:auto;padding:8px;border-radius:12px;background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-layer-2,#1b2230));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(20px) saturate(140%));box-shadow:var(--dsw-elevation-prominent,0 10px 28px rgba(0,0,0,.38)),inset 0 0 0 1px color-mix(in srgb,#f59e0b 42%,var(--dsw-alias-border-l2,#8884));color:var(--dsw-alias-label-primary,#e6eaf2);display:flex;flex-direction:column;gap:5px}
+.dswb-fft-edit-pop-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 5px;font-size:11px;font-weight:600;color:color-mix(in srgb,#fbbf24 80%,var(--dsw-alias-label-primary,inherit));border-bottom:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2))}
+.dswb-fft-edit-ver{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border-radius:8px;border:.5px solid transparent;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#161b26) 75%,transparent);color:inherit;font:inherit;font-size:11.5px;text-align:left;cursor:pointer;transition:background-color .14s ease,border-color .14s ease}
+@media (hover:hover){.dswb-fft-edit-ver:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.16))}}
+.dswb-fft-edit-ver.is-latest{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 42%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 12%,transparent)}
+.dswb-fft-edit-ver-main{flex:1;min-width:0;display:flex;align-items:center;gap:5px;overflow:hidden}
+.dswb-fft-edit-ver-idx{flex:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;font-weight:700;color:color-mix(in srgb,#fbbf24 80%,var(--dsw-alias-label-primary,inherit))}
+.dswb-fft-edit-ver-prev{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dswb-fft-edit-ver-tag{flex:none;font-size:10px;padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 20%,transparent);color:var(--dsw-alias-state-business-primary,#8da6ff);font-weight:600}
+.dswb-fft-edit-ver-fork{flex:none;font-size:10px;color:#4ade80;font-weight:600}
 .dswb-fft-turn-prev{font-size:11px;line-height:1.3;color:var(--dsw-alias-label-primary,inherit);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* Keep the front card aligned with the branch rail. The two sheets sit in the row gap. */
@@ -955,19 +1030,28 @@ function BranchMap({ layout, viewportRef, zoom }) {
   const frame = useRef(null)
   const drag = useRef(null)
   const scale = useRef(1)
+  const metricsRef = useRef({ left: 0, top: 0, ratio: 1 })
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
   const [visible, setVisible] = useState(true)
+
+  const syncFrame = useCallback(() => {
+    const vp = viewportRef.current
+    const frameEl = frame.current
+    if (!vp || !frameEl) return
+    const { left, top, ratio } = metricsRef.current
+    const curScale = ratio / (zoomRef.current || 1)
+    scale.current = curScale
+    const rect = frameEl.style
+    rect.width = Math.min(layout.width * ratio, vp.clientWidth * curScale) + 'px'
+    rect.height = Math.min(layout.height * ratio, vp.clientHeight * curScale) + 'px'
+    rect.transform = `translate(${left + vp.scrollLeft * curScale}px,${top + vp.scrollTop * curScale}px)`
+  }, [layout, viewportRef])
 
   useLayoutEffect(() => {
     const vp = viewportRef.current
     const el = canvas.current
     if (!vp || !el) return
-    let left, top, ratio
-    function sync() {
-      const rect = frame.current.style
-      rect.width = Math.min(layout.width * ratio, vp.clientWidth * scale.current) + 'px'
-      rect.height = Math.min(layout.height * ratio, vp.clientHeight * scale.current) + 'px'
-      rect.transform = `translate(${left + vp.scrollLeft * scale.current}px,${top + vp.scrollTop * scale.current}px)`
-    }
     function draw() {
       const w = el.clientWidth, h = el.clientHeight
       if (!w || !h) return
@@ -975,20 +1059,29 @@ function BranchMap({ layout, viewportRef, zoom }) {
       el.width = Math.round(w * dpr)
       el.height = Math.round(h * dpr)
       const ctx = el.getContext('2d')
-      ratio = Math.min((w - 16) / layout.width, (h - 16) / layout.height)
-      scale.current = ratio / zoom
-      left = (w - layout.width * ratio) / 2
-      top = (h - layout.height * ratio) / 2
+      const ratio = Math.min((w - 16) / layout.width, (h - 16) / layout.height)
+      const left = (w - layout.width * ratio) / 2
+      const top = (h - layout.height * ratio) / 2
+      metricsRef.current = { left, top, ratio }
       ctx.scale(dpr, dpr)
       ctx.translate(left, top)
       ctx.scale(ratio, ratio)
       ctx.lineWidth = 1 / ratio
+      // Batch edges by color to reduce canvas state switches & stroke calls.
+      const edgesByColor = new Map()
       for (const e of layout.edges) {
-        ctx.strokeStyle = e.color
+        let bucket = edgesByColor.get(e.color)
+        if (!bucket) { bucket = []; edgesByColor.set(e.color, bucket) }
+        bucket.push(e)
+      }
+      for (const [color, edges] of edgesByColor.entries()) {
+        ctx.strokeStyle = color
         ctx.beginPath()
-        ctx.moveTo(e.x1 ?? e.x, e.y1)
-        ctx.lineTo(e.x1 ?? e.x, e.y2)
-        ctx.lineTo(e.x2 ?? e.x, e.y2)
+        for (const e of edges) {
+          ctx.moveTo(e.x1 ?? e.x, e.y1)
+          ctx.lineTo(e.x1 ?? e.x, e.y2)
+          ctx.lineTo(e.x2 ?? e.x, e.y2)
+        }
         ctx.stroke()
       }
       for (const item of layout.items) {
@@ -1001,18 +1094,22 @@ function BranchMap({ layout, viewportRef, zoom }) {
           ctx.strokeRect(item.x - pad, item.y - pad, item.w + 2 * pad, item.h + 2 * pad)
         }
       }
-      sync()
+      syncFrame()
     }
     draw()
     const observer = new ResizeObserver(draw)
     observer.observe(vp)
     observer.observe(el)
-    vp.addEventListener('scroll', sync, { passive: true })
+    vp.addEventListener('scroll', syncFrame, { passive: true })
     return () => {
       observer.disconnect()
-      vp.removeEventListener('scroll', sync)
+      vp.removeEventListener('scroll', syncFrame)
     }
-  }, [layout, viewportRef, zoom, visible])
+  }, [layout, viewportRef, visible, syncFrame])
+
+  useLayoutEffect(() => {
+    syncFrame()
+  }, [zoom, syncFrame])
 
   function start(e) {
     if (e.button !== 0 || !e.isPrimary) return
@@ -1054,12 +1151,13 @@ function BranchMap({ layout, viewportRef, zoom }) {
 }
 
 function ForkFamilyTreeCanvas({ sessionId, openSession }) {
-  const [data, setData] = useState(() => (warmCache && warmCache.sessionId === sessionId ? warmCache.data : null))
-  const [loading, setLoading] = useState(() => !(warmCache && warmCache.sessionId === sessionId))
+  const initialWarm = lookupWarmFamily(sessionId)
+  const [data, setData] = useState(() => (initialWarm ? initialWarm.data : null))
+  const [loading, setLoading] = useState(() => !initialWarm)
   const [error, setError] = useState(null)
   const [expandedIds, setExpandedIds] = useState(() => (
-    warmCache && warmCache.sessionId === sessionId && warmCache.expandedIds
-      ? new Set(warmCache.expandedIds)
+    initialWarm && initialWarm.expandedIds
+      ? new Set(initialWarm.expandedIds)
       : new Set()
   ))
   const [collapsedForkIds, setCollapsedForkIds] = useState(() => new Set())
@@ -1067,6 +1165,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
   const [pages, setPages] = useState({})
   const [zoom, setZoom] = useState(1)
   const [menu, setMenu] = useState(null)
+  const [editPopover, setEditPopover] = useState(null) // { x, y, node, turn }
   const [renameForm, setRenameForm] = useState(null)
   const [pendingOps, setPendingOps] = useState({})
   const [notice, setNotice] = useState(null)
@@ -1254,7 +1353,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
         return
       }
       setData(json)
-      warmCache = { sessionId: sid, data: json, expandedIds: new Set() }
+      storeWarmFamily(sid, json, new Set())
     } catch (err) {
       if (signal?.aborted) return
       setError(String(err?.message || err || '加载分支树失败'))
@@ -1269,10 +1368,30 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
       setLoading(false)
       return undefined
     }
-    if (warmCache && warmCache.sessionId === sessionId && warmCache.data) {
-      setData(warmCache.data)
-      setExpandedIds(new Set(warmCache.expandedIds || []))
+    const warm = lookupWarmFamily(sessionId)
+    if (warm && warm.data) {
+      setData(warm.data)
+      setExpandedIds(new Set(warm.expandedIds || []))
       setLoading(false)
+      if (!warm.exact) {
+        // Revalidate silently in the background when jumping to a sibling branch.
+        const ctrl = new AbortController()
+        fetch(API_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ sessionId }),
+          signal: ctrl.signal,
+        })
+          .then((r) => r.ok ? r.json() : null)
+          .then((json) => {
+            if (!ctrl.signal.aborted && json && !json.error) {
+              setData(json)
+              storeWarmFamily(sessionId, json, warm.expandedIds || new Set())
+            }
+          })
+          .catch(() => {})
+        return () => ctrl.abort()
+      }
       return undefined
     }
     const ctrl = new AbortController()
@@ -1280,6 +1399,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
     setCollapsedForkIds(new Set())
     setSelected(null)
     setMenu(null)
+    setEditPopover(null)
     setRenameForm(null)
     setNotice(null)
     fetchTree(sessionId, ctrl.signal)
@@ -1290,6 +1410,68 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
     () => computeHorizontalLayout(data?.root || null, expandedIds, collapsedForkIds),
     [data, expandedIds, collapsedForkIds],
   )
+
+  const openEditPopover = useCallback((ev, node, turn) => {
+    ev.stopPropagation()
+    const rect = ev.currentTarget.getBoundingClientRect()
+    const x = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - 332))
+    const y = Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - 280))
+    setEditPopover((prev) => (prev && prev.turn === turn && prev.node?.id === node?.id ? null : { x, y, node, turn }))
+  }, [])
+
+  const switchEditVersion = useCallback(async (node, branchPointId, version) => {
+    if (!node || node.virtual || !branchPointId || !version?.id) return
+    setEditPopover(null)
+    try {
+      if (!version.isActive) {
+        await fetch('/dswb-msg-edit/switch', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({
+            sessionId: node.id,
+            branchPointId,
+            versionId: version.id,
+          }),
+        })
+      }
+      openSession(node, {
+        turn: version.userMsgSeq != null ? undefined : undefined,
+        startSeq: version.userMsgSeq ?? undefined,
+        messageId: version.messageId ?? null,
+      })
+    } catch {
+      openSession(node)
+    }
+  }, [openSession])
+
+  const renderTurnBadges = (node, turn) => {
+    const goal = turn?.goalGroup
+    const edit = turn?.editHistory
+    if (!goal && !edit) return null
+    return (
+      <span className="dswb-fft-turn-badges">
+        {goal && (
+          <span
+            className="dswb-fft-goal-pill"
+            title={`目标模式：共 ${goal.count} 轮（含 ${goal.goalTurns} 轮自动触发，原第 ${goal.startRawTurn}–${goal.endRawTurn} 轮）`}
+          >
+            🎯 {goal.count}轮
+          </span>
+        )}
+        {edit && edit.totalVersions >= 2 && (
+          <button
+            type="button"
+            className="dswb-fft-edit-pill"
+            title={`查看 T${turn.turn} 的 ${edit.totalVersions} 个编辑重发版本`}
+            onDoubleClick={(ev) => ev.stopPropagation()}
+            onClick={(ev) => openEditPopover(ev, node, turn)}
+          >
+            ✎ {edit.totalVersions}版 ▾
+          </button>
+        )}
+      </span>
+    )
+  }
 
   const toggleForkGroup = useCallback((forkId) => {
     setCollapsedForkIds((prev) => {
@@ -1558,12 +1740,13 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
 
               if (item.kind === 'fork') {
                 const isSel = selected?.kind === 'turn' && selected.id === item.id
+                const hasEdit = Boolean(item.seg.turn.editHistory?.totalVersions >= 2)
                 return (
                   <div key={item.id} className={`dswb-fft-node${item.collapsed && item.fanout ? ' dswb-fft-deck' : ''}`} style={styleVars}>
                     <div
                       role="button"
                       tabIndex={0}
-                      className={`dswb-fft-fork-card${isSel ? ' is-selected' : ''}`}
+                      className={`dswb-fft-fork-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}`}
                       {...turnMenuProps(item.node, [item.seg.turn])}
                       title={`T${item.seg.turn.turn}（${item.fanout} 分支分叉点）：${item.seg.turn.preview}`}
                       onClick={() => setSelected({ kind: 'turn', id: item.id, turn: item.seg.turn, node: item.node, fanout: item.fanout })}
@@ -1578,6 +1761,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                     >
                       <span className="dswb-fft-fork-top">
                         <span className="dswb-fft-fork-turn">T{item.seg.turn.turn}</span>
+                        {renderTurnBadges(item.node, item.seg.turn)}
                         {item.fanout > 0 && (
                           <button
                             type="button"
@@ -1602,19 +1786,31 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
 
               if (item.kind === 'turn') {
                 const isSel = selected?.kind === 'turn' && selected.id === item.id
+                const hasEdit = Boolean(item.seg.turn.editHistory?.totalVersions >= 2)
                 return (
                   <div key={item.id} className="dswb-fft-node" style={styleVars}>
-                    <button
-                      type="button"
-                      className={`dswb-fft-turn-card${isSel ? ' is-selected' : ''}`}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      className={`dswb-fft-turn-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}`}
                       {...turnMenuProps(item.node, [item.seg.turn])}
                       onDoubleClick={() => openSession(item.node, item.seg.turn)}
                       title={`T${item.seg.turn.turn}：${item.seg.turn.preview}`}
                       onClick={() => setSelected({ kind: 'turn', id: item.id, turn: item.seg.turn, node: item.node })}
+                      onKeyDown={(ev) => {
+                        if (ev.target !== ev.currentTarget) return
+                        if (ev.key === 'Enter' || ev.key === ' ') {
+                          ev.preventDefault()
+                          setSelected({ kind: 'turn', id: item.id, turn: item.seg.turn, node: item.node })
+                        }
+                      }}
                     >
-                      <span className="dswb-fft-turn-head"><span>T{item.seg.turn.turn}</span></span>
+                      <span className="dswb-fft-turn-head">
+                        <span>T{item.seg.turn.turn}</span>
+                        {renderTurnBadges(item.node, item.seg.turn)}
+                      </span>
                       <span className="dswb-fft-turn-prev">{item.seg.turn.preview}</span>
-                    </button>
+                    </div>
                   </div>
                 )
               }
@@ -1760,6 +1956,8 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
             <>
               <strong>
                 {selected.node.title} · T{selected.turn.turn}
+                {selected.turn.goalGroup ? `（🎯 目标共 ${selected.turn.goalGroup.count} 轮，原 T${selected.turn.goalGroup.startRawTurn}–T${selected.turn.goalGroup.endRawTurn}）` : ''}
+                {selected.turn.editHistory ? `（✎ ${selected.turn.editHistory.totalVersions} 个编辑版本）` : ''}
                 {selected.fanout ? `（${selected.fanout} 分支分叉点）` : ''}：
               </strong>
               {selected.turn.preview}
@@ -1786,6 +1984,35 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
           </form>
         )}
       </div>
+      {editPopover && editPopover.turn?.editHistory && (
+        <div
+          className="dswb-fft-edit-pop"
+          role="dialog"
+          aria-label={`T${editPopover.turn.turn} 编辑历史`}
+          style={{ left: editPopover.x, top: editPopover.y }}
+          onClick={(ev) => ev.stopPropagation()}
+        >
+          <div className="dswb-fft-edit-pop-hdr">
+            <span>T{editPopover.turn.turn} 编辑重发历史（{editPopover.turn.editHistory.totalVersions} 个版本）</span>
+            <button type="button" className="dswb-fft-collapse-btn" onClick={() => setEditPopover(null)}>关闭</button>
+          </div>
+          {[...editPopover.turn.editHistory.versions].reverse().map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              className={`dswb-fft-edit-ver${v.isLatest ? ' is-latest' : ''}`}
+              onClick={() => switchEditVersion(editPopover.node, editPopover.turn.editHistory.branchPointId, v)}
+            >
+              <span className="dswb-fft-edit-ver-main">
+                <span className="dswb-fft-edit-ver-idx">v{v.index}</span>
+                <span className="dswb-fft-edit-ver-prev">{v.preview || '（无预览）'}</span>
+                {v.forkCount > 0 && <span className="dswb-fft-edit-ver-fork">⑂{v.forkCount}</span>}
+              </span>
+              <span className="dswb-fft-edit-ver-tag">{v.isLatest ? '最新 · 主干' : (v.isActive ? '当前查看' : '切换')}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </>
   )
 }

@@ -73,12 +73,38 @@ export function useReadingTools(root, sessionId, show, folding) {
           if (!el.textContent) el.textContent = '查看压缩节点 ›'
           continue
         }
+        if (row.dataset.dswbEditHidden === '1') {
+          row.removeAttribute('data-dswb-reading')
+          row.querySelector(':scope > .dswb-read-turn')?.remove()
+          continue
+        }
         if (!turn || row.parentElement.closest('[data-chat-flow-key]')) continue
         if (!groups.has(turn)) groups.set(turn, [])
         groups.get(turn).push(row)
       }
-      for (const [turn, rows] of groups) {
+      // Build logical turn groups: merge Goal-mode triggered turns (non-user trigger)
+      // into the preceding human turn and number visible turns continuously (1, 2, 3...).
+      const logicalGroups = []
+      for (const [rawTurn, rows] of groups) {
         const question = rows.find(r => r.dataset.chatFlowKind === 'user')
+        if (!question && logicalGroups.length > 0) {
+          const prev = logicalGroups[logicalGroups.length - 1]
+          prev.rows.push(...rows)
+          prev.endRawTurn = rawTurn
+          prev.goalTurns += 1
+          continue
+        }
+        logicalGroups.push({
+          rawTurn,
+          endRawTurn: rawTurn,
+          goalTurns: 0,
+          question,
+          rows: [...rows],
+        })
+      }
+      let logicalTurn = 0
+      for (const grp of logicalGroups) {
+        const { rawTurn, endRawTurn, goalTurns, question, rows } = grp
         const answer = rows.findLast(r => r.dataset.chatFlowKind === 'assistant-step' && r.dataset.chatGroupPart !== 'reasoning')
         const complete = question && answer && rows.some(r => r.dataset.chatFlowKind === 'turn-tail')
         if (!complete) {
@@ -88,6 +114,7 @@ export function useReadingTools(root, sessionId, show, folding) {
           }
           continue
         }
+        logicalTurn += 1
         const key = question.dataset.chatNodeKey
         const view = overrides.get(key) ?? current
         const el = button(question, 'turn', () => {
@@ -99,10 +126,11 @@ export function useReadingTools(root, sessionId, show, folding) {
           if (scroller) scroller.scrollTop += question.getBoundingClientRect().top - y
         })
         const preview = view === 'fold' ? question.querySelector('[data-message-bubble]')?.textContent.trim().slice(0, 120) : ''
-        const label = `第 ${turn} 轮${preview ? '　' + preview : ''}`
+        const goalSuffix = goalTurns > 0 ? ` · 🎯 共 ${goalTurns + 1} 轮 (T${rawTurn}–T${endRawTurn})` : ''
+        const label = `第 ${logicalTurn} 轮${goalSuffix}${preview ? '　' + preview : ''}`
         if (el.textContent !== label) el.textContent = label
         el.setAttribute('aria-expanded', String(view === 'full'))
-        el.setAttribute('aria-label', (view === 'full' ? '折叠' : '展开') + '第 ' + turn + ' 轮')
+        el.setAttribute('aria-label', (view === 'full' ? '折叠' : '展开') + '第 ' + logicalTurn + ' 轮' + (goalTurns > 0 ? `（含 ${goalTurns} 轮目标模式）` : ''))
         for (const row of rows) {
           let state = ''
           if (row === question) state = view
@@ -114,11 +142,15 @@ export function useReadingTools(root, sessionId, show, folding) {
       }
     }
     const observer = new MutationObserver(records => {
-      if (scheduled || !records.some(r => Array.from([...r.addedNodes, ...r.removedNodes]).some(node =>
-        node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector))))) return
+      if (scheduled) return
+      const relevant = records.some(r =>
+        (r.type === 'attributes' && r.attributeName === 'data-dswb-edit-hidden') ||
+        Array.from([...r.addedNodes, ...r.removedNodes]).some(node =>
+          node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector))))
+      if (!relevant) return
       scheduled = requestAnimationFrame(refresh)
     })
-    observer.observe(scope, { childList: true, subtree: true })
+    observer.observe(scope, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-dswb-edit-hidden'] })
     refresh()
     controller.current = value => {
       current = value

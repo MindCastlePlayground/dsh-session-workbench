@@ -298,6 +298,26 @@ export function sharedForkPrefix(source, candidate, limit) {
   return { firstMessage, count }
 }
 
+/**
+ * Fast-fail check for whether `source` and `candidate` share an identical fork
+ * prefix of length `cut` (containing at least one content message).
+ * Checks the boundary event at `cut - 1` first so non-ancestors fail in O(1).
+ */
+export function sharesForkPrefixAt(source, candidate, cut) {
+  if (!Array.isArray(source) || !Array.isArray(candidate)) return false
+  if (!Number.isSafeInteger(cut) || cut <= 0) return false
+  if (source.length < cut || candidate.length < cut) return false
+  const lastIdx = cut - 1
+  const sLast = source[lastIdx]
+  const cLast = candidate[lastIdx]
+  if (!sLast || !cLast || sLast.seq !== lastIdx || cLast.seq !== lastIdx || sLast.type !== cLast.type) {
+    return false
+  }
+  if (!isDeepStrictEqual(sLast, cLast)) return false
+  const { firstMessage, count } = sharedForkPrefix(source, candidate, cut)
+  return firstMessage <= count && count >= cut
+}
+
 export function mergeBranchPoints(explicit, native) {
   const bySeq = new Map(explicit.points.map(point => [point.atSeq, point]))
   for (const point of native.points) {

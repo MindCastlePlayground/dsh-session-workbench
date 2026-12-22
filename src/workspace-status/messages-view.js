@@ -424,20 +424,29 @@ export function ViewSwitcher({
 }
 
 /** Trailing dual-count indicator rendered inside each native workspace row. */
-export function WorkspaceRowTail({ running, unread, waiting, recentDone }) {
-  if (waiting <= 0 && running <= 0 && unread <= 0 && !recentDone) return null
+export function WorkspaceRowTail({ running = 0, bgWaiting = 0, unread = 0, waiting = 0, failed = 0, recentDone = false }) {
+  if (waiting <= 0 && running <= 0 && bgWaiting <= 0 && unread <= 0 && failed <= 0 && !recentDone) return null
   const sep = getMessage('activity.listSeparator')
-  const srText = buildCountClauses({ waiting, running, unread, recentDone }).join(sep)
+  const clauses = buildCountClauses({ waiting, running, unread, recentDone })
+  if (bgWaiting > 0) clauses.push(`后台等待 ${bgWaiting}`)
+  if (failed > 0) clauses.push(`出错 ${failed}`)
+  const srText = clauses.join(sep)
 
   return h(
     'span',
     { className: CLS.WS_TAIL, title: srText },
+    failed > 0 && h('span', { className: CLS.WS_ERR, 'aria-hidden': 'true' }),
     waiting > 0 && h('span', { className: CLS.WS_WAIT, 'aria-hidden': 'true' }),
     running > 0 && h(
       'span',
       { className: `${CLS.WS_PILL} ${CLS.WS_PILL_RUN}`, 'aria-hidden': 'true' },
       SpinnerIcon(10),
       h('span', null, formatCompactCount(running)),
+    ),
+    bgWaiting > 0 && h(
+      'span',
+      { className: `${CLS.WS_PILL} ${CLS.WS_PILL_BG}`, 'aria-hidden': 'true' },
+      h('span', null, `后台 ${formatCompactCount(bgWaiting)}`),
     ),
     unread > 0
       ? h(
@@ -456,6 +465,7 @@ export function WorkspaceRowTail({ running, unread, waiting, recentDone }) {
 
 function renderRailIndicator(row) {
   if (row.waiting) return h('span', { className: `${CLS.MSG_DOT} ${CLS.MSG_DOT_WAIT}` })
+  if (row.backgroundWaiting) return h('span', { className: `${CLS.MSG_DOT} ${CLS.MSG_DOT_BG}` })
   if (row.running) return SpinnerIcon(13)
   if (row.failed) return h('span', { className: `${CLS.MSG_DOT} ${CLS.MSG_DOT_ERR}` })
   if (row.unread) return h('span', { className: `${CLS.MSG_DOT} ${CLS.MSG_DOT_UNREAD}` })
@@ -489,7 +499,7 @@ export function partitionMessageRows(rows, { visibleLimit = LIMITS.INITIAL_PAGE_
     if (group === MESSAGE_GROUP.DRAFTING) drafting.push(row)
     else if (group === MESSAGE_GROUP.RUNNING) running.push(row)
     else if (group === MESSAGE_GROUP.WAITING) waiting.push(row)
-    else if (row.unread) finishedUnread.push(row)
+    else if (row.unread || row.failed) finishedUnread.push(row)
     else finishedRead.push(row)
   }
 
@@ -550,17 +560,33 @@ function renderMessageRow({ row, session, status, currentId, now, onSelectSessio
   const displayTime = row.sortAt || row.updatedAt
   const relTime = formatRelativeTime(displayTime, now)
   const absTime = formatAbsoluteTime(displayTime)
-  const summary = extractNativeSummary(row, session, title)
+  const summary = row.failed && row.errorText
+    ? row.errorText
+    : extractNativeSummary(row, session, title)
 
   const badges = []
-  if (row.waiting) badges.push({ cls: CLS.TAG_WARN, text: waitingKindLabel(status) })
-  if (row.running && !row.waiting) badges.push({ cls: CLS.TAG_RUN, text: getMessage('msg.status.running') })
+  if (row.waiting) {
+    const effectiveStatus = row.waitingSubagent && row.subagentPendingInteraction
+      ? { pendingInteraction: row.subagentPendingInteraction }
+      : status
+    const label = waitingKindLabel(effectiveStatus)
+    badges.push({ cls: CLS.TAG_WARN, text: row.waitingSubagent ? `子代理${label}` : label })
+  }
+  if (row.backgroundWaiting) {
+    const parts = []
+    if (row.subagentRunningCount > 0) parts.push(`${row.subagentRunningCount} 子代理`)
+    if (row.bgJobCount > 0) parts.push(`${row.bgJobCount} 任务`)
+    badges.push({ cls: CLS.TAG_BG, text: parts.length ? `等待后台 · ${parts.join(' / ')}` : '等待后台' })
+  } else if (row.running && !row.waiting) {
+    badges.push({ cls: CLS.TAG_RUN, text: getMessage('msg.status.running') })
+  }
   if (row.failed) badges.push({ cls: CLS.TAG_ERR, text: getMessage('msg.status.failed') })
   else if (row.unread) badges.push({ cls: CLS.TAG_UNREAD, text: getMessage('msg.status.unread') })
 
   const rowClasses = [CLS.MSG_ROW]
   if (isCurrent) rowClasses.push(CLS.MSG_ROW_ACTIVE)
-  if (row.running && !row.waiting) rowClasses.push(CLS.MSG_ROW_RUNNING)
+  if (row.backgroundWaiting) rowClasses.push(CLS.MSG_ROW_BG)
+  else if (row.running && !row.waiting) rowClasses.push(CLS.MSG_ROW_RUNNING)
   if (row.unread) rowClasses.push(CLS.MSG_ROW_UNREAD)
   if (row.waiting) rowClasses.push(CLS.MSG_ROW_WAITING)
   if (row.failed) rowClasses.push(CLS.MSG_ROW_FAILED)

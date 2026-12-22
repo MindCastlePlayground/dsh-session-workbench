@@ -112,7 +112,7 @@ export function extractClientNodeInfo(node, key) {
   const isRealUser = Boolean(
     isUserKind && (
       source?.kind === 'user' ||
-      (!source && isUserKind)
+      (!source && isUserKind && node.flowKind !== 'turn-trigger')
     )
   )
   const messageId =

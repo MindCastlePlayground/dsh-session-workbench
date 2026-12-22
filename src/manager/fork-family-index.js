@@ -134,8 +134,25 @@ export function mergeEntries(left, right) {
 
 export function createForkFamilyStore({ dir, file }) {
   let cache = null
+  let byFirstMsgId = null
   let chain = Promise.resolve()
   const path = file || join(dir, 'fork-family-index.json')
+
+  function rebuildInvertedIndex(store) {
+    const index = new Map()
+    for (const [id, entry] of Object.entries(store || {})) {
+      const fmid = entry?.firstMsgId
+      if (!fmid) continue
+      let set = index.get(fmid)
+      if (!set) {
+        set = new Set()
+        index.set(fmid, set)
+      }
+      set.add(id)
+    }
+    byFirstMsgId = index
+    return index
+  }
 
   async function readRaw() {
     try {
@@ -145,11 +162,23 @@ export function createForkFamilyStore({ dir, file }) {
     }
   }
 
+  async function writeAtomic(next) {
+    await mkdir(dirname(path), { recursive: true })
+    const tmp = join(dirname(path), `.fork-family-${process.pid}-${Date.now()}.tmp`)
+    await writeFile(tmp, JSON.stringify({ schemaVersion: FORK_FAMILY_SCHEMA_VERSION, entries: next }), { encoding: 'utf8', mode: 0o600 })
+    await rename(tmp, path)
+    cache = next
+    rebuildInvertedIndex(next)
+  }
+
   function enqueue(mutator) {
     const operation = chain.then(async () => {
-      const store = cache || (cache = (await readRaw()).entries)
-      await mutator(store)
-      return store
+      if (!cache) {
+        cache = (await readRaw()).entries
+        rebuildInvertedIndex(cache)
+      }
+      await mutator(cache)
+      return cache
     })
     chain = operation.catch(() => {})
     return operation
@@ -162,7 +191,13 @@ export function createForkFamilyStore({ dir, file }) {
     async entries() {
       if (cache) return cache
       cache = (await readRaw()).entries
+      rebuildInvertedIndex(cache)
       return cache
+    },
+    idsByFirstMsgId(firstMsgId) {
+      if (!firstMsgId || !byFirstMsgId) return []
+      const set = byFirstMsgId.get(firstMsgId)
+      return set ? [...set] : []
     },
     async merge(batch) {
       const right = {}
@@ -173,11 +208,7 @@ export function createForkFamilyStore({ dir, file }) {
       if (!Object.keys(right).length) return false
       await enqueue(async (store) => {
         const next = mergeEntries(store, right)
-        await mkdir(dirname(path), { recursive: true })
-        const tmp = join(dirname(path), `.fork-family-${process.pid}-${Date.now()}.tmp`)
-        await writeFile(tmp, JSON.stringify({ schemaVersion: FORK_FAMILY_SCHEMA_VERSION, entries: next }), { encoding: 'utf8', mode: 0o600 })
-        await rename(tmp, path)
-        cache = next
+        await writeAtomic(next)
       })
       return true
     },
@@ -190,12 +221,34 @@ export function createForkFamilyStore({ dir, file }) {
           if (id in store) { delete store[id]; changed = true }
         }
         if (!changed) return
-        await mkdir(dirname(path), { recursive: true })
-        const tmp = join(dirname(path), `.fork-family-${process.pid}-${Date.now()}.tmp`)
-        await writeFile(tmp, JSON.stringify({ schemaVersion: FORK_FAMILY_SCHEMA_VERSION, entries: store }), { encoding: 'utf8', mode: 0o600 })
-        await rename(tmp, path)
+        await writeAtomic(store)
       })
       return true
+    },
+    async sync({ merge: batch, remove: ids } = {}) {
+      const right = {}
+      for (const [id, entry] of Object.entries(batch || {})) {
+        const normalized = normalizeEntry(entry)
+        if (normalized) right[String(id)] = normalized
+      }
+      const wanted = new Set((ids || []).map(String))
+      if (!Object.keys(right).length && !wanted.size) return false
+      let wrote = false
+      await enqueue(async (store) => {
+        let next = Object.keys(right).length ? mergeEntries(store, right) : store
+        let changed = Object.keys(right).length > 0
+        for (const id of wanted) {
+          if (id in next) {
+            if (next === store) next = { ...store }
+            delete next[id]
+            changed = true
+          }
+        }
+        if (!changed) return
+        await writeAtomic(next)
+        wrote = true
+      })
+      return wrote
     },
   }
 }

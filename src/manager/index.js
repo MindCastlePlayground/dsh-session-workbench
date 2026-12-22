@@ -27,7 +27,7 @@ import { createSessionMetaCache, fingerprintOf, persistFingerprintOf } from './s
 import { createTitleIndexStore } from './title-persist-index.js'
 import { createEmptyScanStore } from './empty-scan-index.js'
 import { createForkFamilyStore, extractForkIdentity, forkEntryUsable } from './fork-family-index.js'
-import { buildForkFamilyTree } from './fork-family-tree.js'
+import { buildForkFamilyTree, extractSessionTurns } from './fork-family-tree.js'
 import { createActiveSessionTracker } from './active-session.js'
 import { createPersistenceAdapter } from './compat/persistence.js'
 import { detectCapabilities, requireCapability } from './compat/capabilities.js'
@@ -649,15 +649,34 @@ export function apply(ctx) {
       purgedSessionIds: raw && Array.isArray(raw.purgedSessionIds) ? [...new Set(raw.purgedSessionIds.filter(isSafeSessionId).map(String))] : [],
     }
   }
+  let trashCache = null // { mtimeMs, size, store }
   async function readTrashStore() {
-    try { return normalizeTrashStore(JSON.parse(readFileSync(TRASH_INDEX, 'utf8'))) } catch (e) { return normalizeTrashStore(null) }
+    try {
+      const st = await stat(TRASH_INDEX)
+      if (trashCache && trashCache.mtimeMs === st.mtimeMs && trashCache.size === st.size) {
+        return trashCache.store
+      }
+      const store = normalizeTrashStore(JSON.parse(await readFile(TRASH_INDEX, 'utf8')))
+      trashCache = { mtimeMs: st.mtimeMs, size: st.size, store }
+      return store
+    } catch (e) {
+      trashCache = null
+      return normalizeTrashStore(null)
+    }
   }
   async function readTrash() { return (await readTrashStore()).items }
   async function writeTrashStore(store) {
+    const normalized = normalizeTrashStore(store)
     await mkdir(TRASH_DIR, { recursive: true })
     const tmp = join(TRASH_DIR, `.index-${process.pid}-${Date.now()}.tmp`)
-    await writeFile(tmp, JSON.stringify(normalizeTrashStore(store), null, 2), { encoding: 'utf8', mode: 0o600 })
+    await writeFile(tmp, JSON.stringify(normalized, null, 2), { encoding: 'utf8', mode: 0o600 })
     await rename(tmp, TRASH_INDEX)
+    try {
+      const st = await stat(TRASH_INDEX)
+      trashCache = { mtimeMs: st.mtimeMs, size: st.size, store: normalized }
+    } catch {
+      trashCache = null
+    }
   }
   function mutateTrash(mutator) {
     const operation = trashMutation.then(async () => {
@@ -2393,16 +2412,15 @@ export function apply(ctx) {
 
     // Incrementally sync only new or previously-empty sessions into the persisted fork-family index.
     const persisted = await forkFamilyIndex.entries()
-    const indexById = { ...persisted }
     const needIndex = []
     for (const [id, row] of visible.entries()) {
       const isSeeded = row.header.isSeeded === true
-      if (!forkEntryUsable(indexById[id], { isSeeded, fingerprint: row.fingerprint })) {
+      if (!forkEntryUsable(persisted[id], { isSeeded, fingerprint: row.fingerprint })) {
         needIndex.push([id, row])
       }
     }
+    const freshBatch = {}
     if (needIndex.length) {
-      const freshBatch = {}
       for (let offset = 0; offset < needIndex.length; offset += 8) {
         const batch = await Promise.all(needIndex.slice(offset, offset + 8).map(async ([id, row]) => {
           try {
@@ -2413,19 +2431,22 @@ export function apply(ctx) {
         }))
         for (const pair of batch) {
           if (!pair) continue
-          indexById[pair[0]] = pair[1]
           freshBatch[pair[0]] = pair[1]
         }
       }
-      if (Object.keys(freshBatch).length) {
-        try { await forkFamilyIndex.merge(freshBatch) } catch { /* cache write best-effort */ }
-      }
     }
-    const staleIndexIds = Object.keys(persisted).filter((id) => !visible.has(id))
-    if (staleIndexIds.length) {
-      try { await forkFamilyIndex.remove(staleIndexIds) } catch { /* prune best-effort */ }
+    const staleIndexIds = []
+    for (const id of Object.keys(persisted)) {
+      if (!visible.has(id)) staleIndexIds.push(id)
     }
-    return indexById
+    if (Object.keys(freshBatch).length || staleIndexIds.length) {
+      try {
+        await forkFamilyIndex.sync({ merge: freshBatch, remove: staleIndexIds })
+      } catch { /* cache write best-effort */ }
+    }
+    const latest = forkFamilyIndex.peek() || persisted
+    if (!Object.keys(freshBatch).length) return latest
+    return { ...latest, ...freshBatch }
   }
 
   async function computeSessionBranchPoints(sid) {
@@ -2687,6 +2708,42 @@ export function apply(ctx) {
   }
 
   const forkFamilyTreeInflight = new Map()
+  // Bounded space-for-time caches for branch tree assembly.
+  const SESSION_TURN_CACHE_MAX = 1500
+  const FORK_TREE_CACHE_MAX = 64
+  const sessionTurnCache = new Map() // id -> { fp, turns, ownTitle, inheritedEventCount, canonicalCut }
+  const forkFamilyTreeCache = new Map() // sortedMembersKey -> { compositeFp, tree }
+
+  function lruGet(map, key) {
+    if (!map.has(key)) return undefined
+    const val = map.get(key)
+    map.delete(key)
+    map.set(key, val)
+    return val
+  }
+
+  function lruSet(map, key, val, max) {
+    if (map.has(key)) map.delete(key)
+    map.set(key, val)
+    while (map.size > max) {
+      const oldest = map.keys().next().value
+      map.delete(oldest)
+    }
+  }
+
+  function patchTreeCurrentSession(tree, targetSid) {
+    if (!tree || !tree.root) return { ...tree, currentSessionId: targetSid }
+    const cloneNode = (node) => ({
+      ...node,
+      isCurrent: node.id === targetSid,
+      children: Array.isArray(node.children) ? node.children.map(cloneNode) : [],
+    })
+    return {
+      ...tree,
+      currentSessionId: targetSid,
+      root: cloneNode(tree.root),
+    }
+  }
 
   async function sessionForkFamilyTree(sid) {
     const key = String(sid || '')
@@ -2742,8 +2799,9 @@ export function apply(ctx) {
     const TREE_FAMILY_LIMIT = 80
     const familyIds = new Set([sid])
     const queue = [sid]
-    while (queue.length && familyIds.size < TREE_FAMILY_LIMIT) {
-      const cur = queue.shift()
+    let qHead = 0
+    while (qHead < queue.length && familyIds.size < TREE_FAMILY_LIMIT) {
+      const cur = queue[qHead++]
       for (const next of adj.get(cur) || []) {
         if (familyIds.has(next)) continue
         familyIds.add(next)
@@ -2794,11 +2852,20 @@ export function apply(ctx) {
       } catch { /* best-effort */ }
     }
     if (targetFirstMsgId) {
-      for (const [id, entry] of Object.entries(indexById)) {
-        if (familyIds.size >= TREE_FAMILY_LIMIT) break
-        if (!visible.has(id) || familyIds.has(id)) continue
-        if (entry && entry.firstMsgId === targetFirstMsgId) {
+      const matchingIds = forkFamilyIndex.idsByFirstMsgId(targetFirstMsgId)
+      if (matchingIds.length) {
+        for (const id of matchingIds) {
+          if (familyIds.size >= TREE_FAMILY_LIMIT) break
+          if (!visible.has(id) || familyIds.has(id)) continue
           familyIds.add(id)
+        }
+      } else {
+        for (const [id, entry] of Object.entries(indexById)) {
+          if (familyIds.size >= TREE_FAMILY_LIMIT) break
+          if (!visible.has(id) || familyIds.has(id)) continue
+          if (entry && entry.firstMsgId === targetFirstMsgId) {
+            familyIds.add(id)
+          }
         }
       }
     }
@@ -2807,26 +2874,103 @@ export function apply(ctx) {
     const persistedTitles = await titleIndex.entries().catch(() => ({}))
     const memberIds = [...familyIds].filter((id) => visible.has(id))
 
+    const memberFpOf = (id) => {
+      const row = visible.get(id)
+      const session = row?.session || live?.get?.(id)
+      const liveTag = session && typeof session.snapshotEvents === 'function'
+        ? `live:${session.snapshotEvents().length}:${session.inheritedEventCount ?? 0}`
+        : (row?.fingerprint ?? `hdr:${row?.header?.updatedAt ?? ''}`)
+      const knownTitle = projectionTitleOf(live, id) ?? authorityTitleCache.get(id) ?? persistedTitles?.[id]?.title ?? row?.header?.title ?? ''
+      const parent = typeof row?.header?.parentSession === 'string' ? row.header.parentSession : ''
+      return `${id}|${liveTag}|${parent}|${knownTitle}`
+    }
+
+    const sortedMemberKey = memberIds.slice().sort().join(',')
+    const compositeFp = memberIds.slice().sort().map(memberFpOf).join('\n')
+    const cachedTree = lruGet(forkFamilyTreeCache, sortedMemberKey)
+    if (cachedTree && cachedTree.compositeFp === compositeFp) {
+      return patchTreeCurrentSession(cachedTree.tree, sid)
+    }
+
+    // Only keep raw `events` in memory when a member needs native prefix parent
+    // inference or belongs to a deleted explicit parent (virtual node reconstruction).
+    const needsRawEvents = memberIds.some((id) => {
+      const h = visible.get(id)?.header
+      const p = typeof h?.parentSession === 'string' && h.parentSession ? h.parentSession : null
+      if (p && !visible.has(p)) return true
+      return !p && h?.isSeeded === true
+    })
+
+    const extractMemberSummary = async (id) => {
+      const row = visible.get(id)
+      const { header, session } = row
+      const fp = memberFpOf(id)
+      if (!needsRawEvents) {
+        const hit = lruGet(sessionTurnCache, id)
+        if (hit && hit.fp === fp) return hit
+      }
+      let events = []
+      let inheritedEventCount = Number.isSafeInteger(session?.inheritedEventCount) ? session.inheritedEventCount : null
+      if (!needsRawEvents && !session && persistence.kind === 'session-handle' && typeof persistence.inspectSession === 'function') {
+        try {
+          const collected = []
+          const summary = await persistence.inspectSession(id, {
+            chunkSize: 400,
+            onEvents: (batch) => {
+              for (const ev of batch) collected.push(ev)
+            },
+          })
+          events = collected
+          if (inheritedEventCount === null && Number.isSafeInteger(summary?.inheritedEventCount)) {
+            inheritedEventCount = summary.inheritedEventCount
+          }
+        } catch {
+          const log = await readFull(id).catch(() => null)
+          events = Array.isArray(log?.events) ? log.events : []
+          if (inheritedEventCount === null && Number.isSafeInteger(log?.inheritedEventCount)) {
+            inheritedEventCount = log.inheritedEventCount
+          }
+        }
+      } else {
+        const log = await readFull(id).catch(() => null)
+        events = Array.isArray(log?.events) ? log.events : []
+        if (inheritedEventCount === null && Number.isSafeInteger(log?.inheritedEventCount)) {
+          inheritedEventCount = log.inheritedEventCount
+        }
+      }
+      // A cold branch's cached title may predate its last rename. Never take a parent's title as its own.
+      const cutThreshold = inheritedEventCount ?? 0
+      let ownTitle = null
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const ev = events[i]
+        if (ev?.type === 'session/title' && (ev.seq ?? i) >= cutThreshold && ev.data?.title) {
+          ownTitle = ev.data.title
+          break
+        }
+      }
+      const turns = extractSessionTurns(events)
+      const canonicalCut = Number.isSafeInteger(inheritedEventCount) && inheritedEventCount > 0 && events.length
+        ? canonicalForkCut(events, inheritedEventCount)
+        : inheritedEventCount
+      const summaryEntry = {
+        fp,
+        turns,
+        ownTitle,
+        inheritedEventCount: canonicalCut,
+      }
+      lruSet(sessionTurnCache, id, summaryEntry, SESSION_TURN_CACHE_MAX)
+      return needsRawEvents ? { ...summaryEntry, events } : summaryEntry
+    }
+
     const familySessions = []
     for (let offset = 0; offset < memberIds.length; offset += 8) {
       const batch = await Promise.all(memberIds.slice(offset, offset + 8).map(async (id) => {
-        const { header, session } = visible.get(id)
-        let log = null
-        try {
-          log = await readFull(id)
-        } catch { /* best-effort */ }
-        const events = Array.isArray(log?.events) ? log.events : []
-        const inheritedEventCount = Number.isSafeInteger(session?.inheritedEventCount)
-          ? session.inheritedEventCount
-          : (Number.isSafeInteger(log?.inheritedEventCount) ? log.inheritedEventCount : null)
-        // A cold branch's cached title may predate its last rename. Never take a parent's title as its own.
-        const titleEvent = events.findLast((ev, index) => ev?.type === 'session/title'
-          && (ev.seq ?? index) >= (inheritedEventCount ?? 0) && ev.data?.title)
+        const { header } = visible.get(id)
+        const summary = await extractMemberSummary(id)
         const title =
-          titleEvent?.data?.title ??
+          summary.ownTitle ??
           projectionTitleOf(live, id) ??
           authorityTitleCache.get(id) ??
-          metaCache.peek?.(id)?.title ??
           persistedTitles?.[id]?.title ??
           header.title ??
           ''
@@ -2839,14 +2983,17 @@ export function apply(ctx) {
           workspaceId: workspaces.get(cwd) ?? null,
           createdAt: Number.isFinite(header.createdAt) ? header.createdAt : null,
           parentSession,
-          inheritedEventCount,
-          events,
+          inheritedEventCount: summary.inheritedEventCount,
+          turns: summary.turns,
+          events: needsRawEvents ? summary.events : undefined,
         }
       }))
       familySessions.push(...batch)
     }
 
-    return buildForkFamilyTree(familySessions, sid)
+    const tree = buildForkFamilyTree(familySessions, sid)
+    lruSet(forkFamilyTreeCache, sortedMemberKey, { compositeFp, tree }, FORK_TREE_CACHE_MAX)
+    return tree
   }
 
   const routeHandlers = new Map()

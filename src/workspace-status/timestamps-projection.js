@@ -1,17 +1,27 @@
 export const TIMESTAMPS_PROJECTION_KEY = 'dswbTimestamps'
-export const TIMESTAMPS_STATE_VERSION = 1
+export const TIMESTAMPS_STATE_VERSION = 2
 
 export class SessionEventType {
   static USER_MESSAGE = 'user/message'
   static ASSISTANT_MESSAGE = 'assistant/message'
   static TURN_START = 'turn/start'
   static TURN_END = 'turn/end'
+  static TURN_ERROR = 'turn/error'
+  static SESSION_ERROR = 'session/error'
+  static AGENT_ERROR = 'agent/error'
+  static ERROR = 'error'
   static APPROVAL_ASKED = 'approval/asked'
   static APPROVAL_DECIDED = 'approval/decided'
   static TOOL_CALL = 'tool/call'
   static TOOL_RESULT = 'tool/result'
   static PTC_START = 'tool/ptc-dispatch-start'
   static PTC_RESULT = 'tool/ptc-dispatch'
+  static JOB_STARTED = 'job/started'
+  static JOB_CREATED = 'job/created'
+  static JOB_COMPLETED = 'job/completed'
+  static JOB_FAILED = 'job/failed'
+  static JOB_KILLED = 'job/killed'
+  static JOB_EXITED = 'job/exited'
 }
 
 export class SourceKind {
@@ -53,10 +63,57 @@ function isPendingToolContent(content) {
   }
 }
 
+function extractErrorTextFromPayload(err) {
+  if (!err) return ''
+  if (typeof err === 'string') return err.trim()
+  if (typeof err === 'object') {
+    const parts = [
+      typeof err.code === 'string' ? err.code.trim() : '',
+      typeof err.message === 'string' ? err.message.trim() : '',
+      typeof err.reason === 'string' ? err.reason.trim() : '',
+      typeof err.detail === 'string' ? err.detail.trim() : '',
+    ].filter(Boolean)
+    if (parts.length) return [...new Set(parts)].join(': ')
+  }
+  return ''
+}
+
+function detectTurnEndFailure(data) {
+  if (!isPlainObject(data)) return { failed: false, errorText: null }
+  const reasonObj = isPlainObject(data.reason) ? data.reason : null
+  const reasonKind = typeof reasonObj?.kind === 'string' ? reasonObj.kind : null
+  const explicitFailed =
+    reasonKind === 'error'
+    || data.failed === true
+    || data.status === 'error'
+    || data.status === 'failed'
+    || data.outcome === 'error'
+    || data.outcome === 'failed'
+    || data.stopReason === 'error'
+    || data.error != null
+    || (typeof data.errorMessage === 'string' && data.errorMessage.trim() !== '')
+    || (reasonKind === 'aborted' && (reasonObj?.error != null || data.error != null || Boolean(data.errorMessage)))
+  if (!explicitFailed) return { failed: false, errorText: null }
+  const raw = extractErrorTextFromPayload(reasonObj?.error)
+    || extractErrorTextFromPayload(data.error)
+    || (typeof data.errorMessage === 'string' ? data.errorMessage.trim() : '')
+    || extractErrorTextFromPayload(reasonObj)
+    || (typeof data.reason === 'string' ? data.reason.trim() : '')
+    || (typeof data.message === 'string' ? data.message.trim() : '')
+  const normalized = raw.replace(/\s+/g, ' ').trim()
+  return {
+    failed: true,
+    errorText: normalized ? (normalized.length > 120 ? `${normalized.slice(0, 119)}…` : normalized) : null,
+  }
+}
+
 function sameView(left, right) {
   return left.lastUserAt === right.lastUserAt
     && left.lastFinishedAt === right.lastFinishedAt
     && left.pendingRequestAt === right.pendingRequestAt
+    && left.lastTurnFailed === right.lastTurnFailed
+    && left.lastErrorText === right.lastErrorText
+    && left.activeBgJobs === right.activeBgJobs
 }
 
 function upsertRequest(requests, id, at, continued) {
@@ -91,6 +148,9 @@ function parseView(raw) {
     lastUserAt: finiteTime(raw.lastUserAt),
     lastFinishedAt: finiteTime(raw.lastFinishedAt),
     pendingRequestAt: finiteTime(raw.pendingRequestAt),
+    lastTurnFailed: raw.lastTurnFailed === true,
+    lastErrorText: typeof raw.lastErrorText === 'string' && raw.lastErrorText ? raw.lastErrorText : null,
+    activeBgJobs: Number.isSafeInteger(raw.activeBgJobs) && raw.activeBgJobs >= 0 ? raw.activeBgJobs : 0,
   }
 }
 
@@ -112,7 +172,8 @@ function parseState(raw) {
       continued: entry.continued === true,
     })
   }
-  return { view, requests }
+  const bgJobs = Array.isArray(raw.bgJobs) ? raw.bgJobs.filter((id) => typeof id === 'string' && id) : []
+  return { view, requests, bgJobs, turnSawError: raw.turnSawError === true }
 }
 
 /** Init state for one session. */
@@ -122,24 +183,36 @@ export function initTimestampState() {
       lastUserAt: null,
       lastFinishedAt: null,
       pendingRequestAt: null,
+      lastTurnFailed: false,
+      lastErrorText: null,
+      activeBgJobs: 0,
     },
     requests: [],
+    bgJobs: [],
+    turnSawError: false,
   }
 }
 
-/** Pure fold over committed session events computing per-state timestamps. */
+/** Pure fold over committed session events computing per-state timestamps, error & bg-job state. */
 export function applyTimestampEvent(state, event) {
   if (!event || typeof event.type !== 'string') return state
   const eventAt = finiteTime(event.time)
   let nextUserAt = state.view.lastUserAt
   let nextFinishedAt = state.view.lastFinishedAt
+  let nextTurnFailed = state.view.lastTurnFailed === true
+  let nextErrorText = state.view.lastErrorText ?? null
   let nextRequests = state.requests
+  let nextBgJobs = Array.isArray(state.bgJobs) ? state.bgJobs : []
+  let nextTurnSawError = state.turnSawError === true
 
   switch (event.type) {
     case SessionEventType.USER_MESSAGE: {
       const source = event.data?.source
       if (source?.kind === SourceKind.USER && eventAt !== null) {
         nextUserAt = eventAt
+        nextTurnFailed = false
+        nextErrorText = null
+        nextTurnSawError = false
       } else if (source?.kind === SourceKind.QUESTION_REPLY && typeof source.callId === 'string') {
         nextRequests = removeRequest(nextRequests, RequestPrefix.TOOL + source.callId)
       }
@@ -151,11 +224,55 @@ export function applyTimestampEvent(state, event) {
     }
     case SessionEventType.TURN_START: {
       nextRequests = clearTurnScopedRequests(nextRequests)
+      nextTurnFailed = false
+      nextErrorText = null
+      nextTurnSawError = false
       break
     }
     case SessionEventType.TURN_END: {
       if (eventAt !== null) nextFinishedAt = eventAt
       nextRequests = clearTurnScopedRequests(nextRequests)
+      const detected = detectTurnEndFailure(event.data)
+      if (detected.failed) {
+        nextTurnFailed = true
+        nextErrorText = detected.errorText ?? nextErrorText
+      } else if (!nextTurnSawError) {
+        nextTurnFailed = false
+        nextErrorText = null
+      }
+      break
+    }
+    case SessionEventType.TURN_ERROR:
+    case SessionEventType.SESSION_ERROR:
+    case SessionEventType.AGENT_ERROR:
+    case SessionEventType.ERROR: {
+      nextTurnFailed = true
+      nextTurnSawError = true
+      const raw = extractErrorTextFromPayload(event.data?.error)
+        || extractErrorTextFromPayload(event.data)
+      const normalized = raw.replace(/\s+/g, ' ').trim()
+      if (normalized) {
+        nextErrorText = normalized.length > 120 ? `${normalized.slice(0, 119)}…` : normalized
+      }
+      if (eventAt !== null) nextFinishedAt = eventAt
+      break
+    }
+    case SessionEventType.JOB_STARTED:
+    case SessionEventType.JOB_CREATED: {
+      const jobId = typeof event.data?.jobId === 'string' ? event.data.jobId : (typeof event.data?.id === 'string' ? event.data.id : null)
+      if (jobId && !nextBgJobs.includes(jobId)) {
+        nextBgJobs = [...nextBgJobs, jobId]
+      }
+      break
+    }
+    case SessionEventType.JOB_COMPLETED:
+    case SessionEventType.JOB_FAILED:
+    case SessionEventType.JOB_KILLED:
+    case SessionEventType.JOB_EXITED: {
+      const jobId = typeof event.data?.jobId === 'string' ? event.data.jobId : (typeof event.data?.id === 'string' ? event.data.id : null)
+      if (jobId && nextBgJobs.includes(jobId)) {
+        nextBgJobs = nextBgJobs.filter((id) => id !== jobId)
+      }
       break
     }
     case SessionEventType.APPROVAL_ASKED: {
@@ -233,12 +350,17 @@ export function applyTimestampEvent(state, event) {
     lastUserAt: nextUserAt,
     lastFinishedAt: nextFinishedAt,
     pendingRequestAt: nextPendingAt,
+    lastTurnFailed: nextTurnFailed,
+    lastErrorText: nextErrorText,
+    activeBgJobs: nextBgJobs.length,
   }
   const viewChanged = !sameView(state.view, candidateView)
-  if (!viewChanged && nextRequests === state.requests) return state
+  if (!viewChanged && nextRequests === state.requests && nextBgJobs === state.bgJobs && nextTurnSawError === (state.turnSawError === true)) return state
   return {
     view: viewChanged ? candidateView : state.view,
     requests: nextRequests,
+    bgJobs: nextBgJobs,
+    turnSawError: nextTurnSawError,
   }
 }
 

@@ -120,7 +120,7 @@ export function resolveTurnStartSeq(events, userMsgSeq) {
     if (
       ev.type === 'turn/end' ||
       ev.type === 'assistant/message' ||
-      ev.type === 'user/message' ||
+      isRealUserMessage(ev) ||
       (ev.type === 'hook/invoked' && ev.data?.source === EDIT_EVENT_SOURCE)
     ) {
       break
