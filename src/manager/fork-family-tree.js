@@ -218,6 +218,12 @@ export function extractSessionTurns(events) {
     }
 
     if (ev.type === 'agent/inbox/spliced' && Array.isArray(ev.data?.inserted)) {
+      // An active turn may queue multiple follow-ups. Their user/message
+      // events identify the actual prompts once each new turn starts.
+      if (current && ev.data.target === 'next-turn') {
+        current.endSeq = Math.max(current.endSeq, seq)
+        continue
+      }
       for (const msg of ev.data.inserted) {
         if (!msg) continue
         const autoKind = classifyAutoSourceKind(msg)

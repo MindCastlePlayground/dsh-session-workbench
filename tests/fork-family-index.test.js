@@ -118,6 +118,26 @@ test('turn summaries retain real user message IDs from user/message and inbox sp
   assert.equal(spliced[0].preview, 'spliced prompt')
 })
 
+test('queued follow-ups cannot overwrite the preview or jump target of the next turn', () => {
+  const prompt = id => ({ id, content: id, source: { kind: 'user' } })
+  const events = [
+    ['turn/start', { turn: 1 }],
+    ['agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [prompt('second')] }],
+    ['agent/inbox/spliced', { target: 'next-turn', start: 1, inserted: [prompt('third')] }],
+    ['user/message', prompt('first')],
+    ['turn/end', { turn: 1 }],
+    ['turn/start', { turn: 2 }],
+    ['user/message', prompt('second')],
+    ['turn/end', { turn: 2 }],
+    ['turn/start', { turn: 3 }],
+    ['user/message', prompt('third')],
+  ].map(([type, data], seq) => ({ type, data, seq }))
+  const turns = extractSessionTurns(events)
+  assert.deepEqual(turns.map(t => [t.preview, t.messageId, t.startSeq]), [
+    ['first', 'first', 0], ['second', 'second', 5], ['third', 'third', 8],
+  ])
+})
+
 test('forkEntryUsable reuses resolved entries across appends and invalidates grown empty entries', () => {
   const resolved = normalizeEntry({
     firstMsgId: 'u-1',

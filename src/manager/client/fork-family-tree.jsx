@@ -69,7 +69,6 @@ function lookupWarmFamily(sid) {
     return {
       data: patchClientTreeCurrent(warmCache.data, sid),
       expandedIds: warmCache.expandedIds,
-      exact: warmCache.sessionId === sid,
     }
   }
   for (const [rootId, entry] of warmFamilyLru.entries()) {
@@ -79,7 +78,6 @@ function lookupWarmFamily(sid) {
       return {
         data: patchClientTreeCurrent(entry.data, sid),
         expandedIds: entry.expandedIds,
-        exact: false,
       }
     }
   }
@@ -315,7 +313,8 @@ export function segmentBranchTurns(sessionId, ownTurns, forkTurnsSet, foldThresh
     if (run.length >= foldThreshold) {
       segments.push({
         kind: 'fold',
-        id: `${sessionId}:${run[0].turn}-${run[run.length - 1].turn}`,
+        // A growing deck keeps its expansion and page selection.
+        id: `${sessionId}:fold-${run[0].turn}`,
         firstTurn: run[0].turn,
         lastTurn: run[run.length - 1].turn,
         turns: run,
@@ -1260,8 +1259,18 @@ function aggregateFoldMeta(turns) {
   return { rawTotal, autoTurns, editedTurns, pills }
 }
 
-function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
-  const initialWarm = lookupWarmFamily(sessionId)
+export function watchTreeTurns(source, refresh) {
+  if (!source?.subscribe) return
+  return source.subscribe(() => {
+    const change = source.getSnapshot().change
+    if (change?.kind === 'replace' || (change?.kind === 'append' && change.entries.some(({ event }) =>
+      event.type === 'turn/start' || event.type === 'user/message' || event.type === 'turn/end'
+    ))) refresh()
+  })
+}
+
+function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSource }) {
+  const [initialWarm] = useState(() => lookupWarmFamily(sessionId))
   const [data, setData] = useState(() => (initialWarm ? initialWarm.data : null))
   const [loading, setLoading] = useState(() => !initialWarm)
   const [error, setError] = useState(null)
@@ -1445,15 +1454,23 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
     }
   }
 
-  const fetchTree = useCallback(async (sid, signal) => {
-    if (!sid) return
+  const [turnPending, setTurnPending] = useState(false)
+  const requestRef = useRef(null)
+  const refreshTimer = useRef(null)
+  const fetchTree = useCallback(async () => {
+    clearTimeout(refreshTimer.current)
+    refreshTimer.current = null
+    requestRef.current?.abort()
+    const controller = new AbortController()
+    requestRef.current = controller
+    const { signal } = controller
     setLoading(true)
     setError(null)
     try {
       const res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ sessionId: sid }),
+        body: JSON.stringify({ sessionId }),
         signal,
       })
       const json = await res.json().catch(() => null)
@@ -1463,58 +1480,47 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
         return
       }
       setData(json)
-      storeWarmFamily(sid, json, new Set())
+      setTurnPending(false)
     } catch (err) {
       if (signal?.aborted) return
       setError(String(err?.message || err || '加载分支树失败'))
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
-  }, [])
+  }, [sessionId])
+
+  // Revalidate even an exact cache hit: turns can arrive while this tab is hidden.
+  useEffect(() => {
+    fetchTree()
+    return () => {
+      clearTimeout(refreshTimer.current)
+      refreshTimer.current = null
+      requestRef.current?.abort()
+    }
+  }, [fetchTree])
 
   useEffect(() => {
-    if (!sessionId) {
-      setData(null)
-      setLoading(false)
-      return undefined
-    }
-    const warm = lookupWarmFamily(sessionId)
-    if (warm && warm.data) {
-      setData(warm.data)
-      setExpandedIds(new Set(warm.expandedIds || []))
-      setLoading(false)
-      if (!warm.exact) {
-        // Revalidate silently in the background when jumping to a sibling branch.
-        const ctrl = new AbortController()
-        fetch(API_URL, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({ sessionId }),
-          signal: ctrl.signal,
-        })
-          .then((r) => r.ok ? r.json() : null)
-          .then((json) => {
-            if (!ctrl.signal.aborted && json && !json.error) {
-              setData(json)
-              storeWarmFamily(sessionId, json, warm.expandedIds || new Set())
-            }
-          })
-          .catch(() => {})
-        return () => ctrl.abort()
-      }
-      return undefined
-    }
-    const ctrl = new AbortController()
-    setExpandedIds(new Set())
-    setCollapsedForkIds(new Set())
-    setSelected(null)
-    setMenu(null)
-    setEditPopover(null)
-    setRenameForm(null)
-    setNotice(null)
-    fetchTree(sessionId, ctrl.signal)
-    return () => ctrl.abort()
-  }, [sessionId, fetchTree])
+    if (data) storeWarmFamily(sessionId, data, expandedIds)
+  }, [sessionId, data, expandedIds])
+
+  const scheduleRefresh = useCallback(() => {
+    requestRef.current?.abort()
+    if (refreshTimer.current === null) refreshTimer.current = setTimeout(fetchTree, 80)
+  }, [fetchTree])
+  useEffect(() => watchTreeTurns(eventSource, () => {
+    setTurnPending(true)
+    scheduleRefresh()
+  }), [eventSource, scheduleRefresh])
+
+  // Queued turns can arrive without an idle interval. Other branches only
+  // expose their running transitions to this view.
+  const memberIds = useMemo(() => collectTreeMemberIds(data?.root, new Set([sessionId])), [data, sessionId])
+  const runningKey = [...memberIds].filter(id => liveRunningIds?.has(id)).join(',')
+  const previousRunning = useRef(runningKey)
+  useEffect(() => {
+    if (previousRunning.current !== runningKey) scheduleRefresh()
+    previousRunning.current = runningKey
+  }, [runningKey, scheduleRefresh])
 
   const layout = useMemo(
     () => computeHorizontalLayout(data?.root || null, expandedIds, collapsedForkIds),
@@ -1597,23 +1603,12 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
       const next = new Set(prev)
       if (next.has(foldId)) next.delete(foldId)
       else next.add(foldId)
-      if (warmCache && warmCache.sessionId === sessionId) {
-        warmCache.expandedIds = new Set(next)
-      }
       return next
     })
-  }, [sessionId])
+  }, [])
 
-  const expandAll = useCallback(() => {
-    const next = new Set(layout.foldIds)
-    setExpandedIds(next)
-    if (warmCache && warmCache.sessionId === sessionId) warmCache.expandedIds = new Set(next)
-  }, [layout.foldIds, sessionId])
-
-  const collapseAll = useCallback(() => {
-    setExpandedIds(new Set())
-    if (warmCache && warmCache.sessionId === sessionId) warmCache.expandedIds = new Set()
-  }, [sessionId])
+  const expandAll = useCallback(() => setExpandedIds(new Set(layout.foldIds)), [layout.foldIds])
+  const collapseAll = useCallback(() => setExpandedIds(new Set()), [])
 
   const focusCurrent = useCallback(() => {
     const vp = viewportRef.current
@@ -1689,10 +1684,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
             type="button"
             className="dswb-fft-btn"
             disabled={loading}
-            onClick={() => {
-              warmCache = null
-              fetchTree(sessionId)
-            }}
+            onClick={fetchTree}
           >
             刷新
           </button>
@@ -1701,10 +1693,10 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
 
       {loading && !data ? (
         <div className="dswb-fft-empty">正在构建 Fork 家族树…</div>
-      ) : error ? (
+      ) : error && !data ? (
         <div className="dswb-fft-empty">
           <span>{error}</span>
-          <button type="button" className="dswb-fft-btn primary" onClick={() => fetchTree(sessionId)}>重试</button>
+          <button type="button" className="dswb-fft-btn primary" onClick={fetchTree}>重试</button>
         </div>
       ) : !data?.root ? (
         <div className="dswb-fft-empty">暂未找到当前会话的轮次或分支记录</div>
@@ -1844,7 +1836,11 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
             </svg>
 
             {layout.items.map((item) => {
-              const nodeWorking = Boolean(item.node && !item.node.virtual && (item.node.isRunning || liveRunningIds?.has?.(item.node.id)))
+              const nodeWorking = Boolean(item.node && !item.node.virtual && (liveRunningIds?.has(item.node.id) ?? item.node.isRunning))
+              // A running signal can precede the new turn. Never pulse the old
+              // tail while waiting for the corresponding running snapshot.
+              const tailWorking = nodeWorking && item.isLastSegment && item.node.isRunning
+                && !(turnPending && item.node.isCurrent)
               const styleVars = {
                 left: item.x,
                 top: item.y,
@@ -1906,7 +1902,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
                     <div
                       role="button"
                       tabIndex={0}
-                      className={`dswb-fft-fork-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}${nodeWorking && item.isLastSegment ? ' is-working' : ''}`}
+                      className={`dswb-fft-fork-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}${tailWorking ? ' is-working' : ''}`}
                       {...turnMenuProps(item.node, [item.seg.turn])}
                       title={`T${item.seg.turn.turn}（${item.fanout} 分支分叉点）：${item.seg.turn.preview}`}
                       onClick={() => setSelected({ kind: 'turn', id: item.id, turn: item.seg.turn, node: item.node, fanout: item.fanout })}
@@ -1921,6 +1917,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
                     >
                       <span className="dswb-fft-fork-top">
                         <span className="dswb-fft-fork-turn">T{item.seg.turn.turn}</span>
+                        {tailWorking && <span className="dswb-fft-working-dot" title="当前正在工作中" />}
                         {renderTurnBadges(item.node, item.seg.turn)}
                         {item.fanout > 0 && (
                           <button
@@ -1952,7 +1949,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
                     <div
                       role="button"
                       tabIndex={0}
-                      className={`dswb-fft-turn-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}${nodeWorking && item.isLastSegment ? ' is-working' : ''}`}
+                      className={`dswb-fft-turn-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}${tailWorking ? ' is-working' : ''}`}
                       {...turnMenuProps(item.node, [item.seg.turn])}
                       onDoubleClick={() => openSession(item.node, item.seg.turn)}
                       title={`T${item.seg.turn.turn}：${item.seg.turn.preview}`}
@@ -1967,7 +1964,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
                     >
                       <span className="dswb-fft-turn-head">
                         <span>T{item.seg.turn.turn}</span>
-                        {nodeWorking && item.isLastSegment && <span className="dswb-fft-working-dot" title="当前正在工作中" />}
+                        {tailWorking && <span className="dswb-fft-working-dot" title="当前正在工作中" />}
                         {renderTurnBadges(item.node, item.seg.turn)}
                       </span>
                       <span className="dswb-fft-turn-prev">{item.seg.turn.preview}</span>
@@ -1986,7 +1983,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
                   <div key={item.id} className="dswb-fft-node dswb-fft-deck" style={styleVars}>
                     <button
                       type="button"
-                      className={`dswb-fft-stack${nodeWorking && item.isLastSegment ? ' is-working' : ''}`}
+                      className={`dswb-fft-stack${tailWorking ? ' is-working' : ''}`}
                       {...turnMenuProps(item.node, item.seg.turns)}
                       aria-expanded="false"
                       title={`点击展开 T${item.seg.firstTurn}–T${item.seg.lastTurn}${foldSummary}，右键选择轮次跳转`}
@@ -2017,9 +2014,10 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
 
               if (item.kind === 'expanded') {
                 const total = item.seg.turns.length
-                const page = pages[item.id] || 0
+                const lastPage = Math.floor((total - 1) / PAGE_SIZE)
+                const page = Math.min(pages[item.id] ?? (item.isLastSegment ? lastPage : 0), lastPage)
                 const start = page * PAGE_SIZE
-                const changePage = next => setPages(prev => ({ ...prev, [item.id]: next }))
+                const changePage = next => setPages(prev => ({ ...prev, [item.id]: item.isLastSegment && next === lastPage ? undefined : next }))
                 return (
                   <div key={item.id} className="dswb-fft-node" style={styleVars}>
                     <div className="dswb-fft-expanded">
@@ -2044,7 +2042,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
                         const cardId = `${item.id}:t${t.turn}`
                         const isSel = selected?.kind === 'turn' && selected.id === cardId
                         const hasEdit = Boolean(t.editHistory?.totalVersions >= 2)
-                        const isVeryLast = nodeWorking && item.isLastSegment && (start + idx === total - 1)
+                        const isVeryLast = tailWorking && (start + idx === total - 1)
                         return (
                           <div
                             key={cardId}
@@ -2069,6 +2067,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
                             >
                               <span className="dswb-fft-turn-head">
                                 <span>T{t.turn}</span>
+                                {isVeryLast && <span className="dswb-fft-working-dot" title="当前正在工作中" />}
                                 {renderTurnBadges(item.node, t)}
                               </span>
                               <span className="dswb-fft-turn-prev">{t.preview}</span>
@@ -2087,6 +2086,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
           </div>
         </div>
         <BranchMap layout={layout} viewportRef={viewportRef} zoom={zoom} />
+        {error && <div className="dswb-fft-toast is-error" role="alert">{error}</div>}
         {notice && (
           <div
             className={`dswb-fft-toast ${notice.kind === 'error' ? 'is-error' : 'is-success'}`}
@@ -2212,7 +2212,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
  */
 function collectLiveRunningIds(byId, statusMap) {
   const next = new Set()
-  if (!byId || typeof byId !== 'object') return next
+  if (!byId || typeof byId !== 'object') return null
   const resolveRoot = (session) => {
     let cur = session.parentId
     const seen = new Set([session.id])
@@ -2284,6 +2284,7 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
       return ''
     }
     const sid = resolveSid()
+    const eventSource = ctx.get?.('sessions')?.binding?.(sid)?.eventSource
 
     useEffect(() => {
       if (deps.pendingFor?.(sid)) switchToChatTab(hostRef.current, props.openView)
@@ -2306,7 +2307,7 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
     // overhead while hidden AND avoids the 0px height deadlock before styles mount.
     return (
       <div ref={hostRef} className="dswb-fft-host" style={{ width: '100%', height: '100%', minHeight: 240 }}>
-        {sid ? <ForkFamilyTreeCanvas key={sid} sessionId={sid} openSession={openSession} liveRunningIds={liveRunningIds} /> : null}
+        {sid ? <ForkFamilyTreeCanvas key={sid} sessionId={sid} openSession={openSession} liveRunningIds={liveRunningIds} eventSource={eventSource} /> : null}
       </div>
     )
   }

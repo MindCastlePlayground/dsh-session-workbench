@@ -5,7 +5,42 @@ import { createReactHarness } from './helpers/dsh-ui-harness.mjs'
 const reactHarness = createReactHarness()
 reactHarness.installGlobals()
 
-const { computeHorizontalLayout } = await import('../src/manager/client/fork-family-tree.jsx')
+const { computeHorizontalLayout, watchTreeTurns } = await import('../src/manager/client/fork-family-tree.jsx')
+
+test('tree tracks queued turns and reconnects without refreshing on streaming text or loading history', () => {
+  let listener, change
+  let count = 0
+  const unsubscribe = watchTreeTurns({
+    getSnapshot: () => ({ change }),
+    subscribe(fn) { listener = fn; return () => { listener = null } },
+  }, () => count++)
+  function publish(kind, ...types) {
+    change = { kind, entries: types.map(type => ({ event: { type } })) }
+    listener?.()
+  }
+  publish('prepend', 'turn/start')
+  publish('append', 'assistant/live-chunk')
+  publish('settle-assistant')
+  assert.equal(count, 0)
+  publish('append', 'turn/start', 'user/message')
+  publish('append', 'user/message')
+  publish('append', 'turn/end', 'turn/start')
+  publish('replace')
+  assert.equal(count, 4)
+  unsubscribe()
+  publish('append', 'turn/start')
+  assert.equal(count, 4)
+})
+
+test('expanded deck stays open and only the appended turn is last', () => {
+  const root = { id: 'root', ownTurns: [1, 2, 3].map(turn => ({ turn })), children: [] }
+  const expanded = new Set(computeHorizontalLayout(root, new Set()).foldIds)
+  root.ownTurns.push({ turn: 4 })
+  const tail = computeHorizontalLayout(root, expanded).items.at(-1)
+  assert.equal(tail.kind, 'expanded')
+  assert.equal(tail.isLastSegment, true)
+  assert.equal(tail.seg.lastTurn, 4)
+})
 
 test('computeHorizontalLayout groups single-turn multi-branch forks with crossing-free metro rails and collapse support', () => {
   const root = {
@@ -63,7 +98,8 @@ test('computeHorizontalLayout groups single-turn multi-branch forks with crossin
 
 test('long unfolded ranges are bounded and collapsed descendants skip layout', () => {
   const root = { id: 'r', ownTurns: Array.from({ length: 5000 }, (_, i) => ({ turn: i + 1 })), children: [] }
-  const layout = computeHorizontalLayout(root, new Set(['r:1-5000']))
+  const layout = computeHorizontalLayout(root, new Set(computeHorizontalLayout(root, new Set()).foldIds))
+  assert.equal(layout.items.at(-1).kind, 'expanded')
   assert.ok(layout.width < 1000)
   assert.equal(layout.items.at(-1).seg.turns.at(-1).turn, 5000)
   root.children.push({ id: 'hidden', forkTurn: 1, get ownTurns() { throw new Error('hidden branch traversed') } })

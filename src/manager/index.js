@@ -2906,14 +2906,18 @@ export function apply(ctx) {
         || s.status?.running === true
         || agent?.running === true
         || agent?.busy === true
+        || agent?.status === 'running'
         || agent?.state === 'running'
       if (!running) continue
-      if (s.header.origin === 'subagent') {
-        const parent = typeof s.header.parentSession === 'string' ? s.header.parentSession : null
-        if (parent) liveRunningSet.add(parent)
-      } else {
-        liveRunningSet.add(sidStr)
+      let root = sidStr
+      let header = s.header
+      const seen = new Set([root])
+      while (header?.origin === 'subagent' && header.parentSession && !seen.has(header.parentSession)) {
+        root = String(header.parentSession)
+        seen.add(root)
+        header = live.get?.(root)?.header
       }
+      liveRunningSet.add(root)
     }
 
     const memberFpOf = (id) => {
