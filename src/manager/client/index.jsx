@@ -2327,10 +2327,11 @@ function SessionPanel({ workspacesSvc, close }) {
         if (moveMode === 'new') {
           postJSON('/archived-sessions/workspaces', {}).then((works) => setWorkspaces((works && works.items) || [])).catch(() => {})
         }
-        dsmRefreshClientWorkspaces()
-        if (r && r.releasedLiveAgent && activeBeforeMove && String(activeBeforeMove) === String(it.sessionId)) {
-          setTimeout(() => { dsmOpenSessionById(String(it.sessionId)).catch(() => {}) }, 80)
-        }
+        void dsmRebindRelocatedSession(String(it.sessionId), {
+          workspaceId: r?.workspaceId || null,
+          wasActive: Boolean(activeBeforeMove && String(activeBeforeMove) === String(it.sessionId)),
+          releasedLiveAgent: Boolean(r && r.releasedLiveAgent),
+        })
       })
       .catch((e) => {
         setBusy(null)
@@ -2427,10 +2428,11 @@ function SessionPanel({ workspacesSvc, close }) {
         if (queued.length) {
           postJSON('/archived-sessions/pending-moves', {}).then((q) => setPendingQueue((q && q.items) || [])).catch(() => {})
         }
-        dsmRefreshClientWorkspaces()
-        if (activeBeforeMove && Array.isArray(r?.releasedSessionIds) && r.releasedSessionIds.includes(String(activeBeforeMove))) {
-          setTimeout(() => { dsmOpenSessionById(String(activeBeforeMove)).catch(() => {}) }, 80)
-        }
+        void dsmRebindRelocatedSession(activeBeforeMove ? String(activeBeforeMove) : '', {
+          workspaceId: r?.workspaceId || null,
+          wasActive: Boolean(activeBeforeMove && ids.includes(String(activeBeforeMove))),
+          releasedLiveAgent: Boolean(activeBeforeMove && Array.isArray(r?.releasedSessionIds) && r.releasedSessionIds.includes(String(activeBeforeMove))),
+        })
         refresh()
       })
       .catch((e) => {
@@ -4050,15 +4052,104 @@ function dsmShowFloatingToast(msg, kind, action) {
   document.body.appendChild(t)
 }
 
+function dsmRefreshClientSessions() {
+  try {
+    if (!dsmClientCtx || typeof dsmClientCtx.get !== 'function') return Promise.resolve()
+    const svc = dsmClientCtx.get('sessions')
+    if (!svc) return Promise.resolve()
+    if (typeof svc.refresh === 'function') return Promise.resolve(svc.refresh()).catch(() => {})
+    if (svc.list && typeof svc.list.refresh === 'function') return Promise.resolve(svc.list.refresh()).catch(() => {})
+  } catch (e) { /* best-effort client sessions refresh */ }
+  return Promise.resolve()
+}
+
 function dsmRefreshClientWorkspaces() {
   try {
-    if (!dsmClientCtx || typeof dsmClientCtx.get !== 'function') return
+    if (!dsmClientCtx || typeof dsmClientCtx.get !== 'function') return Promise.resolve()
     const ws = dsmClientCtx.get('workspaces')
-    if (!ws) return
-    if (typeof ws.refresh === 'function') ws.refresh()
-    else if (ws.list && typeof ws.list.refresh === 'function') ws.list.refresh()
-    else if (typeof ws.reload === 'function') ws.reload()
+    if (!ws) return Promise.resolve()
+    if (typeof ws.refresh === 'function') return Promise.resolve(ws.refresh()).catch(() => {})
+    if (ws.list && typeof ws.list.refresh === 'function') return Promise.resolve(ws.list.refresh()).catch(() => {})
+    if (typeof ws.reload === 'function') return Promise.resolve(ws.reload()).catch(() => {})
   } catch (e) { /* best-effort client workspace refresh */ }
+  return Promise.resolve()
+}
+
+export async function rebindRelocatedSessionInClient(ctx, sessionId, { workspaceId = null, wasActive = false, releasedLiveAgent = false } = {}) {
+  const sid = String(sessionId || '')
+  const refreshSessions = () => {
+    try {
+      const svc = ctx && typeof ctx.get === 'function' ? ctx.get('sessions') : null
+      if (!svc) return Promise.resolve()
+      if (typeof svc.refresh === 'function') return Promise.resolve(svc.refresh()).catch(() => {})
+      if (svc.list && typeof svc.list.refresh === 'function') return Promise.resolve(svc.list.refresh()).catch(() => {})
+    } catch (e) { /* ignore */ }
+    return Promise.resolve()
+  }
+  const refreshWorkspaces = () => {
+    try {
+      const ws = ctx && typeof ctx.get === 'function' ? ctx.get('workspaces') : null
+      if (!ws) return Promise.resolve()
+      if (typeof ws.refresh === 'function') return Promise.resolve(ws.refresh()).catch(() => {})
+      if (ws.list && typeof ws.list.refresh === 'function') return Promise.resolve(ws.list.refresh()).catch(() => {})
+      if (typeof ws.reload === 'function') return Promise.resolve(ws.reload()).catch(() => {})
+    } catch (e) { /* ignore */ }
+    return Promise.resolve()
+  }
+  await Promise.all([refreshSessions(), refreshWorkspaces()])
+  if (!sid || !wasActive || !ctx || typeof ctx.get !== 'function') return false
+
+  const sessions = ctx.get('sessions')
+  const hasLiveBinding = Boolean(
+    sessions
+    && typeof sessions.binding === 'function'
+    && sessions.binding(sid)?.session,
+  )
+  // Patched hosts with in-place relocation keep the live binding intact; avoid
+  // an unnecessary view bounce when the client binding is still alive.
+  if (!releasedLiveAgent && hasLiveBinding) return false
+
+  const ui = ctx.get('uiWorkspace')
+  const snap = ui?.selection && typeof ui.selection.getSnapshot === 'function' ? ui.selection.getSnapshot() : null
+  const currentSelected = snap && snap.sessionId != null
+    ? String(snap.sessionId)
+    : (ui?.mainReference?.sessionId != null ? String(ui.mainReference.sessionId) : null)
+
+  // Calling openSession(sid) while sid is already selected is a no-op in
+  // uiWorkspace and will not re-retain the session binding or projections
+  // dropped by api-session/removed. Briefly bouncing selection to the target
+  // workspace forces a clean remount & re-retain of sid.
+  if (
+    ui
+    && typeof ui.openSession === 'function'
+    && currentSelected === sid
+    && workspaceId
+    && typeof ui.openWorkspace === 'function'
+  ) {
+    try {
+      await ui.openWorkspace(workspaceId)
+      await new Promise((r) => setTimeout(r, 0))
+      await ui.openSession(sid)
+      return true
+    } catch (e) { /* fall through to direct open */ }
+  }
+  if (ui && typeof ui.openSession === 'function') {
+    try {
+      await ui.openSession(sid)
+      return true
+    } catch (e) { /* ignore */ }
+  }
+  if (sessions && typeof sessions.open === 'function') {
+    try {
+      await sessions.open(sid)
+      return true
+    } catch (e) { /* ignore */ }
+  }
+  return false
+}
+
+function dsmRebindRelocatedSession(sessionId, opts) {
+  return rebindRelocatedSessionInClient(dsmClientCtx, sessionId, opts).catch(() => false)
 }
 
 // 侧栏统一立即移动入口（菜单 / 拖拽共用）：无重启文案、无排队成功；仅 DSM_SESSION_RUNNING 提供「停止并移动」。
@@ -4080,12 +4171,13 @@ async function dsmRunSidebarMove({ sessionId, targetPath, targetLabel, stopRunni
     if (typeof onSuccess === 'function') {
       try { await onSuccess(result) } catch (e) {}
     }
-    dsmRefreshClientWorkspaces()
+    await dsmRebindRelocatedSession(sid, {
+      workspaceId: result?.workspaceId || null,
+      wasActive,
+      releasedLiveAgent: Boolean(result && result.releasedLiveAgent),
+    })
     await dsmLoadTrashIds().catch(() => {})
     dsmShowFloatingToast(outcome.text, outcome.kind)
-    if (result && result.moved && result.releasedLiveAgent && wasActive) {
-      setTimeout(() => { dsmOpenSessionById(sid).catch(() => {}) }, 80)
-    }
     return result
   } catch (err) {
     const classified = classifyMoveError(err)

@@ -4,6 +4,7 @@ import { PRESET_ORDER, resolvePermissionSegments } from './model.js'
 export { PRESET_ORDER, resolvePermissionSegments }
 export const PERMISSION_SLOT = 'conversation.input.permission'
 export const PERMISSION_ENTRY_ID = 'dswb-permission-segmented'
+export const PERMISSION_PRIORITY = -10
 const STYLE_ID = 'dswb-permission-segmented-css'
 
 const SEGMENTED_CSS = `
@@ -157,10 +158,26 @@ export function apply(ctx) {
   ctx.effect(() => () => catalog.dispose(), 'dswb: permission catalog mirror')
 
   const select = async (sessionId, preset) => {
+    const commandText = `/permission ${preset}`
     const live = ctx.sessions?.binding?.(sessionId)?.session
-    if (!live || typeof live.command !== 'function') return false
-    const result = await live.command(`/permission ${preset}`)
-    return Boolean(result && result.ok)
+    if (live && typeof live.command === 'function') {
+      const result = await live.command(commandText)
+      return Boolean(result && result.ok)
+    }
+    if (ctx.sessions && typeof ctx.sessions.using === 'function') {
+      const result = await ctx.sessions.using(
+        sessionId,
+        { source: 'workspaceOperation' },
+        (ref) => ref?.binding?.session?.command?.(commandText),
+      )
+      return Boolean(result && result.ok)
+    }
+    const remoteCommands = typeof ctx.get === 'function' ? ctx.get('remote.commands') : null
+    if (remoteCommands && typeof remoteCommands.execute === 'function') {
+      const result = await remoteCommands.execute(sessionId, '/permission', [preset])
+      return Boolean(result && result.ok)
+    }
+    return false
   }
 
   ctx.effect(
@@ -169,6 +186,7 @@ export function apply(ctx) {
         {
           name: PERMISSION_SLOT,
           id: PERMISSION_ENTRY_ID,
+          priority: PERMISSION_PRIORITY,
           order: -10,
           inject: (sessionId) => ({
             sessionId,

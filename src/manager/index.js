@@ -1553,11 +1553,33 @@ export function apply(ctx) {
       metaCache.invalidate(sid)
       if (result?.moved) {
         moveRevision += 1
+        const sc = ctx.get('sessionController')
+        const list = sc?.listState
+        let reboundLiveSession = false
+        // When a live Agent/Session had to be disposed to release the write lease
+        // (hosts without AgentRegistry.withSessionRelocation), resume it at the
+        // new cwd so host projections (title, permissions, model) and live summary
+        // are restored immediately instead of leaving the open session cold.
+        if (result.releasedLiveAgent && typeof sc?.resolveAgent === 'function') {
+          try {
+            const resolved = await sc.resolveAgent(sid)
+            if (resolved?.error) throw resolved.error
+            const resumedSession = resolved?.agent?.session ?? ctx.get('sessions')?.get?.(sid)
+            if (resumedSession) {
+              reboundLiveSession = true
+              result.reboundLiveSession = true
+              if (typeof list?.summaryFor === 'function') {
+                ctx.emit('api-session/added', list.summaryFor(resumedSession))
+              }
+            }
+          } catch (error) {
+            ctx.logger?.warn?.('Could not resume relocated session ' + sid + ': ' + error)
+          }
+        }
         // Disposing a live Session removes its row from the host's list feed.
         // The persistence-only move publishes no creation event. Send the updated
-        // summary through that same feed without reopening the Session or its Agent.
-        const list = ctx.get('sessionController')?.listState
-        if (typeof list?.summarizeCold === 'function' && typeof sq.observeSession === 'function') {
+        // summary through that same feed when no live Session was resumed above.
+        if (!reboundLiveSession && typeof list?.summarizeCold === 'function' && typeof sq.observeSession === 'function') {
           try {
             const observation = await sq.observeSession(sid)
             try {
@@ -4015,12 +4037,14 @@ export function apply(ctx) {
           let already = 0
           const failed = []
           const releasedSessionIds = []
+          let targetWorkspaceId = null
           for (const sid of ids) {
             try {
               const r = await moveNow(sid, target, { stopRunning: body.stopRunning === true })
               moved++
               if (r.already) already++
               if (r.releasedLiveAgent) releasedSessionIds.push(sid)
+              if (!targetWorkspaceId && r.workspaceId) targetWorkspaceId = r.workspaceId
             } catch (e) {
               const err = e && e.code ? { sessionId: sid, error: String((e && e.message) || e), code: e.code } : { sessionId: sid, error: String((e && e.message) || e) }
               failed.push(err)
@@ -4032,6 +4056,7 @@ export function apply(ctx) {
             moved,
             already,
             failed,
+            ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
             ...(releasedSessionIds.length > 0 ? { releasedSessionIds } : {}),
           })
         } catch (e) {

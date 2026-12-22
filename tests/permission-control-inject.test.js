@@ -87,13 +87,69 @@ test('permission-control declares remote.permissionPresets in inject and works u
 
   assert.equal(catalogCalls, 1)
   assert.ok(eventHandlers.has('permission-presets/catalog-changed'))
-  assert.ok(
-    baseCtx.slots.getAll(permissionControl.PERMISSION_SLOT).some(
-      (entry) => entry.id === permissionControl.PERMISSION_ENTRY_ID,
-    ),
-  )
+  const registeredEntry = baseCtx.slots
+    .getAll(permissionControl.PERMISSION_SLOT)
+    .find((entry) => entry.id === permissionControl.PERMISSION_ENTRY_ID)
+  assert.ok(registeredEntry)
+  assert.equal(registeredEntry.priority, permissionControl.PERMISSION_PRIORITY)
+  assert.ok(registeredEntry.priority < 0, 'single slot priority must be < 0 to shadow priority 0 without colliding')
 
   // Triggering catalog-changed refreshes via remote.permissionPresets.catalog again.
   eventHandlers.get('permission-presets/catalog-changed')()
   assert.equal(catalogCalls, 2)
+})
+
+test('permission-control shadows built-in priority 0 registration on single slot without collision (issue #12)', () => {
+  const dom = createFakeDomEnv()
+  const restore = dom.install()
+  try {
+    const registrations = []
+    const effects = []
+    const singleSlotCtx = {
+      slots: {
+        inject(_name, fn) {
+          return fn()
+        },
+        register(meta, component) {
+          const priority = meta.priority ?? 0
+          if (registrations.some((r) => r.name === meta.name && r.priority === priority)) {
+            throw new Error(
+              `single slot "${meta.name}" already has a registration at priority ${priority} — register at a different priority to shadow it (lowest renders)`,
+            )
+          }
+          const entry = { ...meta, priority, component }
+          registrations.push(entry)
+          return () => {
+            const idx = registrations.indexOf(entry)
+            if (idx >= 0) registrations.splice(idx, 1)
+          }
+        },
+      },
+      remote: {
+        $on: () => () => {},
+        permissionPresets: { catalog: async () => ({ ok: true, value: { options: [] } }) },
+      },
+      sessions: { binding: () => null },
+      effect(fn) {
+        const dispose = fn()
+        if (typeof dispose === 'function') effects.push(dispose)
+      },
+    }
+
+    // Order A: workbench registers first, then built-in @deepseek-ai/dsh-client-ui-permission-presets registers at default priority 0.
+    assert.doesNotThrow(() => permissionControl.apply(singleSlotCtx))
+    assert.doesNotThrow(() => {
+      singleSlotCtx.slots.register({ name: permissionControl.PERMISSION_SLOT }, () => null)
+    })
+
+    // Lowest priority renders: workbench (-10) shadows built-in (0).
+    const sorted = [...registrations].sort((a, b) => a.priority - b.priority)
+    assert.equal(sorted[0].id, permissionControl.PERMISSION_ENTRY_ID)
+    assert.equal(sorted[0].priority, -10)
+    assert.equal(sorted[1].priority, 0)
+
+    for (const d of effects.reverse()) d()
+  } finally {
+    restore()
+  }
 })
