@@ -134,7 +134,7 @@ function createCatalogMirror(ctx) {
   }
 }
 
-export const inject = ['slots', 'remote', 'sessions']
+export const inject = ['slots', 'remote', 'remote.permissionPresets', 'sessions']
 
 export function apply(ctx) {
   if (!ctx?.slots?.inject || !ctx?.slots?.register) return

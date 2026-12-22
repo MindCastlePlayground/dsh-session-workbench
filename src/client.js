@@ -11,7 +11,7 @@ import { apply as applyPermissionControl, inject as permissionControlServices } 
 import { applyPerfClient } from './perf/client.js'
 
 const search = createSearchClient(React)
-export const inject = [...new Set([...managerServices, ...search.inject, ...workspaceStatusServices, ...messageEditServices, ...diagramsServices, ...sessionImageExportServices, ...inputHistoryServices, ...permissionControlServices])]
+export const inject = [...new Set([...managerServices, ...search.inject, ...workspaceStatusServices, ...messageEditServices, ...diagramsServices, ...sessionImageExportServices, ...inputHistoryServices])]
 
 export function apply(ctx) {
   applyPerfClient(ctx)
@@ -22,6 +22,6 @@ export function apply(ctx) {
   applyDiagrams(ctx)
   applySessionImageExport(ctx)
   applyInputHistory(ctx)
-  applyPermissionControl(ctx)
+  ctx.inject(permissionControlServices, applyPermissionControl)
   ctx.inject(['slots', 'remote', 'remote.commands', 'sessions'], applyCompactionClient)
 }
