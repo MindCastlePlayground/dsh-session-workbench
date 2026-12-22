@@ -54,13 +54,14 @@ export function contextPins(db) {
   }
 }
 
-export function registerContextTools(ctx, pins, projection = {}, summarizeRange, rangeRoute) {
+export function registerContextTools(ctx, pins, projection = {}, summarizeRange, rangeRoute, isEnabled = () => true) {
   let supported = false
   // The prompt registry is shared by agents. Resolve each session at request time.
   ctx.inject(['systemPrompt'], scope => {
     if (typeof scope.systemPrompt.context !== 'function') return
     scope.systemPrompt.context({
-      name: 'dswb-pinned-messages', order: 500, interpolate: false, required: true, text: pins.render,
+      name: 'dswb-pinned-messages', order: 500, interpolate: false, required: true,
+      text: target => (isEnabled() ? pins.render(target) : ''),
     })
     supported = true
     scope.effect(() => () => { supported = false })
@@ -94,6 +95,7 @@ export function registerContextTools(ctx, pins, projection = {}, summarizeRange,
         if (typeof body.commandId !== 'string' || !body.commandId) invalid('缺少压缩命令编号')
         return send(200, { issue: compactionIssue(session.snapshotEvents(), body.commandId) })
       }
+      if (!isEnabled()) invalid('压缩扩展功能（Beta）未开启', 409)
       if (['trajectory', 'trajectory-detail', 'trajectory-preview', 'emergency', 'partial'].includes(action)) {
         const result = await trajectoryRequest(ctx, session, projection, body, summarizeRange)
         if (action === 'trajectory' && rangeRoute) {

@@ -39,9 +39,17 @@ function compactPreview(raw, maxLen = MAX_PREVIEW_LEN) {
   return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s
 }
 
-function isGoalUserMessage(msg) {
+function classifyAutoSourceKind(msg) {
   const src = msg && typeof msg === 'object' ? msg.source : null
-  return Boolean(src && typeof src === 'object' && src.kind === 'goal')
+  if (!src || typeof src !== 'object') return null
+  if (src.kind === 'user' && src.form !== 'instructions') return null
+  const kind = typeof src.kind === 'string' ? src.kind.toLowerCase() : ''
+  if (kind === 'goal' || kind.startsWith('goal/')) return 'goal'
+  if (kind === 'tool-jobs' || kind === 'job' || kind === 'background-job' || kind.startsWith('job/') || kind.startsWith('job-')) return 'job'
+  if (kind === 'subagent' || kind.startsWith('subagent/') || kind.startsWith('subagent-') || kind === 'agent-wake') return 'subagent'
+  if (kind === 'schedule' || kind === 'scheduled' || kind === 'cron' || kind === 'timer') return 'schedule'
+  if (src.form === 'instructions' || kind) return 'auto'
+  return null
 }
 
 /**
@@ -140,7 +148,7 @@ export function extractSessionTurns(events) {
   let pendingUserMessageId = null
   let pendingUserSeq = null
   let pendingUserTs = null
-  let pendingIsGoal = false
+  let pendingAutoKind = null
   let autoRawTurn = 0
 
   const flushCurrent = (endSeq) => {
@@ -160,11 +168,14 @@ export function extractSessionTurns(events) {
     const ts = Number.isFinite(ev.time) ? ev.time : (Number.isFinite(ev.timestamp) ? ev.timestamp : (Number.isFinite(ev.ts) ? ev.ts : null))
 
     if (ev.type === 'user/message') {
-      if (isGoalUserMessage(ev.data)) {
+      const autoKind = classifyAutoSourceKind(ev.data)
+      if (autoKind) {
         if (current) {
-          if (!current.hasRealUser) current.isGoalTurn = true
-        } else {
-          pendingIsGoal = true
+          if (!current.hasRealUser && (!current.autoKind || current.autoKind === 'auto')) {
+            current.autoKind = autoKind
+          }
+        } else if (!pendingAutoKind || pendingAutoKind === 'auto') {
+          pendingAutoKind = autoKind
         }
       } else if (!isInjectedUserMessage(ev.data)) {
         const text = compactPreview(extractTextFromContent(ev.data?.content))
@@ -175,13 +186,13 @@ export function extractSessionTurns(events) {
           if (!current.preview) current.preview = text
           if (!current.messageId) current.messageId = messageId
           current.hasRealUser = true
-          current.isGoalTurn = false
+          current.autoKind = null
         } else if (text || messageId) {
           pendingUserText = text
           pendingUserMessageId = messageId
           pendingUserSeq = seq
           pendingUserTs = ts
-          pendingIsGoal = false
+          pendingAutoKind = null
         }
       }
       if (current) current.endSeq = Math.max(current.endSeq, seq)
@@ -191,8 +202,11 @@ export function extractSessionTurns(events) {
     if (ev.type === 'agent/inbox/spliced' && Array.isArray(ev.data?.inserted)) {
       for (const msg of ev.data.inserted) {
         if (!msg) continue
-        if (isGoalUserMessage(msg)) {
-          if (!current && !pendingUserText && !pendingUserMessageId) pendingIsGoal = true
+        const autoKind = classifyAutoSourceKind(msg)
+        if (autoKind) {
+          if (!current && !pendingUserText && !pendingUserMessageId && (!pendingAutoKind || pendingAutoKind === 'auto')) {
+            pendingAutoKind = autoKind
+          }
           continue
         }
         if (isInjectedUserMessage(msg)) continue
@@ -203,7 +217,7 @@ export function extractSessionTurns(events) {
           pendingUserMessageId = messageId
           pendingUserSeq = seq
           pendingUserTs = ts
-          pendingIsGoal = false
+          pendingAutoKind = null
           break
         }
       }
@@ -215,6 +229,7 @@ export function extractSessionTurns(events) {
       flushCurrent(seq - 1)
       const explicitTurn = Number.isSafeInteger(ev.data?.turn) && ev.data.turn > 0 ? ev.data.turn : null
       autoRawTurn = explicitTurn ?? (autoRawTurn + 1)
+      const hasRealUser = Boolean(pendingUserText || pendingUserMessageId)
       current = {
         rawTurn: autoRawTurn,
         startSeq: pendingUserSeq !== null ? Math.min(pendingUserSeq, seq) : seq,
@@ -222,14 +237,14 @@ export function extractSessionTurns(events) {
         preview: pendingUserText || '',
         messageId: pendingUserMessageId,
         timestamp: pendingUserTs ?? ts,
-        hasRealUser: Boolean(pendingUserText || pendingUserMessageId),
-        isGoalTurn: pendingIsGoal && !pendingUserText && !pendingUserMessageId,
+        hasRealUser,
+        autoKind: hasRealUser ? null : (pendingAutoKind || 'auto'),
       }
       pendingUserText = ''
       pendingUserMessageId = null
       pendingUserSeq = null
       pendingUserTs = null
-      pendingIsGoal = false
+      pendingAutoKind = null
       continue
     }
 
@@ -257,27 +272,48 @@ export function extractSessionTurns(events) {
       messageId: pendingUserMessageId,
       timestamp: pendingUserTs,
       hasRealUser: true,
-      isGoalTurn: false,
+      autoKind: null,
     })
   }
 
-  // Merge Goal-mode turns into the preceding triggering turn node, and assign
+  // Merge non-user auto-triggered turns (goal, background job wake, subagent wake,
+  // schedule, or other non-human triggers) into the preceding turn node, and assign
   // continuous 1-based logical turn numbers while keeping `rawTurn`.
   const turns = []
   for (const rt of rawTurns) {
-    if (rt.isGoalTurn && turns.length > 0) {
+    if (!rt.hasRealUser && turns.length > 0) {
       const prev = turns[turns.length - 1]
+      const kind = rt.autoKind || 'auto'
       prev.endSeq = Math.max(prev.endSeq, rt.endSeq)
-      if (!prev.goalGroup) {
-        prev.goalGroup = {
+      if (!prev.autoGroup) {
+        prev.autoGroup = {
           count: 2,
-          goalTurns: 1,
+          autoTurns: 1,
           startRawTurn: prev.rawTurn,
           endRawTurn: rt.rawTurn,
+          kinds: { [kind]: 1 },
         }
       } else {
-        prev.goalGroup.count += 1
-        prev.goalGroup.goalTurns += 1
+        prev.autoGroup.count += 1
+        prev.autoGroup.autoTurns += 1
+        prev.autoGroup.endRawTurn = rt.rawTurn
+        prev.autoGroup.kinds[kind] = (prev.autoGroup.kinds[kind] || 0) + 1
+      }
+      if (kind === 'goal') {
+        if (!prev.goalGroup) {
+          prev.goalGroup = {
+            count: prev.autoGroup.count,
+            goalTurns: 1,
+            startRawTurn: prev.rawTurn,
+            endRawTurn: rt.rawTurn,
+          }
+        } else {
+          prev.goalGroup.count = prev.autoGroup.count
+          prev.goalGroup.goalTurns += 1
+          prev.goalGroup.endRawTurn = rt.rawTurn
+        }
+      } else if (prev.goalGroup) {
+        prev.goalGroup.count = prev.autoGroup.count
         prev.goalGroup.endRawTurn = rt.rawTurn
       }
       continue
@@ -384,6 +420,7 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
       createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : null,
       parentSession: typeof raw.parentSession === 'string' && raw.parentSession ? raw.parentSession : null,
       inheritedEventCount: canonicalCut,
+      isRunning: raw.isRunning === true,
       events,
       turns,
     })
@@ -580,6 +617,7 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
       workspaceId: s.workspaceId,
       createdAt: s.createdAt,
       isCurrent: s.id === curId,
+      isRunning: s.isRunning === true,
       depth,
       forkTurn,
       inheritedEventCount: s.inheritedEventCount,
@@ -592,6 +630,7 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
         preview: t.preview || `第 ${t.turn} 轮`,
         messageId: t.messageId ?? null,
         timestamp: t.timestamp,
+        ...(t.autoGroup ? { autoGroup: { ...t.autoGroup, kinds: { ...t.autoGroup.kinds } } } : {}),
         ...(t.goalGroup ? { goalGroup: { ...t.goalGroup } } : {}),
         ...(t.editHistory ? {
           editHistory: {

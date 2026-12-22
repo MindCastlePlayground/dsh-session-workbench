@@ -2896,6 +2896,19 @@ export function apply(ctx) {
     const persistedTitles = await titleIndex.entries().catch(() => ({}))
     const memberIds = [...familyIds].filter((id) => visible.has(id))
 
+    const liveRunningSet = new Set()
+    for (const s of live?.list?.() ?? []) {
+      if (!s || !s.header?.id) continue
+      const running = s.running === true || s.status?.running === true
+      if (!running) continue
+      if (s.header.origin === 'subagent') {
+        const parent = typeof s.header.parentSession === 'string' ? s.header.parentSession : null
+        if (parent) liveRunningSet.add(parent)
+      } else {
+        liveRunningSet.add(String(s.header.id))
+      }
+    }
+
     const memberFpOf = (id) => {
       const row = visible.get(id)
       const session = row?.session || live?.get?.(id)
@@ -2904,7 +2917,8 @@ export function apply(ctx) {
         : (row?.fingerprint ?? `hdr:${row?.header?.updatedAt ?? ''}`)
       const knownTitle = projectionTitleOf(live, id) ?? authorityTitleCache.get(id) ?? persistedTitles?.[id]?.title ?? row?.header?.title ?? ''
       const parent = typeof row?.header?.parentSession === 'string' ? row.header.parentSession : ''
-      return `${id}|${liveTag}|${parent}|${knownTitle}`
+      const runTag = liveRunningSet.has(id) ? '1' : '0'
+      return `${id}|${liveTag}|${parent}|${knownTitle}|${runTag}`
     }
 
     const sortedMemberKey = memberIds.slice().sort().join(',')
@@ -3006,6 +3020,7 @@ export function apply(ctx) {
           createdAt: Number.isFinite(header.createdAt) ? header.createdAt : null,
           parentSession,
           inheritedEventCount: summary.inheritedEventCount,
+          isRunning: liveRunningSet.has(id),
           turns: summary.turns,
           events: needsRawEvents ? summary.events : undefined,
         }

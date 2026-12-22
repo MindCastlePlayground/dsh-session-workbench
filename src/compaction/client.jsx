@@ -4,6 +4,8 @@ import { readingModes, readingStyles, useMessageFolding, useReadingTools } from 
 import { ContextPanel, contextStyles, request as contextRequest } from './context-panel.jsx'
 import { inputSlot, runCompaction } from './aaa.js'
 
+export const COMPACTION_BETA_EVENT = 'dswb-compaction-beta-changed'
+
 const choices = [
   ['native', '原生压缩', '使用 DSH 默认策略，适合常规会话'],
   ['focus', '精简摘要', '保留要求、进度和下一步，适合短窗口编码'],
@@ -15,9 +17,11 @@ const styles = `
 .dswb-cp{display:inline-flex;align-items:center;flex:none;gap:1px;border-radius:var(--dsw-radius-sm,8px);color:var(--cp-muted)}
 div:has(> .dswb-cp,> [data-slot-item] > .dswb-cp) span:has(> button[data-aaa-compact-mode]){display:none!important}
 .dswb-cp-feedback{position:fixed;z-index:2147483599;left:50%;top:max(16px,env(safe-area-inset-top));transform:translateX(-50%);pointer-events:none;width:max-content;max-width:calc(100vw - 52px);padding:10px 15px;border-radius:12px;background:var(--dsw-alias-bg-layer-2,Canvas);color:var(--dsw-alias-label-primary,CanvasText);box-shadow:var(--dsw-elevation-panel,0 4px 20px #0002);font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.dswb-cp-feedback-err{color:var(--dsw-alias-state-error,#cf5454)}
+.dswb-cp-beta-tag{display:inline-flex;align-items:center;padding:0 5px;margin-right:5px;border-radius:999px;font-size:10.5px;font-weight:600;line-height:16px;color:var(--cp-accent);background:color-mix(in srgb,var(--cp-accent) 14%,transparent);vertical-align:1px}
 .dswb-cp button,.dswb-cp-panel button{appearance:none;box-sizing:border-box;border:0;color:inherit;background:transparent;font:inherit;cursor:pointer;border-radius:var(--dsw-radius-sm,8px);transition:background-color .14s ease,color .14s ease}
 .dswb-cp button{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 8px;font-size:12px;font-weight:500;line-height:18px;white-space:nowrap}
-.dswb-cp button:last-child{width:24px;padding:0}
+.dswb-cp .dswb-cp-trigger{width:24px;padding:0}
 @media (hover:hover){.dswb-cp button:hover:not(:disabled),.dswb-cp-panel button:hover:not(:disabled){background:var(--cp-hover);color:var(--dsw-alias-label-primary)}}
 .dswb-cp button:active:not(:disabled),.dswb-cp button[aria-expanded=true],.dswb-cp-panel button:active:not(:disabled){background:var(--cp-active);color:var(--dsw-alias-label-primary)}
 .dswb-cp button:focus-visible,.dswb-cp-panel button:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--cp-accent));outline-offset:1px}
@@ -34,9 +38,16 @@ div:has(> .dswb-cp,> [data-slot-item] > .dswb-cp) span:has(> button[data-aaa-com
 .dswb-cp-toggle:after{content:"";position:absolute;width:12px;height:12px;background:white;left:2px;top:2px;border-radius:50%;transition:left .14s ease}
 .dswb-cp-panel [aria-checked=true] .dswb-cp-toggle{background:var(--cp-accent)}
 .dswb-cp-panel [aria-checked=true] .dswb-cp-toggle:after{left:14px}
-@media(max-width:800px){.dswb-cp .dswb-cp-label{display:none}.dswb-cp button{height:32px;min-width:28px;padding:0 6px}.dswb-cp button:last-child{width:28px;padding:0}.dswb-cp [data-acp]::after{content:"ACP";font-size:10px}}
+@media(max-width:800px){.dswb-cp .dswb-cp-label{display:none}.dswb-cp button{height:32px;min-width:28px;padding:0 6px}.dswb-cp .dswb-cp-trigger{width:28px;padding:0}.dswb-cp [data-acp]::after{content:"ACP";font-size:10px}}
 @media (prefers-reduced-motion:reduce){.dswb-cp button,.dswb-cp-panel button,.dswb-cp-toggle,.dswb-cp-toggle:after{transition:none}}
 `
+
+async function betaSettings(signal) {
+  const res = await fetch('/dswb-compaction/beta', { signal })
+  const data = await res.json().catch(() => null)
+  if (!res.ok || !data) return false
+  return Boolean(data.enabled)
+}
 
 async function settings(id, choice, signal) {
   const res = await fetch('/dswb-compaction?sessionId=' + encodeURIComponent(id), {
@@ -76,34 +87,56 @@ function useAaaStatus(root) {
 }
 
 function Picker({ sessionId, run, ctx }) {
+  const [beta, setBeta] = useState(false)
   const [choice, setChoice] = useState(null)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [feedback, setFeedback] = useState('')
+  const [feedback, setFeedback] = useState(null)
   const root = useRef(null),
     panel = useRef(null),
     trigger = useRef(null)
   const aaa = useAaaStatus(root)
   const acp = aaa?.mode === 'acp'
-  const label = acp ? 'ACP 压缩' : choices.find(([key]) => choice?.algorithm === key)?.[1]
-  const menuLabel = acp ? '压缩与会话工具' : '选择压缩算法'
+  const label = acp ? 'ACP 压缩' : !beta ? '原生压缩' : choices.find(([key]) => choice?.algorithm === key)?.[1]
+  const menuLabel = acp ? '压缩与会话工具 (Beta)' : '选择压缩算法 (Beta)'
   const [dialog, setDialog] = useState(null)
   function show(tab, target) {
+    if (!beta) return
     setOpen(false)
-    setFeedback('')
+    setFeedback(null)
     setDialog({ tab, target })
   }
   const folding = useMessageFolding()
-  const [view, changeView] = useReadingTools(root, sessionId, show, folding.enabled)
+  const [view, changeView] = useReadingTools(root, sessionId, show, folding.enabled, beta)
+  useEffect(() => {
+    const controller = new AbortController()
+    betaSettings(controller.signal).then(enabled => {
+      if (!controller.signal.aborted) setBeta(enabled)
+    }).catch(() => {})
+    function onBetaChange(event) {
+      setBeta(Boolean(event?.detail?.enabled))
+    }
+    window.addEventListener(COMPACTION_BETA_EVENT, onBetaChange)
+    return () => {
+      controller.abort()
+      window.removeEventListener(COMPACTION_BETA_EVENT, onBetaChange)
+    }
+  }, [])
   useEffect(() => {
     if (!feedback) return
-    const timer = setTimeout(() => setFeedback(''), 3200)
+    const timer = setTimeout(() => setFeedback(null), feedback.error ? 5000 : 3200)
     return () => clearTimeout(timer)
   }, [feedback])
   useEffect(() => {
     setError('')
-    setFeedback('')
+    setFeedback(null)
+    if (!beta) {
+      setOpen(false)
+      setDialog(null)
+      setChoice(null)
+      return
+    }
     if (acp) {
       setChoice(null)
       return
@@ -124,7 +157,7 @@ function Picker({ sessionId, run, ctx }) {
     }
     read()
     return () => { clearTimeout(timer); controller.abort() }
-  }, [sessionId, acp])
+  }, [sessionId, acp, beta])
 
   function close() {
     setOpen(false)
@@ -191,7 +224,7 @@ function Picker({ sessionId, run, ctx }) {
       const saved = await settings(sessionId, next)
       setChoice(saved)
       if (next?.algorithm && next.algorithm !== choice?.algorithm) {
-        setFeedback('已切换为' + choices.find(([key]) => key === saved.algorithm)[1] + '，点击主按钮执行压缩')
+        setFeedback({ text: '已切换为' + choices.find(([key]) => key === saved.algorithm)[1] + '，点击主按钮执行压缩' })
       }
       close()
     } catch (e) {
@@ -205,13 +238,17 @@ function Picker({ sessionId, run, ctx }) {
     setOpen(false)
     setBusy(true)
     setError('')
-    setFeedback('')
+    setFeedback(null)
     try {
       const result = await runCompaction(ctx.slots, sessionId, run, !!aaa)
-      setFeedback(result.text || (result.noop ? '当前 ACP 会话尚无可压缩的上下文。' : '已完成上下文压缩'))
+      setFeedback({ text: result.text || (result.noop ? '当前 ACP 会话尚无可压缩的上下文。' : '已完成上下文压缩') })
     } catch (e) {
-      setError(e.message)
-      setOpen(true)
+      if (beta) {
+        setError(e.message)
+        setOpen(true)
+      } else {
+        setFeedback({ text: e.message || '压缩失败', error: true })
+      }
     } finally {
       setBusy(false)
     }
@@ -220,11 +257,11 @@ function Picker({ sessionId, run, ctx }) {
     <span className="dswb-cp" ref={root}>
       <button
         type="button"
-        aria-label={acp ? 'ACP 压缩' : '立即压缩'}
+        aria-label={acp ? 'ACP 压缩' : beta ? '立即压缩' : '原生压缩'}
         data-acp={acp || undefined}
         aria-busy={busy}
-        title={busy ? '正在处理…' : acp ? aaa.title : '立即压缩 · ' + (label || '读取设置中')}
-        disabled={busy || (acp ? aaa.disabled : !choice)}
+        title={busy ? '正在处理…' : acp ? aaa.title : beta ? '立即压缩 · ' + (label || '读取设置中') : '立即执行原生压缩'}
+        disabled={busy || (acp ? aaa.disabled : beta && !choice)}
         onClick={compact}
       >
         <svg
@@ -242,32 +279,46 @@ function Picker({ sessionId, run, ctx }) {
         </svg>
         <span className="dswb-cp-label">{busy ? '处理中…' : label || '压缩'}</span>
       </button>
-      <button
-        type="button"
-        ref={trigger}
-        aria-label={menuLabel}
-        title={menuLabel}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        disabled={busy}
-        onClick={() => setOpen(!open)}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-            e.preventDefault()
-            setOpen(true)
-          }
-          if (e.key === 'Escape') setOpen(false)
-        }}
-      >
-        <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        </svg>
-      </button>
-      {feedback && !open && createPortal(<div className="dswb-cp-feedback" role="status">{feedback}</div>, document.body)}
-      {open &&
+      {beta && (
+        <button
+          type="button"
+          className="dswb-cp-trigger"
+          ref={trigger}
+          aria-label={menuLabel}
+          title={menuLabel}
+          aria-expanded={open}
+          aria-haspopup="menu"
+          disabled={busy}
+          onClick={() => setOpen(!open)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault()
+              setOpen(true)
+            }
+            if (e.key === 'Escape') setOpen(false)
+          }}
+        >
+          <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </button>
+      )}
+      {feedback && !open && createPortal(
+        <div
+          className={'dswb-cp-feedback' + (feedback.error ? ' dswb-cp-feedback-err' : '')}
+          role={feedback.error ? 'alert' : 'status'}
+        >
+          {feedback.text}
+        </div>,
+        document.body,
+      )}
+      {beta && open &&
         createPortal(
           <div role="menu" aria-label={menuLabel} ref={panel} className="dswb-cp-panel" onKeyDown={keys}>
-            <div className="dswb-cp-note">{acp ? 'AAA · ' + aaa.title : '选择算法后，点击主按钮压缩。新会话沿用此设置。'}</div>
+            <div className="dswb-cp-note">
+              <span className="dswb-cp-beta-tag">Beta</span>
+              {acp ? 'AAA · ' + aaa.title : '压缩扩展功能 · 选择算法后点击主按钮压缩，新会话沿用此设置。'}
+            </div>
             {error && <div role="alert">{error}</div>}
             <button role="menuitem" onClick={() => show('trace')}><span>轨迹与压缩<small>{acp ? '查看本地轨迹与工具详情' : '工具详情 · 部分压缩 · 紧急压缩'}</small></span><span aria-hidden="true">›</span></button>
             <hr />
@@ -326,7 +377,7 @@ function Picker({ sessionId, run, ctx }) {
           </div>,
           document.body,
         )}
-      {dialog && createPortal(<ContextPanel ctx={ctx} sessionId={sessionId} initial={dialog} acp={acp}
+      {beta && dialog && createPortal(<ContextPanel ctx={ctx} sessionId={sessionId} initial={dialog} acp={acp}
         onClose={() => { setDialog(null); trigger.current?.focus() }} />, document.body)}
     </span>
   )

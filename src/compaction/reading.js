@@ -33,13 +33,14 @@ export function useMessageFolding() {
 }
 
 // Only completed turns participate. In particular, leave pending approvals and running tools alone.
-export function useReadingTools(root, sessionId, show, folding) {
+export function useReadingTools(root, sessionId, show, folding, showCheckpoints = true) {
   const [mode, setMode] = useState('full')
   const controller = useRef(null)
   const open = useRef(show)
   open.current = show
   useEffect(() => {
     setMode('full')
+    if (!folding && !showCheckpoints) return
     const scope = root.current?.closest('[data-conversation-session]') ??
       Array.from(document.querySelectorAll('[data-conversation-session]')).find(e => e.dataset.conversationSession === sessionId)
     if (!scope || scope.dataset.conversationSession !== sessionId) return
@@ -69,8 +70,10 @@ export function useReadingTools(root, sessionId, show, folding) {
       for (const row of scope.querySelectorAll(selector)) {
         const { chatFlowKind: kind, chatTurn: turn, chatNodeKey: key } = row.dataset
         if (kind === 'compaction' || kind === 'manual-compaction') {
-          const el = button(row, 'checkpoint', () => open.current('history', { key }))
-          if (!el.textContent) el.textContent = '查看压缩节点 ›'
+          if (showCheckpoints) {
+            const el = button(row, 'checkpoint', () => open.current('history', { key }))
+            if (!el.textContent) el.textContent = '查看压缩节点 ›'
+          }
           continue
         }
         if (row.dataset.dswbEditHidden === '1') {
@@ -165,7 +168,7 @@ export function useReadingTools(root, sessionId, show, folding) {
       for (const row of scope.querySelectorAll('[data-dswb-reading]')) row.removeAttribute('data-dswb-reading')
       controller.current = null
     }
-  }, [root, sessionId, folding])
+  }, [root, sessionId, folding, showCheckpoints])
   return [mode, value => controller.current?.(value)]
 }
 

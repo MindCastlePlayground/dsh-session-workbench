@@ -10,6 +10,7 @@ import { toolEditStore } from './tool-context.js'
 export const compactionServices = ['agents', 'webServer', 'sessions', 'tools', 'llm', 'tokenMeter']
 const modes = new Set(['native', 'focus', 'anchored', 'extract'])
 const native = Object.freeze({ algorithm: 'native', recall: false })
+const BETA_SETTING_KEY = 'extended_compaction_beta_v1'
 
 // A selection is both a session override and the default from its timestamp onward.
 // Earlier sessions without overrides keep the default active at their creation.
@@ -19,15 +20,30 @@ export function preferences(path) {
     id INTEGER PRIMARY KEY, sid TEXT NOT NULL, changed INTEGER NOT NULL,
     algorithm TEXT NOT NULL, recall INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS by_session ON choices(sid,id);
-    CREATE INDEX IF NOT EXISTS by_time ON choices(changed,id);`)
+    CREATE INDEX IF NOT EXISTS by_time ON choices(changed,id);
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY, value TEXT NOT NULL
+    );`)
   const own = db.prepare('SELECT algorithm, recall FROM choices WHERE sid=? ORDER BY id DESC LIMIT 1')
   const initial = db.prepare(
     'SELECT algorithm, recall FROM choices WHERE changed<=? ORDER BY changed DESC,id DESC LIMIT 1',
   )
   const save = db.prepare('INSERT INTO choices(sid,changed,algorithm,recall) VALUES(?,?,?,?)')
+  const readSetting = db.prepare('SELECT value FROM settings WHERE key=?')
+  const writeSetting = db.prepare(
+    'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+  )
   return {
     pins: contextPins(db),
     tools: toolEditStore(db),
+    getBeta() {
+      return readSetting.get(BETA_SETTING_KEY)?.value === '1'
+    },
+    setBeta(enabled) {
+      if (typeof enabled !== 'boolean') throw new TypeError('Beta 开关设置无效')
+      writeSetting.run(BETA_SETTING_KEY, enabled ? '1' : '0')
+      return enabled
+    },
     get(header) {
       if (!header || header.origin === 'subagent') return native
       const row = own.get(header.id) ?? initial.get(header.createdAt ?? 0)
@@ -137,7 +153,8 @@ export function applyCompaction(ctx, projection = {}) {
   // Web and Desktop share one engine per preset revision, unlike a flat host.
   const mounted = new Map()
   let disposed = false
-  projection.tools = store.tools
+  const isBetaEnabled = () => !disposed && store.getBeta()
+  if (isBetaEnabled()) projection.tools = store.tools
   ctx.effect(() => () => {
     disposed = true
     for (const restore of mounted.values()) restore()
@@ -147,18 +164,36 @@ export function applyCompaction(ctx, projection = {}) {
   }, 'workbench: compaction hooks and preferences')
   const engineFor = agent => ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction')
   function attach(agent) {
-    if (disposed || !agent || agent.session.header.origin === 'subagent') return false
+    if (!isBetaEnabled() || !agent || agent.session.header.origin === 'subagent') return false
     projection.sync?.(agent.session)
     const engine = engineTarget(engineFor(agent))
     if (!engine) return false
     if (!mounted.has(engine)) {
-      const restore = installEngine(engine, store.get)
+      const restore = installEngine(engine, header => (isBetaEnabled() ? store.get(header) : native))
       if (!restore) return false
       mounted.set(engine, restore)
     }
     return true
   }
-  for (const agent of ctx.agents.list()) attach(agent)
+  function syncBetaRuntime() {
+    if (isBetaEnabled()) {
+      projection.tools = store.tools
+      for (const agent of ctx.agents.list()) {
+        attach(agent)
+        projection.sync?.(agent.session, { force: true, toolsChanged: true })
+      }
+      return
+    }
+    for (const restore of mounted.values()) restore()
+    mounted.clear()
+    if (projection.tools === store.tools) delete projection.tools
+    for (const agent of ctx.agents.list()) {
+      projection.sync?.(agent.session, { force: true, toolsChanged: true })
+    }
+  }
+  if (isBetaEnabled()) {
+    for (const agent of ctx.agents.list()) attach(agent)
+  }
   ctx.on(
     'agent/created',
     ({ agent }) => {
@@ -173,7 +208,7 @@ export function applyCompaction(ctx, projection = {}) {
     },
     { global: true },
   )
-  registerRecall(ctx, header => disposed ? native : store.get(header))
+  registerRecall(ctx, header => (isBetaEnabled() ? store.get(header) : native))
   registerContextTools(ctx, store.pins, projection, (agent, text, signal, last = true) => {
     const engine = engineFor(agent)
     if (!engine?.config?.modelPolicies) throw Object.assign(new Error('当前引擎不支持模型摘要'), { status: 409 })
@@ -184,18 +219,14 @@ export function applyCompaction(ctx, projection = {}) {
     if (!config?.modelPolicies) return null
     const { provider, model } = summaryRoute(config, agent, true)
     return provider && model ? { provider, model } : null
-  })
-  async function handler(req, res) {
+  }, isBetaEnabled)
+  async function betaHandler(req, res) {
     const send = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
       res.end(JSON.stringify(body))
     }
     try {
-      const sid = new URL(req.url, 'http://localhost').searchParams.get('sessionId')
-      const header = sid && ctx.sessions.get(sid)?.header
-      if (!header || header.origin === 'subagent') return send(404, { error: '请在已打开的主会话中切换算法' })
-      if (!attach(ctx.agents.get(sid))) return send(409, { error: '当前 DSH 压缩引擎不支持切换算法' })
-      if (req.method === 'GET') return send(200, store.get(header))
+      if (req.method === 'GET') return send(200, { ok: true, enabled: isBetaEnabled() })
       if (req.method !== 'POST') return send(405, { error: '请求方法无效' })
       if (req.headers['content-type']?.split(';')[0] !== 'application/json')
         return send(415, { error: '请求格式无效' })
@@ -204,13 +235,51 @@ export function applyCompaction(ctx, projection = {}) {
         body += chunk
         if (body.length > 1024) return send(413, { error: '设置过长' })
       }
-      return send(200, store.set(header, JSON.parse(body)))
+      const parsed = JSON.parse(body)
+      const enabled = store.setBeta(parsed?.enabled)
+      syncBetaRuntime()
+      return send(200, { ok: true, enabled })
+    } catch (error) {
+      if (error instanceof SyntaxError || error instanceof TypeError) return send(400, { error: '压缩设置无效' })
+      ctx.logger.warn('compaction beta setting: %s', error.message)
+      return send(500, { error: '读写压缩扩展开关失败' })
+    }
+  }
+  async function handler(req, res) {
+    const send = (status, body) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+      res.end(JSON.stringify(body))
+    }
+    try {
+      if (!isBetaEnabled()) {
+        if (req.method === 'GET') return send(200, { ...native, beta: false })
+        if (req.method === 'POST') return send(409, { error: '压缩扩展功能（Beta）未开启' })
+        return send(405, { error: '请求方法无效' })
+      }
+      const sid = new URL(req.url, 'http://localhost').searchParams.get('sessionId')
+      const header = sid && ctx.sessions.get(sid)?.header
+      if (!header || header.origin === 'subagent') return send(404, { error: '请在已打开的主会话中切换算法' })
+      if (!attach(ctx.agents.get(sid))) return send(409, { error: '当前 DSH 压缩引擎不支持切换算法' })
+      if (req.method === 'GET') return send(200, { ...store.get(header), beta: true })
+      if (req.method !== 'POST') return send(405, { error: '请求方法无效' })
+      if (req.headers['content-type']?.split(';')[0] !== 'application/json')
+        return send(415, { error: '请求格式无效' })
+      let body = ''
+      for await (const chunk of req) {
+        body += chunk
+        if (body.length > 1024) return send(413, { error: '设置过长' })
+      }
+      return send(200, { ...store.set(header, JSON.parse(body)), beta: true })
     } catch (error) {
       if (error instanceof SyntaxError || error instanceof TypeError) return send(400, { error: '压缩设置无效' })
       ctx.logger.warn('compaction preferences: %s', error.message)
       return send(500, { error: '读写压缩设置失败' })
     }
   }
+  ctx.effect(
+    () => ctx.webServer.register({ kind: 'exact', path: '/dswb-compaction/beta', handler: betaHandler }),
+    'workbench: compaction beta toggle',
+  )
   ctx.effect(
     () => ctx.webServer.register({ kind: 'exact', path: '/dswb-compaction', handler }),
     'workbench: compaction settings',

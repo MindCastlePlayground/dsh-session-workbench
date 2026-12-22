@@ -256,3 +256,47 @@ test('Item 5: resolvePermissionSegments returns 3 states by default and 4 states
   assert.deepEqual(quad.map((s) => s.value), ['read-only', 'workspace-write', 'auto', 'danger-full-access'])
   assert.deepEqual(quad.map((s) => s.shortLabel), ['只读', '询问', '自动', '完全'])
 })
+
+test('Item 6: background job, subagent wake, and schedule turns merge into preceding turn node with kinds breakdown', () => {
+  const events = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 }, time: 100 },
+    { seq: 1, type: 'user/message', data: { id: 'u1', content: '启动后台构建并派发子代理', source: { kind: 'user' } }, time: 101 },
+    { seq: 2, type: 'turn/end', data: { turn: 1 }, time: 102 },
+    // Background job wake turn
+    { seq: 3, type: 'turn/start', data: { turn: 2 }, time: 200 },
+    { seq: 4, type: 'user/message', data: { id: 'j1', content: 'job completed', source: { kind: 'tool-jobs' } }, time: 201 },
+    { seq: 5, type: 'turn/end', data: { turn: 2 }, time: 202 },
+    // Subagent wake turn
+    { seq: 6, type: 'turn/start', data: { turn: 3 }, time: 300 },
+    { seq: 7, type: 'user/message', data: { id: 's1', content: 'subagent done', source: { kind: 'subagent' } }, time: 301 },
+    { seq: 8, type: 'turn/end', data: { turn: 3 }, time: 302 },
+    // Schedule wake turn
+    { seq: 9, type: 'turn/start', data: { turn: 4 }, time: 400 },
+    { seq: 10, type: 'user/message', data: { id: 'sc1', content: 'scheduled check', source: { kind: 'schedule' } }, time: 401 },
+    { seq: 11, type: 'turn/end', data: { turn: 4 }, time: 402 },
+    // Next real user turn
+    { seq: 12, type: 'turn/start', data: { turn: 5 }, time: 500 },
+    { seq: 13, type: 'user/message', data: { id: 'u2', content: '确认全部结果', source: { kind: 'user' } }, time: 501 },
+    { seq: 14, type: 'turn/end', data: { turn: 5 }, time: 502 },
+  ]
+
+  const turns = extractSessionTurns(events)
+  assert.equal(turns.length, 2)
+  assert.deepEqual(turns.map((t) => t.turn), [1, 2])
+  assert.deepEqual(turns.map((t) => t.rawTurn), [1, 5])
+  assert.deepEqual(turns[0].autoGroup, {
+    count: 4,
+    autoTurns: 3,
+    startRawTurn: 1,
+    endRawTurn: 4,
+    kinds: { job: 1, subagent: 1, schedule: 1 },
+  })
+  assert.equal(turns[0].endSeq, 11)
+
+  const tree = buildForkFamilyTree([
+    { id: 'root', title: '运行中主会话', isRunning: true, events, createdAt: 100 },
+  ], 'root')
+  assert.equal(tree.root.isRunning, true)
+  assert.equal(tree.root.ownTurns[0].autoGroup.kinds.job, 1)
+  assert.equal(tree.root.ownTurns[0].autoGroup.kinds.subagent, 1)
+})

@@ -3,6 +3,7 @@ import test from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { Readable } from 'node:stream'
 import { preferences, installEngine, applyCompaction } from '../src/compaction/host.js'
 import { registerRecall } from '../src/compaction/recall.js'
 import { merge, sentences, collect, extract } from '../src/compaction/anchors.js'
@@ -77,7 +78,7 @@ function serviceProxy(engine) {
   })
 }
 
-test('preset lookups and late callbacks cannot keep a closed SQLite store on the engine', t => {
+test('preset lookups and late callbacks cannot keep a closed SQLite store on the engine', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'dswb-preset-'))
   const previous = process.env.DSH_SESSIONS_MANAGER_STAR_DIR
   process.env.DSH_SESSIONS_MANAGER_STAR_DIR = dir
@@ -94,18 +95,31 @@ test('preset lookups and late callbacks cannot keep a closed SQLite store on the
   }
   const engine = new Engine()
   const events = new Map()
+  const routes = new Map()
   const cleanup = []
   const ctx = {
     agents: { list: () => [agent], get: () => agent },
     get: name => name === 'agentPresets' ? { serviceFor: () => serviceProxy(engine) } : undefined,
     effect: setup => cleanup.push(setup()),
     on: (name, fn) => events.set(name, fn),
-    webServer: { register: () => () => {} },
+    webServer: { register: route => { routes.set(route.path, route.handler); return () => {} } },
     tools: { include() {} },
     inject() {},
   }
   const projection = {}
   applyCompaction(ctx, projection)
+  // Beta is off by default: engine must remain untouched and projection.tools unset.
+  assert.equal(engine.summarize, Engine.prototype.summarize)
+  assert.equal(engine.compactPressure, Engine.prototype.compactPressure)
+  assert.equal(projection.tools, undefined)
+  // Enable Beta via HTTP endpoint and verify engine patching + teardown safety.
+  const enableReq = Readable.from([JSON.stringify({ enabled: true })])
+  enableReq.method = 'POST'
+  enableReq.headers = { 'content-type': 'application/json' }
+  const enableRes = { writeHead(status) { this.status = status }, end(body) { this.body = JSON.parse(body) } }
+  await routes.get('/dswb-compaction/beta')(enableReq, enableRes)
+  assert.equal(enableRes.status, 200)
+  assert.equal(enableRes.body.enabled, true)
   const cachedSummary = engine.summarize
   const cachedPressure = engine.compactPressure
   assert.notEqual(cachedSummary, Engine.prototype.summarize)
@@ -122,6 +136,107 @@ test('preset lookups and late callbacks cannot keep a closed SQLite store on the
   assert.equal(engine.compactPressure, Engine.prototype.compactPressure)
   assert.equal(cachedSummary.call(engine, 'native', agent), 'native')
   assert.equal(cachedPressure.call(engine, agent), 4096)
+})
+
+test('extended compaction beta defaults to off even after upgrading an existing sqlite store and gates all extended features', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dswb-beta-upgrade-'))
+  const previous = process.env.DSH_SESSIONS_MANAGER_STAR_DIR
+  process.env.DSH_SESSIONS_MANAGER_STAR_DIR = dir
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_SESSIONS_MANAGER_STAR_DIR
+    else process.env.DSH_SESSIONS_MANAGER_STAR_DIR = previous
+    rmSync(dir, { recursive: true, force: true })
+  })
+  // Simulate pre-upgrade data: non-native algorithm, recall enabled, and a pinned message.
+  const legacy = preferences(join(dir, 'compaction.sqlite'))
+  legacy.set({ id: 's1', createdAt: 1 }, active, 10)
+  legacy.pins.add('s1', 1, { seq: 1, role: 'user', text: '旧版固定内容' })
+  assert.equal(legacy.getBeta(), false)
+  legacy.close()
+
+  const session = {
+    id: 's1',
+    header: { id: 's1', createdAt: 1, origin: 'main' },
+    snapshotEvents: () => [],
+  }
+  const agent = { session }
+  class Engine {
+    config = { modelPolicies: [], maxTokens: 4096 }
+    summarize(input) { return input }
+    compactPressure() { return this.config.maxTokens }
+  }
+  const engine = new Engine()
+  const routes = new Map()
+  const prompts = []
+  let recallSource
+  const cleanup = []
+  let syncCalls = 0
+  const ctx = {
+    agents: { list: () => [agent], get: sid => (sid === 's1' ? agent : undefined) },
+    sessions: { get: sid => (sid === 's1' ? session : undefined) },
+    get: name => (name === 'agentPresets' ? { serviceFor: () => serviceProxy(engine) } : undefined),
+    effect: setup => cleanup.push(setup()),
+    on() {},
+    webServer: { register: route => { routes.set(route.path, route.handler); return () => {} } },
+    tools: { include(registry) { recallSource = registry } },
+    inject(deps, fn) {
+      if (deps.includes('systemPrompt')) {
+        fn({ effect: ctx.effect, systemPrompt: { context: provider => prompts.push(provider) } })
+      }
+    },
+    logger: { warn() {} },
+  }
+  const projection = { sync: () => { syncCalls++ } }
+  applyCompaction(ctx, projection)
+  t.after(() => { for (const dispose of cleanup.reverse()) dispose() })
+
+  async function callRoute(path, method = 'GET', body = undefined) {
+    const req = Readable.from(body === undefined ? [] : [JSON.stringify(body)])
+    req.method = method
+    req.url = path
+    req.headers = body === undefined ? {} : { 'content-type': 'application/json' }
+    const res = { writeHead(status) { this.status = status }, end(raw) { this.body = JSON.parse(raw) } }
+    const key = path.split('?')[0]
+    await routes.get(key)(req, res)
+    return res
+  }
+
+  // 1. After upgrade, beta is still off by default.
+  assert.equal((await callRoute('/dswb-compaction/beta')).body.enabled, false)
+  assert.equal(engine.summarize, Engine.prototype.summarize)
+  assert.equal(projection.tools, undefined)
+  assert.deepEqual(recallSource.getAll(agent), [])
+  assert.equal(prompts[0].text({ session }), '')
+  // GET /dswb-compaction reports native + beta:false; POST is rejected with 409.
+  const getOff = await callRoute('/dswb-compaction?sessionId=s1')
+  assert.equal(getOff.status, 200)
+  assert.deepEqual(getOff.body, { algorithm: 'native', recall: false, beta: false })
+  assert.equal((await callRoute('/dswb-compaction?sessionId=s1', 'POST', active)).status, 409)
+  // /dswb-context blocks extended actions, but keeps native compaction-issue diagnostics working.
+  assert.equal((await callRoute('/dswb-context', 'POST', { sessionId: 's1', action: 'pins' })).status, 409)
+  assert.equal((await callRoute('/dswb-context', 'POST', { sessionId: 's1', action: 'compaction-issue', commandId: 'cmd-1' })).status, 200)
+
+  // 2. Enabling beta restores engine hooks, recall, pins, tools, and extended endpoints.
+  const onRes = await callRoute('/dswb-compaction/beta', 'POST', { enabled: true })
+  assert.equal(onRes.status, 200)
+  assert.equal(onRes.body.enabled, true)
+  assert.notEqual(engine.summarize, Engine.prototype.summarize)
+  assert.ok(projection.tools)
+  assert.equal(recallSource.getAll(agent).length, 1)
+  assert.match(prompts[0].text({ session }), /旧版固定内容/)
+  assert.deepEqual((await callRoute('/dswb-compaction?sessionId=s1')).body, { ...active, beta: true })
+  assert.equal((await callRoute('/dswb-context', 'POST', { sessionId: 's1', action: 'pins' })).status, 200)
+  assert.ok(syncCalls >= 1)
+
+  // 3. Disabling beta immediately unpatches the engine and disables all extended features.
+  const offRes = await callRoute('/dswb-compaction/beta', 'POST', { enabled: false })
+  assert.equal(offRes.status, 200)
+  assert.equal(offRes.body.enabled, false)
+  assert.equal(engine.summarize, Engine.prototype.summarize)
+  assert.equal(engine.compactPressure, Engine.prototype.compactPressure)
+  assert.equal(projection.tools, undefined)
+  assert.deepEqual(recallSource.getAll(agent), [])
+  assert.equal(prompts[0].text({ session }), '')
 })
 
 test('overlapping module reloads use only the current policy and leave later third-party hooks intact', async () => {

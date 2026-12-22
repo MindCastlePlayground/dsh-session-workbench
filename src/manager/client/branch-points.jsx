@@ -370,11 +370,22 @@ export function installBranchPointsIntegration(ctx, {
     }
 
     const request = store.pendingJump
-    let opened = false
-    try {
-      const res = await openSessionById(targetId, parentSessionId)
-      if (res === 'ok') opened = true
-    } catch (e) { /* fall through to uiWorkspace fallback */ }
+    let currentActiveId = store.sessionId
+    if (!currentActiveId) {
+      try {
+        const ui = ctx.get?.('uiWorkspace')
+        const snap = ui?.selection?.getSnapshot?.()
+        if (snap?.sessionId != null) currentActiveId = String(snap.sessionId)
+      } catch { /* ignore */ }
+    }
+    const isAlreadyCurrent = Boolean(currentActiveId && currentActiveId === targetId)
+    let opened = isAlreadyCurrent
+    if (!opened) {
+      try {
+        const res = await openSessionById(targetId, parentSessionId)
+        if (res === 'ok') opened = true
+      } catch (e) { /* fall through to uiWorkspace fallback */ }
+    }
     if (request && store.pendingJump !== request) return
     if (!opened) {
       try {
@@ -1192,7 +1203,11 @@ export function installBranchPointsIntegration(ctx, {
   )
   return {
     openBranch: (node, turn) => handleOpenChild(node, null, turn ? {
-      turn: turn.turn, messageId: turn.messageId, atSeq: turn.startSeq ?? 0, treeTurn: true,
+      turn: turn.rawTurn ?? turn.turn,
+      logicalTurn: turn.turn,
+      messageId: turn.messageId,
+      atSeq: turn.startSeq ?? 0,
+      treeTurn: true,
     } : null),
     pendingFor: sid => store.pendingJump?.treeTurn && store.pendingJump.sessionId === sid,
   }

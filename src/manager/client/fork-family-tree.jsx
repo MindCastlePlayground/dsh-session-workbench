@@ -203,6 +203,14 @@ const FORK_TREE_CSS = `
 .dswb-fft-edit-pill{appearance:none;display:inline-flex;align-items:center;gap:2px;font-size:9.5px;font-weight:600;padding:0 5px;height:16px;line-height:16px;border-radius:999px;border:.5px solid color-mix(in srgb,#f59e0b 48%,transparent);background:color-mix(in srgb,#f59e0b 16%,transparent);color:color-mix(in srgb,#fbbf24 82%,var(--dsw-alias-label-primary,inherit));cursor:pointer;white-space:nowrap}
 @media (hover:hover){.dswb-fft-edit-pill:hover{background:color-mix(in srgb,#f59e0b 28%,transparent)}}
 .dswb-fft-goal-pill{display:inline-flex;align-items:center;gap:2px;font-size:9.5px;font-weight:600;padding:0 5px;height:16px;line-height:16px;border-radius:999px;border:.5px solid color-mix(in srgb,#14b8a6 46%,transparent);background:color-mix(in srgb,#14b8a6 15%,transparent);color:color-mix(in srgb,#2dd4bf 82%,var(--dsw-alias-label-primary,inherit));white-space:nowrap}
+.dswb-fft-stack-badges{display:inline-flex;align-items:center;gap:3px;flex-wrap:nowrap;overflow:hidden}
+.dswb-fft-stack-badge{display:inline-flex;align-items:center;gap:1px;font-size:9px;font-weight:600;padding:0 4px;height:14px;line-height:14px;border-radius:999px;border:.5px solid color-mix(in srgb,#14b8a6 44%,transparent);background:color-mix(in srgb,#14b8a6 14%,transparent);color:color-mix(in srgb,#2dd4bf 82%,var(--dsw-alias-label-primary,inherit));white-space:nowrap}
+.dswb-fft-stack-badge.is-edit{border-color:color-mix(in srgb,#f59e0b 46%,transparent);background:color-mix(in srgb,#f59e0b 15%,transparent);color:color-mix(in srgb,#fbbf24 84%,var(--dsw-alias-label-primary,inherit))}
+@keyframes dswb-fft-flow{from{stroke-dashoffset:36}to{stroke-dashoffset:0}}
+.dswb-fft-flow-line{stroke-dasharray:8 10;animation:dswb-fft-flow 1.25s linear infinite;filter:drop-shadow(0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 70%,transparent))}
+@keyframes dswb-fft-working-pulse{0%,100%{box-shadow:0 0 0 1.5px var(--dsw-alias-state-business-primary,#5b7cfa),0 0 10px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 45%,transparent)}50%{box-shadow:0 0 0 2.5px #38bdf8,0 0 18px color-mix(in srgb,#38bdf8 65%,transparent)}}
+.dswb-fft-branch-card.is-working,.dswb-fft-turn-card.is-working,.dswb-fft-fork-card.is-working,.dswb-fft-stack.is-working .dswb-fft-stack-top{border-color:var(--dsw-alias-state-business-primary,#5b7cfa);animation:dswb-fft-working-pulse 1.8s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.dswb-fft-flow-line{stroke-dasharray:none;animation:none}.dswb-fft-branch-card.is-working,.dswb-fft-turn-card.is-working,.dswb-fft-fork-card.is-working,.dswb-fft-stack.is-working .dswb-fft-stack-top{animation:none;box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary,#5b7cfa)}}
 .dswb-fft-edit-pop{position:fixed;z-index:2147483610;width:min(320px,calc(100vw - 24px));max-height:min(340px,calc(100vh - 80px));overflow-y:auto;padding:8px;border-radius:12px;background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-layer-2,#1b2230));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(20px) saturate(140%));box-shadow:var(--dsw-elevation-prominent,0 10px 28px rgba(0,0,0,.38)),inset 0 0 0 1px color-mix(in srgb,#f59e0b 42%,var(--dsw-alias-border-l2,#8884));color:var(--dsw-alias-label-primary,#e6eaf2);display:flex;flex-direction:column;gap:5px}
 .dswb-fft-edit-pop-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 5px;font-size:11px;font-weight:600;color:color-mix(in srgb,#fbbf24 80%,var(--dsw-alias-label-primary,inherit));border-bottom:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2))}
 .dswb-fft-edit-ver{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border-radius:8px;border:.5px solid transparent;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#161b26) 75%,transparent);color:inherit;font:inherit;font-size:11.5px;text-align:left;cursor:pointer;transition:background-color .14s ease,border-color .14s ease}
@@ -420,6 +428,7 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
     }
     if (unanchoredChildren.length) visibleGroupLists.push(unanchoredChildren)
 
+    let containsCurrent = Boolean(node.isCurrent)
     for (let gIdx = 0; gIdx < visibleGroupLists.length; gIdx++) {
       const kids = visibleGroupLists[gIdx]
       const isMulti = kids.length >= 2
@@ -427,9 +436,23 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
       // Prepare only visible subtrees. Hidden fan-outs need just their count.
       for (let k = 0; k < kids.length; k++) {
         kids[k] = prepare(kids[k])
+        if (kids[k].containsCurrent) containsCurrent = true
         childRowsHeight += kids[k].subtreeHeight
       }
       if (gIdx > 0) childRowsHeight += LAYOUT.GROUP_GAP_Y
+    }
+    let currentForkSegIndex = -1
+    if (!node.isCurrent && containsCurrent) {
+      for (let i = 0; i < segments.length; i += 1) {
+        const seg = segments[i]
+        if (seg.kind === 'fork') {
+          const kids = childrenByTurn.get(seg.turn.turn) || []
+          if (kids.some((k) => k.containsCurrent)) {
+            currentForkSegIndex = i
+            break
+          }
+        }
+      }
     }
     const ownHeight = LAYOUT.ROW_HEIGHT
     const subtreeHeight = ownHeight + childRowsHeight
@@ -441,6 +464,8 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
       childrenByTurn,
       unanchoredChildren,
       subtreeHeight,
+      containsCurrent,
+      currentForkSegIndex,
     }
   }
 
@@ -449,7 +474,7 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
   let maxY = 200
 
   const place = (prep, startX, topY, siblingMeta = null) => {
-    const { node, color, segments, childrenByTurn, unanchoredChildren } = prep
+    const { node, color, segments, childrenByTurn, unanchoredChildren, containsCurrent, currentForkSegIndex } = prep
     const centerY = topY + Math.round(LAYOUT.ROW_HEIGHT / 2)
     let cursorX = startX
 
@@ -463,6 +488,7 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
       h: LAYOUT.BRANCH_H,
       node,
       color,
+      isCurrentPath: containsCurrent,
       siblingIndex: siblingMeta ? siblingMeta.index : 0,
       siblingCount: siblingMeta ? siblingMeta.total : 1,
     })
@@ -475,7 +501,8 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
     const forkAnchors = [] // [{ id, turnNum, trunkX, bottomY, color, kids, collapsed }]
 
     // 2. Place segments horizontally along this branch
-    for (const seg of segments) {
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      const seg = segments[segIdx]
       let segW = LAYOUT.TURN_W
       let segH = LAYOUT.TURN_H
       if (seg.kind === 'fork') {
@@ -491,6 +518,8 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
         }
       }
 
+      const edgeOnCurrentPath = Boolean(node.isCurrent || (containsCurrent && currentForkSegIndex >= 0 && segIdx <= currentForkSegIndex))
+
       // Horizontal connector from previous item to this segment
       edges.push({
         kind: seg.kind === 'fold' && !expanded.has(seg.id) ? 'dashed' : 'solid',
@@ -499,6 +528,7 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
         x2: cursorX,
         y2: centerY,
         color: color.stroke,
+        isCurrentPath: edgeOnCurrentPath,
       })
 
       const kids = seg.kind === 'fork' ? (childrenByTurn.get(seg.turn.turn) || []) : []
@@ -516,6 +546,7 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
         color,
         fanout: kids.length,
         collapsed: isForkCollapsed,
+        isLastSegment: segIdx === segments.length - 1,
       })
 
       if (seg.kind === 'fork' && kids.length > 0 && !isForkCollapsed) {
@@ -564,10 +595,13 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
       let lastKidCenterY = anchor.bottomY
       const kidCenters = []
 
+      let currentKidCenterY = null
       for (let kIdx = 0; kIdx < anchor.kids.length; kIdx++) {
         const kid = anchor.kids[kIdx]
         const kidCenterY = childTopY + Math.round(LAYOUT.ROW_HEIGHT / 2)
-        kidCenters.push({ y: kidCenterY, color: kid.color.stroke })
+        const kidOnCurrentPath = Boolean(kid.containsCurrent)
+        if (kidOnCurrentPath) currentKidCenterY = kidCenterY
+        kidCenters.push({ y: kidCenterY, color: kid.color.stroke, isCurrentPath: kidOnCurrentPath })
         lastKidCenterY = kidCenterY
 
         const subMaxRight = place(
@@ -587,7 +621,18 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
         y1: anchor.bottomY,
         y2: Math.max(anchor.bottomY, lastKidCenterY - LAYOUT.ELBOW_RADIUS),
         color: anchor.color.stroke,
+        isCurrentPath: false,
       })
+      if (currentKidCenterY !== null) {
+        edges.push({
+          kind: 'trunk',
+          x: anchor.trunkX,
+          y1: anchor.bottomY,
+          y2: Math.max(anchor.bottomY, currentKidCenterY - LAYOUT.ELBOW_RADIUS),
+          color: anchor.color.stroke,
+          isCurrentPath: true,
+        })
+      }
 
       // Crisp rounded-elbow horizontal spurs into each sibling branch card
       for (const kc of kidCenters) {
@@ -599,6 +644,7 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
           y2: kc.y,
           r: LAYOUT.ELBOW_RADIUS,
           color: kc.color,
+          isCurrentPath: kc.isCurrentPath,
         })
       }
 
@@ -1150,7 +1196,68 @@ function BranchMap({ layout, viewportRef, zoom }) {
   </div>
 }
 
-function ForkFamilyTreeCanvas({ sessionId, openSession }) {
+const AUTO_KIND_META = Object.freeze({
+  goal: { icon: '🎯', label: '目标模式' },
+  job: { icon: '⚡', label: '后台任务' },
+  subagent: { icon: '🤖', label: '子代理' },
+  schedule: { icon: '⏰', label: '定时触发' },
+  auto: { icon: '⚙', label: '自动触发' },
+})
+
+function formatAutoGroupInfo(turn) {
+  const ag = turn?.autoGroup
+  const gg = turn?.goalGroup
+  if (!ag && !gg) return null
+  const count = ag?.count ?? gg?.count ?? 1
+  const kinds = ag?.kinds ?? (gg ? { goal: gg.goalTurns } : {})
+  const startRaw = ag?.startRawTurn ?? gg?.startRawTurn ?? turn?.rawTurn ?? turn?.turn
+  const endRaw = ag?.endRawTurn ?? gg?.endRawTurn ?? startRaw
+  const iconOrder = ['goal', 'job', 'subagent', 'schedule', 'auto']
+  const icons = iconOrder.filter((k) => (kinds[k] || 0) > 0).map((k) => AUTO_KIND_META[k].icon)
+  const parts = iconOrder
+    .filter((k) => (kinds[k] || 0) > 0)
+    .map((k) => `${kinds[k]} 轮${AUTO_KIND_META[k].label}`)
+  return {
+    count,
+    badge: `${icons.slice(0, 2).join('') || '⚙'} ${count}轮`,
+    title: `聚合共 ${count} 轮（原第 ${startRaw}–${endRaw} 轮${parts.length ? `，含 ${parts.join('、')}` : ''}）`,
+    parts,
+    startRaw,
+    endRaw,
+  }
+}
+
+function aggregateFoldMeta(turns) {
+  let rawTotal = 0
+  let autoTurns = 0
+  let editedTurns = 0
+  const kinds = {}
+  for (const t of turns || []) {
+    const ag = t?.autoGroup
+    const gg = t?.goalGroup
+    rawTotal += ag?.count ?? gg?.count ?? 1
+    autoTurns += ag?.autoTurns ?? gg?.goalTurns ?? 0
+    if (t?.editHistory?.totalVersions >= 2) editedTurns += 1
+    const srcKinds = ag?.kinds ?? (gg ? { goal: gg.goalTurns } : null)
+    if (srcKinds) {
+      for (const [k, v] of Object.entries(srcKinds)) {
+        if (v > 0) kinds[k] = (kinds[k] || 0) + v
+      }
+    }
+  }
+  const pills = []
+  for (const k of ['goal', 'job', 'subagent', 'schedule', 'auto']) {
+    if ((kinds[k] || 0) > 0) {
+      pills.push({ key: k, text: `${AUTO_KIND_META[k].icon}+${kinds[k]}`, isEdit: false, label: `${kinds[k]} 轮${AUTO_KIND_META[k].label}` })
+    }
+  }
+  if (editedTurns > 0) {
+    pills.push({ key: 'edit', text: `✎${editedTurns}`, isEdit: true, label: `${editedTurns} 轮含编辑重发` })
+  }
+  return { rawTotal, autoTurns, editedTurns, pills }
+}
+
+function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
   const initialWarm = lookupWarmFamily(sessionId)
   const [data, setData] = useState(() => (initialWarm ? initialWarm.data : null))
   const [loading, setLoading] = useState(() => !initialWarm)
@@ -1445,17 +1552,17 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
   }, [openSession])
 
   const renderTurnBadges = (node, turn) => {
-    const goal = turn?.goalGroup
+    const autoInfo = formatAutoGroupInfo(turn)
     const edit = turn?.editHistory
-    if (!goal && !edit) return null
+    if (!autoInfo && !edit) return null
     return (
       <span className="dswb-fft-turn-badges">
-        {goal && (
+        {autoInfo && (
           <span
             className="dswb-fft-goal-pill"
-            title={`目标模式：共 ${goal.count} 轮（含 ${goal.goalTurns} 轮自动触发，原第 ${goal.startRawTurn}–${goal.endRawTurn} 轮）`}
+            title={autoInfo.title}
           >
-            🎯 {goal.count}轮
+            {autoInfo.badge}
           </span>
         )}
         {edit && edit.totalVersions >= 2 && (
@@ -1636,6 +1743,8 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
 
             <svg className="dswb-fft-svg" width={layout.width} height={layout.height}>
               {layout.edges.map((e, idx) => {
+                const isCur = e.isCurrentPath === true
+                const flowColor = 'var(--dsw-alias-state-business-primary,#5b7cfa)'
                 if (e.kind === 'trunk') {
                   return (
                     <g key={idx}>
@@ -1644,12 +1753,24 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                         y1={e.y1}
                         x2={e.x}
                         y2={e.y2}
-                        stroke={e.color}
-                        strokeWidth="2"
+                        stroke={isCur ? flowColor : e.color}
+                        strokeWidth={isCur ? '2.6' : '2'}
                         strokeLinecap="round"
-                        opacity="0.72"
+                        opacity={isCur ? '0.95' : '0.72'}
                       />
-                      <circle cx={e.x} cy={e.y1} r="3" fill={e.color} />
+                      {isCur && (
+                        <line
+                          className="dswb-fft-flow-line"
+                          x1={e.x}
+                          y1={e.y1}
+                          x2={e.x}
+                          y2={e.y2}
+                          stroke="#93c5fd"
+                          strokeWidth="2.4"
+                          strokeLinecap="round"
+                        />
+                      )}
+                      {!isCur && <circle cx={e.x} cy={e.y1} r="3" fill={e.color} />}
                     </g>
                   )
                 }
@@ -1658,33 +1779,69 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                   const d = `M ${e.x1} ${e.y1} Q ${e.x1} ${e.y2}, ${e.x1 + r} ${e.y2} L ${e.x2} ${e.y2}`
                   return (
                     <g key={idx}>
-                      <path d={d} fill="none" stroke={e.color} strokeWidth="2" strokeLinecap="round" opacity="0.9" />
-                      <circle cx={e.x2} cy={e.y2} r="2.5" fill={e.color} />
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke={isCur ? flowColor : e.color}
+                        strokeWidth={isCur ? '2.6' : '2'}
+                        strokeLinecap="round"
+                        opacity={isCur ? '0.95' : '0.9'}
+                      />
+                      {isCur && (
+                        <path
+                          className="dswb-fft-flow-line"
+                          d={d}
+                          fill="none"
+                          stroke="#93c5fd"
+                          strokeWidth="2.4"
+                          strokeLinecap="round"
+                        />
+                      )}
+                      <circle cx={e.x2} cy={e.y2} r={isCur ? '3' : '2.5'} fill={isCur ? flowColor : e.color} />
                     </g>
                   )
                 }
                 if (e.kind === 'curve') {
                   const dx = Math.max(24, (e.x2 - e.x1) * 0.55)
                   const d = `M ${e.x1} ${e.y1} C ${e.x1 + dx} ${e.y1}, ${e.x2 - dx} ${e.y2}, ${e.x2} ${e.y2}`
-                  return <path key={idx} d={d} fill="none" stroke={e.color} strokeWidth="2" opacity="0.88" />
+                  return (
+                    <g key={idx}>
+                      <path d={d} fill="none" stroke={isCur ? flowColor : e.color} strokeWidth={isCur ? '2.6' : '2'} opacity="0.9" />
+                      {isCur && <path className="dswb-fft-flow-line" d={d} fill="none" stroke="#93c5fd" strokeWidth="2.4" />}
+                    </g>
+                  )
                 }
                 return (
-                  <line
-                    key={idx}
-                    x1={e.x1}
-                    y1={e.y1}
-                    x2={e.x2}
-                    y2={e.y2}
-                    stroke={e.color}
-                    strokeWidth="2"
-                    strokeDasharray={e.kind === 'dashed' ? '4 4' : undefined}
-                    opacity={e.kind === 'dashed' ? '0.68' : '0.9'}
-                  />
+                  <g key={idx}>
+                    <line
+                      x1={e.x1}
+                      y1={e.y1}
+                      x2={e.x2}
+                      y2={e.y2}
+                      stroke={isCur ? flowColor : e.color}
+                      strokeWidth={isCur ? '2.6' : '2'}
+                      strokeDasharray={e.kind === 'dashed' && !isCur ? '4 4' : undefined}
+                      opacity={isCur ? '0.95' : (e.kind === 'dashed' ? '0.68' : '0.9')}
+                    />
+                    {isCur && (
+                      <line
+                        className="dswb-fft-flow-line"
+                        x1={e.x1}
+                        y1={e.y1}
+                        x2={e.x2}
+                        y2={e.y2}
+                        stroke="#93c5fd"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                      />
+                    )}
+                  </g>
                 )
               })}
             </svg>
 
             {layout.items.map((item) => {
+              const nodeWorking = Boolean(item.node && !item.node.virtual && (item.node.isRunning || liveRunningIds?.has?.(item.node.id)))
               const styleVars = {
                 left: item.x,
                 top: item.y,
@@ -1708,7 +1865,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                   <div key={item.id} className="dswb-fft-node" style={styleVars}>
                     <button
                       type="button"
-                      className={`dswb-fft-branch-card${item.node.isCurrent ? ' is-current' : ''}${isSel ? ' is-selected' : ''}`}
+                      className={`dswb-fft-branch-card${item.node.isCurrent ? ' is-current' : ''}${nodeWorking ? ' is-working' : ''}${isSel ? ' is-selected' : ''}`}
                       aria-busy={opKind ? 'true' : undefined}
                       {...turnMenuProps(item.node, item.node.ownTurns, true)}
                       title={item.node.virtual ? item.node.title : `${item.node.title}（${metaParts.join(' · ')}）· 双击打开`}
@@ -1746,7 +1903,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                     <div
                       role="button"
                       tabIndex={0}
-                      className={`dswb-fft-fork-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}`}
+                      className={`dswb-fft-fork-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}${nodeWorking && item.isLastSegment ? ' is-working' : ''}`}
                       {...turnMenuProps(item.node, [item.seg.turn])}
                       title={`T${item.seg.turn.turn}（${item.fanout} 分支分叉点）：${item.seg.turn.preview}`}
                       onClick={() => setSelected({ kind: 'turn', id: item.id, turn: item.seg.turn, node: item.node, fanout: item.fanout })}
@@ -1792,7 +1949,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                     <div
                       role="button"
                       tabIndex={0}
-                      className={`dswb-fft-turn-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}`}
+                      className={`dswb-fft-turn-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}${nodeWorking && item.isLastSegment ? ' is-working' : ''}`}
                       {...turnMenuProps(item.node, [item.seg.turn])}
                       onDoubleClick={() => openSession(item.node, item.seg.turn)}
                       title={`T${item.seg.turn.turn}：${item.seg.turn.preview}`}
@@ -1817,19 +1974,32 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
 
               if (item.kind === 'fold') {
                 const firstPreview = item.seg.turns[0]?.preview || ''
+                const foldMeta = aggregateFoldMeta(item.seg.turns)
+                const foldSummary = foldMeta.pills.length
+                  ? `（${foldMeta.pills.map((p) => p.label).join('，')}，原共 ${foldMeta.rawTotal} 轮）`
+                  : ''
                 return (
                   <div key={item.id} className="dswb-fft-node dswb-fft-deck" style={styleVars}>
                     <button
                       type="button"
-                      className="dswb-fft-stack"
+                      className={`dswb-fft-stack${nodeWorking && item.isLastSegment ? ' is-working' : ''}`}
                       {...turnMenuProps(item.node, item.seg.turns)}
                       aria-expanded="false"
-                      title={`点击展开 T${item.seg.firstTurn}–T${item.seg.lastTurn}，右键选择轮次跳转`}
+                      title={`点击展开 T${item.seg.firstTurn}–T${item.seg.lastTurn}${foldSummary}，右键选择轮次跳转`}
                       onClick={() => toggleFold(item.id)}
                     >
                       <span className="dswb-fft-stack-top">
                         <span className="dswb-fft-stack-top-row">
                           <span className="dswb-fft-stack-range">T{item.seg.firstTurn}–T{item.seg.lastTurn}</span>
+                          {foldMeta.pills.length > 0 && (
+                            <span className="dswb-fft-stack-badges">
+                              {foldMeta.pills.slice(0, 3).map((p) => (
+                                <span key={p.key} className={`dswb-fft-stack-badge${p.isEdit ? ' is-edit' : ''}`} title={p.label}>
+                                  {p.text}
+                                </span>
+                              ))}
+                            </span>
+                          )}
                           <span className="dswb-fft-stack-count">{item.seg.turns.length} 轮
                             <svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 2 3 3-3 3" /></svg>
                           </span>
@@ -1869,23 +2039,36 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
                       {item.seg.turns.slice(start, start + PAGE_SIZE).map((t, idx) => {
                         const cardId = `${item.id}:t${t.turn}`
                         const isSel = selected?.kind === 'turn' && selected.id === cardId
+                        const hasEdit = Boolean(t.editHistory?.totalVersions >= 2)
+                        const isVeryLast = nodeWorking && item.isLastSegment && (start + idx === total - 1)
                         return (
                           <div
                             key={cardId}
                             className="dswb-fft-unfold-item"
                             style={{ animationDelay: `${Math.min(idx * 26, 220)}ms` }}
                           >
-                            <button
-                              type="button"
-                              className={`dswb-fft-turn-card${isSel ? ' is-selected' : ''}`}
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              className={`dswb-fft-turn-card${isSel ? ' is-selected' : ''}${hasEdit ? ' is-edited' : ''}${isVeryLast ? ' is-working' : ''}`}
                               {...turnMenuProps(item.node, [t])}
                               onDoubleClick={() => openSession(item.node, t)}
                               title={`T${t.turn}：${t.preview}`}
                               onClick={() => setSelected({ kind: 'turn', id: cardId, turn: t, node: item.node })}
+                              onKeyDown={(ev) => {
+                                if (ev.target !== ev.currentTarget) return
+                                if (ev.key === 'Enter' || ev.key === ' ') {
+                                  ev.preventDefault()
+                                  setSelected({ kind: 'turn', id: cardId, turn: t, node: item.node })
+                                }
+                              }}
                             >
-                              <span className="dswb-fft-turn-head"><span>T{t.turn}</span></span>
+                              <span className="dswb-fft-turn-head">
+                                <span>T{t.turn}</span>
+                                {renderTurnBadges(item.node, t)}
+                              </span>
                               <span className="dswb-fft-turn-prev">{t.preview}</span>
-                            </button>
+                            </div>
                           </div>
                         )
                       })}
@@ -1956,7 +2139,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
             <>
               <strong>
                 {selected.node.title} · T{selected.turn.turn}
-                {selected.turn.goalGroup ? `（🎯 目标共 ${selected.turn.goalGroup.count} 轮，原 T${selected.turn.goalGroup.startRawTurn}–T${selected.turn.goalGroup.endRawTurn}）` : ''}
+                {formatAutoGroupInfo(selected.turn) ? `（${formatAutoGroupInfo(selected.turn).title}）` : ''}
                 {selected.turn.editHistory ? `（✎ ${selected.turn.editHistory.totalVersions} 个编辑版本）` : ''}
                 {selected.fanout ? `（${selected.fanout} 分支分叉点）` : ''}：
               </strong>
@@ -2023,8 +2206,56 @@ function ForkFamilyTreeCanvas({ sessionId, openSession }) {
  * - Keeps the inner canvas mounted for a brief 8s grace window after the user
  *   switches away, then unmounts it completely to free memory, DOM & styles.
  */
+function useLiveRunningIds(ctx) {
+  const [runningIds, setRunningIds] = useState(() => new Set())
+  useEffect(() => {
+    const compute = () => {
+      const next = new Set()
+      try {
+        const byId = ctx?.sessions?.list?.getSnapshot?.()?.byId || {}
+        const statusMap = ctx?.uiSession?.sessionStatus?.getSnapshot?.()
+        for (const [id, session] of Object.entries(byId)) {
+          if (!session) continue
+          const isRun = (statusMap instanceof Map ? statusMap.get(id)?.running : undefined) ?? session.running === true
+          if (!isRun) continue
+          if (session.origin === 'subagent' && session.parentId) {
+            next.add(String(session.parentId))
+          } else {
+            next.add(String(id))
+          }
+        }
+      } catch { /* best-effort */ }
+      setRunningIds((prev) => {
+        if (prev.size === next.size) {
+          let same = true
+          for (const id of next) if (!prev.has(id)) { same = false; break }
+          if (same) return prev
+        }
+        return next
+      })
+    }
+    compute()
+    const unsubs = []
+    try {
+      const sub1 = ctx?.uiSession?.sessionStatus?.subscribe?.(compute)
+      if (typeof sub1 === 'function') unsubs.push(sub1)
+    } catch { /* ignore */ }
+    try {
+      const sub2 = ctx?.sessions?.list?.subscribe?.(compute)
+      if (typeof sub2 === 'function') unsubs.push(sub2)
+    } catch { /* ignore */ }
+    return () => {
+      for (const u of unsubs) {
+        try { u() } catch { /* ignore */ }
+      }
+    }
+  }, [ctx])
+  return runningIds
+}
+
 function createForkFamilyTreeShell(ctx, deps = {}) {
   return function ForkFamilyTreeShell(props) {
+    const liveRunningIds = useLiveRunningIds(ctx)
     const resolveSid = () => {
       if (props && props.sessionId != null && String(props.sessionId)) return String(props.sessionId)
       try {
@@ -2047,6 +2278,12 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
 
     const openSession = (node, turn) => {
       if (node.virtual) return
+      const isCurrentTarget = sid && String(node.id) === sid
+      if (isCurrentTarget) {
+        if (turn) deps.openBranch(node, turn)
+        props.openView?.('chat', '')
+        return
+      }
       deps.openBranch(node, turn)
       props.openView?.('chat', '')
     }
@@ -2056,7 +2293,7 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
     // overhead while hidden AND avoids the 0px height deadlock before styles mount.
     return (
       <div className="dswb-fft-host" style={{ width: '100%', height: '100%', minHeight: 240 }}>
-        {sid ? <ForkFamilyTreeCanvas key={sid} sessionId={sid} openSession={openSession} /> : null}
+        {sid ? <ForkFamilyTreeCanvas key={sid} sessionId={sid} openSession={openSession} liveRunningIds={liveRunningIds} /> : null}
       </div>
     )
   }

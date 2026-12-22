@@ -1181,6 +1181,8 @@ function SessionPanel({ workspacesSvc, close }) {
   const [aa, setAa] = useState({ settings: { inactiveDays: 0, skipStarred: true }, lastRunAt: null, lastArchivedCount: 0 })
   const [aaOpen, setAaOpen] = useState(false)
   const [aaBusy, setAaBusy] = useState(false)
+  const [compactionBeta, setCompactionBeta] = useState(false)
+  const [compactionBetaBusy, setCompactionBetaBusy] = useState(false)
   const [perfOpen, setPerfOpen] = useState(false)
   const [draftSortMode, setDraftSortModeState] = useState(() => getDraftSortMode())
   useEffect(() => subscribeDraftSortMode((m) => setDraftSortModeState(m)), [])
@@ -1689,6 +1691,7 @@ function SessionPanel({ workspacesSvc, close }) {
   // 存储统计刻意不在这里预取：它要 stat 每条日志，只在用户展开面板时才算。
   useEffect(() => {
     loadAutoArchive()
+    loadCompactionBeta()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -2211,6 +2214,33 @@ function SessionPanel({ workspacesSvc, close }) {
       .catch(() => {})
   }
 
+  const loadCompactionBeta = () => {
+    fetch('/dswb-compaction/beta')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((r) => { if (r && typeof r.enabled === 'boolean') setCompactionBeta(r.enabled) })
+      .catch(() => {})
+  }
+
+  const toggleCompactionBeta = () => {
+    if (compactionBetaBusy) return
+    const next = !compactionBeta
+    setCompactionBetaBusy(true)
+    postJSON('/dswb-compaction/beta', { enabled: next })
+      .then((r) => {
+        const enabled = Boolean(r && r.enabled)
+        setCompactionBetaBusy(false)
+        setCompactionBeta(enabled)
+        try { window.dispatchEvent(new CustomEvent('dswb-compaction-beta-changed', { detail: { enabled } })) } catch {}
+        showToast(enabled
+          ? '已开启压缩扩展功能（Beta），输入栏压缩按钮已开放扩展选项'
+          : '已关闭压缩扩展功能（Beta），压缩按钮已恢复仅原生压缩')
+      })
+      .catch((e) => {
+        setCompactionBetaBusy(false)
+        setError(String((e && e.message) || e))
+      })
+  }
+
   const updateAutoArchive = (patch) => {
     if (aaBusy) return
     setAaBusy(true)
@@ -2726,6 +2756,21 @@ function SessionPanel({ workspacesSvc, close }) {
                   <path d="M5.2 3v10M5.2 3L3.3 5M5.2 3l1.9 2M10.8 13V3M10.8 13l-1.9-2M10.8 13l1.9-2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
                 草稿排序：{draftSortMode === DRAFT_SORT_MODES.PINNED_GROUP ? '置顶分组' : '时间混排'}
+              </button>
+              <button
+                type="button"
+                className={'archv-btn' + (compactionBeta ? ' archv-go' : '')}
+                disabled={compactionBetaBusy}
+                aria-pressed={compactionBeta}
+                title={compactionBeta
+                  ? '压缩扩展功能（Beta）已开启：包含自定义压缩算法、原文召回、轨迹/部分/紧急压缩、上下文固定、工具调用编辑、压缩历史与裁剪。点击关闭并恢复仅原生压缩'
+                  : '压缩扩展功能（Beta）默认关闭：输入栏压缩按钮仅开放原生压缩，避免当前实验性功能不完全导致错误。点击开启 Beta 扩展'}
+                onClick={toggleCompactionBeta}
+              >
+                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
+                  <path d="M8 1.5v4m-2.8-2.8L8 5.5l2.8-2.8M3 8h10M8 14.5v-4m-2.8 2.8L8 10.5l2.8 2.8" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                压缩扩展 Beta：{compactionBeta ? '已开启' : '已关闭'}
               </button>
               <button
                 type="button"
