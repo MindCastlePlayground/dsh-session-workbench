@@ -300,3 +300,38 @@ test('Item 6: background job, subagent wake, and schedule turns merge into prece
   assert.equal(tree.root.ownTurns[0].autoGroup.kinds.job, 1)
   assert.equal(tree.root.ownTurns[0].autoGroup.kinds.subagent, 1)
 })
+
+test('Item 7: notice/relay notification turns (webhook, timeline-priority, agent-message, user+form:notice) merge into preceding turn', () => {
+  const events = [
+    { seq: 0, type: 'turn/start', data: { turn: 1 }, time: 100 },
+    { seq: 1, type: 'user/message', data: { id: 'u1', content: '等待通知', source: { kind: 'user' } }, time: 101 },
+    { seq: 2, type: 'turn/end', data: { turn: 1 }, time: 102 },
+    // webhook notice
+    { seq: 3, type: 'turn/start', data: { turn: 2 }, time: 200 },
+    { seq: 4, type: 'user/message', data: { id: 'n1', content: 'webhook fired', source: { kind: 'webhook', form: 'notice', summary: 'CI done' } }, time: 201 },
+    { seq: 5, type: 'turn/end', data: { turn: 2 }, time: 202 },
+    // agent-message relay
+    { seq: 6, type: 'turn/start', data: { turn: 3 }, time: 300 },
+    { seq: 7, type: 'user/message', data: { id: 'n2', content: 'peer msg', source: { kind: 'agent-message', form: 'relay' } }, time: 301 },
+    { seq: 8, type: 'turn/end', data: { turn: 3 }, time: 302 },
+    // plugin notice with kind:user + form:notice
+    { seq: 9, type: 'turn/start', data: { turn: 4 }, time: 400 },
+    { seq: 10, type: 'user/message', data: { id: 'n3', content: 'plugin notice', source: { kind: 'user', form: 'notice' } }, time: 401 },
+    { seq: 11, type: 'turn/end', data: { turn: 4 }, time: 402 },
+    // subagent-settled notice
+    { seq: 12, type: 'turn/start', data: { turn: 5 }, time: 500 },
+    { seq: 13, type: 'user/message', data: { id: 'n4', content: 'subagent settled', source: { kind: 'subagent-settled', form: 'notice' } }, time: 501 },
+    { seq: 14, type: 'turn/end', data: { turn: 5 }, time: 502 },
+  ]
+
+  const turns = extractSessionTurns(events)
+  assert.equal(turns.length, 1)
+  assert.equal(turns[0].turn, 1)
+  assert.deepEqual(turns[0].autoGroup, {
+    count: 5,
+    autoTurns: 4,
+    startRawTurn: 1,
+    endRawTurn: 5,
+    kinds: { notice: 3, subagent: 1 },
+  })
+})

@@ -208,9 +208,10 @@ const FORK_TREE_CSS = `
 .dswb-fft-stack-badge.is-edit{border-color:color-mix(in srgb,#f59e0b 46%,transparent);background:color-mix(in srgb,#f59e0b 15%,transparent);color:color-mix(in srgb,#fbbf24 84%,var(--dsw-alias-label-primary,inherit))}
 @keyframes dswb-fft-flow{from{stroke-dashoffset:36}to{stroke-dashoffset:0}}
 .dswb-fft-flow-line{stroke-dasharray:8 10;animation:dswb-fft-flow 1.25s linear infinite;filter:drop-shadow(0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 70%,transparent))}
-@keyframes dswb-fft-working-pulse{0%,100%{box-shadow:0 0 0 1.5px var(--dsw-alias-state-business-primary,#5b7cfa),0 0 10px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 45%,transparent)}50%{box-shadow:0 0 0 2.5px #38bdf8,0 0 18px color-mix(in srgb,#38bdf8 65%,transparent)}}
-.dswb-fft-branch-card.is-working,.dswb-fft-turn-card.is-working,.dswb-fft-fork-card.is-working,.dswb-fft-stack.is-working .dswb-fft-stack-top{border-color:var(--dsw-alias-state-business-primary,#5b7cfa);animation:dswb-fft-working-pulse 1.8s ease-in-out infinite}
-@media (prefers-reduced-motion:reduce){.dswb-fft-flow-line{stroke-dasharray:none;animation:none}.dswb-fft-branch-card.is-working,.dswb-fft-turn-card.is-working,.dswb-fft-fork-card.is-working,.dswb-fft-stack.is-working .dswb-fft-stack-top{animation:none;box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary,#5b7cfa)}}
+@keyframes dswb-fft-working-pulse{0%,100%{border-color:var(--dsw-alias-state-business-primary,#5b7cfa);box-shadow:0 0 0 1.5px var(--dsw-alias-state-business-primary,#5b7cfa),0 0 12px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 55%,transparent)}50%{border-color:#38bdf8;box-shadow:0 0 0 2.5px #38bdf8,0 0 20px color-mix(in srgb,#38bdf8 75%,transparent)}}
+.dswb-fft-branch-card.is-working,.dswb-fft-turn-card.is-working,.dswb-fft-fork-card.is-working,.dswb-fft-stack.is-working .dswb-fft-stack-top{border-color:var(--dsw-alias-state-business-primary,#5b7cfa)!important;animation:dswb-fft-working-pulse 1.5s ease-in-out infinite}
+.dswb-fft-working-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#38bdf8;box-shadow:0 0 0 2px color-mix(in srgb,#38bdf8 30%,transparent);flex:none;animation:dswb-fft-working-pulse 1.5s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.dswb-fft-flow-line{stroke-dasharray:none;animation:none}.dswb-fft-branch-card.is-working,.dswb-fft-turn-card.is-working,.dswb-fft-fork-card.is-working,.dswb-fft-stack.is-working .dswb-fft-stack-top,.dswb-fft-working-dot{animation:none;box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary,#5b7cfa)}}
 .dswb-fft-edit-pop{position:fixed;z-index:2147483610;width:min(320px,calc(100vw - 24px));max-height:min(340px,calc(100vh - 80px));overflow-y:auto;padding:8px;border-radius:12px;background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-layer-2,#1b2230));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(20px) saturate(140%));box-shadow:var(--dsw-elevation-prominent,0 10px 28px rgba(0,0,0,.38)),inset 0 0 0 1px color-mix(in srgb,#f59e0b 42%,var(--dsw-alias-border-l2,#8884));color:var(--dsw-alias-label-primary,#e6eaf2);display:flex;flex-direction:column;gap:5px}
 .dswb-fft-edit-pop-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 5px;font-size:11px;font-weight:600;color:color-mix(in srgb,#fbbf24 80%,var(--dsw-alias-label-primary,inherit));border-bottom:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2))}
 .dswb-fft-edit-ver{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border-radius:8px;border:.5px solid transparent;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#161b26) 75%,transparent);color:inherit;font:inherit;font-size:11.5px;text-align:left;cursor:pointer;transition:background-color .14s ease,border-color .14s ease}
@@ -1200,9 +1201,12 @@ const AUTO_KIND_META = Object.freeze({
   goal: { icon: '🎯', label: '目标模式' },
   job: { icon: '⚡', label: '后台任务' },
   subagent: { icon: '🤖', label: '子代理' },
+  notice: { icon: '🔔', label: '通知消息' },
   schedule: { icon: '⏰', label: '定时触发' },
   auto: { icon: '⚙', label: '自动触发' },
 })
+
+const AUTO_KIND_ORDER = ['goal', 'job', 'subagent', 'notice', 'schedule', 'auto']
 
 function formatAutoGroupInfo(turn) {
   const ag = turn?.autoGroup
@@ -1212,9 +1216,8 @@ function formatAutoGroupInfo(turn) {
   const kinds = ag?.kinds ?? (gg ? { goal: gg.goalTurns } : {})
   const startRaw = ag?.startRawTurn ?? gg?.startRawTurn ?? turn?.rawTurn ?? turn?.turn
   const endRaw = ag?.endRawTurn ?? gg?.endRawTurn ?? startRaw
-  const iconOrder = ['goal', 'job', 'subagent', 'schedule', 'auto']
-  const icons = iconOrder.filter((k) => (kinds[k] || 0) > 0).map((k) => AUTO_KIND_META[k].icon)
-  const parts = iconOrder
+  const icons = AUTO_KIND_ORDER.filter((k) => (kinds[k] || 0) > 0).map((k) => AUTO_KIND_META[k].icon)
+  const parts = AUTO_KIND_ORDER
     .filter((k) => (kinds[k] || 0) > 0)
     .map((k) => `${kinds[k]} 轮${AUTO_KIND_META[k].label}`)
   return {
@@ -1246,7 +1249,7 @@ function aggregateFoldMeta(turns) {
     }
   }
   const pills = []
-  for (const k of ['goal', 'job', 'subagent', 'schedule', 'auto']) {
+  for (const k of AUTO_KIND_ORDER) {
     if ((kinds[k] || 0) > 0) {
       pills.push({ key: k, text: `${AUTO_KIND_META[k].icon}+${kinds[k]}`, isEdit: false, label: `${kinds[k]} 轮${AUTO_KIND_META[k].label}` })
     }
@@ -1964,6 +1967,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
                     >
                       <span className="dswb-fft-turn-head">
                         <span>T{item.seg.turn.turn}</span>
+                        {nodeWorking && item.isLastSegment && <span className="dswb-fft-working-dot" title="当前正在工作中" />}
                         {renderTurnBadges(item.node, item.seg.turn)}
                       </span>
                       <span className="dswb-fft-turn-prev">{item.seg.turn.preview}</span>
@@ -2206,56 +2210,65 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds }) {
  * - Keeps the inner canvas mounted for a brief 8s grace window after the user
  *   switches away, then unmounts it completely to free memory, DOM & styles.
  */
-function useLiveRunningIds(ctx) {
-  const [runningIds, setRunningIds] = useState(() => new Set())
-  useEffect(() => {
-    const compute = () => {
-      const next = new Set()
-      try {
-        const byId = ctx?.sessions?.list?.getSnapshot?.()?.byId || {}
-        const statusMap = ctx?.uiSession?.sessionStatus?.getSnapshot?.()
-        for (const [id, session] of Object.entries(byId)) {
-          if (!session) continue
-          const isRun = (statusMap instanceof Map ? statusMap.get(id)?.running : undefined) ?? session.running === true
-          if (!isRun) continue
-          if (session.origin === 'subagent' && session.parentId) {
-            next.add(String(session.parentId))
-          } else {
-            next.add(String(id))
-          }
-        }
-      } catch { /* best-effort */ }
-      setRunningIds((prev) => {
-        if (prev.size === next.size) {
-          let same = true
-          for (const id of next) if (!prev.has(id)) { same = false; break }
-          if (same) return prev
-        }
-        return next
-      })
+function collectLiveRunningIds(byId, statusMap) {
+  const next = new Set()
+  if (!byId || typeof byId !== 'object') return next
+  const resolveRoot = (session) => {
+    let cur = session.parentId
+    const seen = new Set([session.id])
+    while (cur && !seen.has(cur)) {
+      seen.add(cur)
+      const parent = byId[cur]
+      if (!parent || parent.origin !== 'subagent' || !parent.parentId) return String(cur)
+      cur = parent.parentId
     }
-    compute()
-    const unsubs = []
-    try {
-      const sub1 = ctx?.uiSession?.sessionStatus?.subscribe?.(compute)
-      if (typeof sub1 === 'function') unsubs.push(sub1)
-    } catch { /* ignore */ }
-    try {
-      const sub2 = ctx?.sessions?.list?.subscribe?.(compute)
-      if (typeof sub2 === 'function') unsubs.push(sub2)
-    } catch { /* ignore */ }
-    return () => {
-      for (const u of unsubs) {
-        try { u() } catch { /* ignore */ }
+    return session.parentId ? String(session.parentId) : null
+  }
+  for (const [id, session] of Object.entries(byId)) {
+    if (!session) continue
+    const st = statusMap instanceof Map ? statusMap.get(id) : undefined
+    const isRun = st?.running ?? session.running === true
+    if (!isRun) continue
+    if (session.origin === 'subagent' && session.parentId) {
+      const root = resolveRoot(session)
+      if (root) next.add(root)
+    } else {
+      next.add(String(id))
+    }
+  }
+  return next
+}
+
+function switchToChatTab(hostEl, openView) {
+  if (typeof document !== 'undefined') {
+    const scope = hostEl?.closest?.('[data-conversation-session]') || document
+    const tabs = [...scope.querySelectorAll('[data-conversation-tabs] button[role="tab"]')]
+    if (tabs.length > 0) {
+      const chatTab =
+        tabs.find((btn) => /^(对话|Chat|チャット)$/i.test((btn.textContent || '').trim())) ||
+        tabs.find((btn) => btn.getAttribute('aria-selected') !== 'true') ||
+        tabs[0]
+      if (chatTab) {
+        chatTab.click()
+        return true
       }
     }
-  }, [ctx])
-  return runningIds
+  }
+  try {
+    openView?.('chat', '')
+  } catch { /* ignore */ }
+  return false
 }
 
 function createForkFamilyTreeShell(ctx, deps = {}) {
   return function ForkFamilyTreeShell(props) {
-    const liveRunningIds = useLiveRunningIds(ctx)
+    const hostRef = useRef(null)
+    const sessionsById = typeof props.useSessions === 'function' ? props.useSessions((s) => s?.byId) : null
+    const statusMap = typeof props.useSessionStatus === 'function' ? props.useSessionStatus((s) => s) : null
+    const liveRunningIds = useMemo(
+      () => collectLiveRunningIds(sessionsById, statusMap),
+      [sessionsById, statusMap],
+    )
     const resolveSid = () => {
       if (props && props.sessionId != null && String(props.sessionId)) return String(props.sessionId)
       try {
@@ -2273,7 +2286,7 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
     const sid = resolveSid()
 
     useEffect(() => {
-      if (deps.pendingFor?.(sid)) props.openView?.('chat', '')
+      if (deps.pendingFor?.(sid)) switchToChatTab(hostRef.current, props.openView)
     }, [sid, props.openView])
 
     const openSession = (node, turn) => {
@@ -2281,18 +2294,18 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
       const isCurrentTarget = sid && String(node.id) === sid
       if (isCurrentTarget) {
         if (turn) deps.openBranch(node, turn)
-        props.openView?.('chat', '')
+        switchToChatTab(hostRef.current, props.openView)
         return
       }
       deps.openBranch(node, turn)
-      props.openView?.('chat', '')
+      switchToChatTab(hostRef.current, props.openView)
     }
 
     // DSH's `conversation.view` slot mounts only the active view (`{ only: viewId }`),
     // so rendering the canvas directly when `sid` is present guarantees zero idle
     // overhead while hidden AND avoids the 0px height deadlock before styles mount.
     return (
-      <div className="dswb-fft-host" style={{ width: '100%', height: '100%', minHeight: 240 }}>
+      <div ref={hostRef} className="dswb-fft-host" style={{ width: '100%', height: '100%', minHeight: 240 }}>
         {sid ? <ForkFamilyTreeCanvas key={sid} sessionId={sid} openSession={openSession} liveRunningIds={liveRunningIds} /> : null}
       </div>
     )

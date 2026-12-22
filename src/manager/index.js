@@ -2897,15 +2897,22 @@ export function apply(ctx) {
     const memberIds = [...familyIds].filter((id) => visible.has(id))
 
     const liveRunningSet = new Set()
+    const agentsSvc = ctx.get?.('agents')
     for (const s of live?.list?.() ?? []) {
       if (!s || !s.header?.id) continue
-      const running = s.running === true || s.status?.running === true
+      const sidStr = String(s.header.id)
+      const agent = agentsSvc?.get?.(sidStr)
+      const running = s.running === true
+        || s.status?.running === true
+        || agent?.running === true
+        || agent?.busy === true
+        || agent?.state === 'running'
       if (!running) continue
       if (s.header.origin === 'subagent') {
         const parent = typeof s.header.parentSession === 'string' ? s.header.parentSession : null
         if (parent) liveRunningSet.add(parent)
       } else {
-        liveRunningSet.add(String(s.header.id))
+        liveRunningSet.add(sidStr)
       }
     }
 

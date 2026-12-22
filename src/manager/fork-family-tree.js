@@ -11,10 +11,12 @@ import { EDIT_EVENT_SOURCE, isSeqHidden, mergeRanges, rebuildEditTree } from '..
 
 const MAX_PREVIEW_LEN = 76
 
+const INJECTED_SOURCE_FORMS = new Set(['instructions', 'notice', 'notification', 'relay', 'catalog', 'snapshot', 'recall'])
+
 function isInjectedUserMessage(msg) {
   const src = msg && typeof msg === 'object' ? msg.source : null
   if (!src || typeof src !== 'object') return false
-  if (src.form === 'instructions') return true
+  if (typeof src.form === 'string' && INJECTED_SOURCE_FORMS.has(src.form)) return true
   return typeof src.kind === 'string' && src.kind !== 'user'
 }
 
@@ -42,13 +44,29 @@ function compactPreview(raw, maxLen = MAX_PREVIEW_LEN) {
 function classifyAutoSourceKind(msg) {
   const src = msg && typeof msg === 'object' ? msg.source : null
   if (!src || typeof src !== 'object') return null
-  if (src.kind === 'user' && src.form !== 'instructions') return null
+  const form = typeof src.form === 'string' ? src.form.toLowerCase() : ''
   const kind = typeof src.kind === 'string' ? src.kind.toLowerCase() : ''
+  if (kind === 'user' && !INJECTED_SOURCE_FORMS.has(form)) return null
   if (kind === 'goal' || kind.startsWith('goal/')) return 'goal'
   if (kind === 'tool-jobs' || kind === 'job' || kind === 'background-job' || kind.startsWith('job/') || kind.startsWith('job-')) return 'job'
   if (kind === 'subagent' || kind.startsWith('subagent/') || kind.startsWith('subagent-') || kind === 'agent-wake') return 'subagent'
   if (kind === 'schedule' || kind === 'scheduled' || kind === 'cron' || kind === 'timer') return 'schedule'
-  if (src.form === 'instructions' || kind) return 'auto'
+  if (
+    form === 'notice'
+    || form === 'notification'
+    || form === 'relay'
+    || kind === 'webhook'
+    || kind === 'timeline-priority'
+    || kind === 'agent-message'
+    || kind === 'team-message'
+    || kind === 'cua-held-inputs'
+    || kind === 'cua-inputs-released'
+    || kind === 'notification'
+    || kind.endsWith('-notice')
+  ) {
+    return 'notice'
+  }
+  if (INJECTED_SOURCE_FORMS.has(form) || kind) return 'auto'
   return null
 }
 
