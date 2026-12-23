@@ -185,6 +185,18 @@ test('fork-family store persists across restarts and rejects rev: fingerprints',
   assert.deepEqual(await storeC.entries(), {})
 })
 
+test('a family snapshot observes pending writes, including a newly created side chat', async () => {
+  const store = createForkFamilyStore({ dir: join(root, 'ordered-snapshot') })
+  await store.entries()
+  const write = store.merge({
+    side: { firstMsgId: 'shared', firstMsgSeq: 1, isSeeded: true, inheritedEventCount: 3, updatedAt: 1 },
+  })
+  const snapshot = await store.entries()
+  await write
+  assert.equal(snapshot.side?.firstMsgId, 'shared')
+  assert.deepEqual(store.idsByFirstMsgId('shared'), ['side'])
+})
+
 test('branch-points persists fork-family index and skips unrelated sessions on subsequent calls', async () => {
   const stateDir = join(root, 'integration')
   process.env.DSH_SESSIONS_MANAGER_TRASH_DIR = join(stateDir, 'trash')
@@ -308,7 +320,6 @@ test('branch-points persists fork-family index and skips unrelated sessions on s
       snapshotEvents: () => fork2Events,
     })
   }
-  await new Promise((r) => setTimeout(r, 30))
   const readsBeforeThird = openReads
   const third = await call('/archived-sessions/branch-points', { sessionId: 'src-1' })
   assert.equal(third.status, 200)

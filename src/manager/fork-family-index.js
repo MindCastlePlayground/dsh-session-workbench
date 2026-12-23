@@ -177,7 +177,7 @@ export function createForkFamilyStore({ dir, file }) {
         cache = (await readRaw()).entries
         rebuildInvertedIndex(cache)
       }
-      await mutator(cache)
+      if (mutator) await mutator(cache)
       return cache
     })
     chain = operation.catch(() => {})
@@ -188,11 +188,10 @@ export function createForkFamilyStore({ dir, file }) {
     peek() {
       return cache
     },
-    async entries() {
-      if (cache) return cache
-      cache = (await readRaw()).entries
-      rebuildInvertedIndex(cache)
-      return cache
+    entries() {
+      // session/created queues a merge without waiting for disk I/O. Read in
+      // queue order so the next branch query sees the same snapshot as the index.
+      return enqueue()
     },
     idsByFirstMsgId(firstMsgId) {
       if (!firstMsgId || !byFirstMsgId) return []
