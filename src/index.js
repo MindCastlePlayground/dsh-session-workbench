@@ -20,13 +20,13 @@ export function apply(ctx) {
   const search = applySearch(ctx, { deletedSessionIds: moves.deletedSessionIds, readMetadata: moves.searchMetadata })
   ctx.inject(['tools'], (scope) => {
     registerSearchTools(scope, search)
-    scope.effect(() => registerManagerAgentTools(scope, moves.routeHandlers, {
+    registerManagerAgentTools(scope, moves.routeHandlers, {
       approve: (agent, details, signal) => requestApproval(scope, agent, {
         callId: details.callId, toolName: details.toolName, signal,
         reason: 'Session workbench action: ' + details.action,
         displayReason: { en: [details.action, ...details.sessionIds, details.request.targetPath].filter(Boolean).join(' · ') },
       }),
-    }), 'session-workbench: manager tools')
+    })
   })
   ctx.inject(coordinationServices, applyCoordination)
   ctx.inject(projectServices, (services) => applyProjects(services, moves))

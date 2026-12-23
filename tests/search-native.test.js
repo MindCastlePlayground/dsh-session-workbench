@@ -89,8 +89,9 @@ test('0.3 search separates checkpoints, error payloads, outputs and current cont
   assert.equal((await search('输出正文')).totalMatches, 0)
   assert.equal((await search('output:输出正文')).totalMatches, 1)
   assert.equal((await search('output:hidden-secret')).totalMatches, 0)
-  const tool = tools.get('workbench_session_search')
-  const res = await tool.execute({ query: '输出正文', scope: 'output', surface: 'current', order: 'relevance' },
+  assert.deepEqual([...tools.keys()], ['workbench_search'])
+  const tool = tools.get('workbench_search')
+  const res = await tool.execute({ action: 'query', query: '输出正文', scope: 'output', surface: 'current', order: 'relevance' },
     { agent: { session: { header: { id: 'two' } } }, signal: AbortSignal.timeout(5000) })
   assert.equal(res.sessions[0].questions[0].paragraphs[0].kind, 'output')
   await post({ action: 'options', includeOutputs: false })

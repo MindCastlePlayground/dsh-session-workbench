@@ -140,11 +140,14 @@ test('preset lookups and late callbacks cannot keep a closed SQLite store on the
 
 test('extended compaction beta defaults to off even after upgrading an existing sqlite store and gates all extended features', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'dswb-beta-upgrade-'))
+  const cleanup = []
   const previous = process.env.DSH_SESSIONS_MANAGER_STAR_DIR
   process.env.DSH_SESSIONS_MANAGER_STAR_DIR = dir
   t.after(() => {
     if (previous === undefined) delete process.env.DSH_SESSIONS_MANAGER_STAR_DIR
     else process.env.DSH_SESSIONS_MANAGER_STAR_DIR = previous
+    // Windows keeps compaction.sqlite locked until the host disposes the store.
+    for (const dispose of cleanup.reverse()) dispose()
     rmSync(dir, { recursive: true, force: true })
   })
   // Simulate pre-upgrade data: non-native algorithm, recall enabled, and a pinned message.
@@ -169,7 +172,6 @@ test('extended compaction beta defaults to off even after upgrading an existing 
   const routes = new Map()
   const prompts = []
   let recallSource
-  const cleanup = []
   let syncCalls = 0
   const ctx = {
     agents: { list: () => [agent], get: sid => (sid === 's1' ? agent : undefined) },
@@ -188,7 +190,6 @@ test('extended compaction beta defaults to off even after upgrading an existing 
   }
   const projection = { sync: () => { syncCalls++ } }
   applyCompaction(ctx, projection)
-  t.after(() => { for (const dispose of cleanup.reverse()) dispose() })
 
   async function callRoute(path, method = 'GET', body = undefined) {
     const req = Readable.from(body === undefined ? [] : [JSON.stringify(body)])

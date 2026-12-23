@@ -1,6 +1,6 @@
 import { createDiskIndex, MIN_INDEX_BYTES } from './disk-index.js'
 import { ftsClauseWords, matchesTextForField, parseSearchQuery } from './query-syntax.js'
-import { register } from '../tools.js'
+import { actionGroup } from '../tools.js'
 import { normalizeWorkspacePath } from '../manager/client/logic.js'
 import { createHash } from 'node:crypto'
 import { promises as fsPromises } from 'node:fs'
@@ -384,8 +384,9 @@ const DATE = { type: 'string', minLength: 1, maxLength: 10 }
 const WORKSPACE_PATH = { anyOf: [{ type: 'string', minLength: 0, maxLength: 4096 }, { type: 'null' }] }
 
 export function registerSearchTools(ctx, search) {
-  register(ctx, 'session_search',
-    'Search titles, notes, tags, user messages and assistant replies. Scope note, tag, summary or output (requires opt-in output indexing) to search one field. Surface filters apply only to events. Set workspace_path to a path from workbench_project_list, or include_deleted to search retained snapshots.',
+  const group = actionGroup(ctx, 'search', 'Full-text session search, Web search preferences and local index maintenance. Use workbench_project (action=list) for workspace paths.')
+  group.add('query',
+    'Search titles, notes, tags and messages. Use scope note, tag, summary or output (opt-in). Surface filters affect events only. include_deleted searches retained snapshots.',
     { query: SEARCH_QUERY, scope: { type: 'string', minLength: 1, maxLength: 32 },
       surface: { type: 'string', enum: ['all', 'current', 'shadowed', 'log-only'] },
       order: { type: 'string', enum: ['time', 'relevance'] },
@@ -403,7 +404,7 @@ export function registerSearchTools(ctx, search) {
         filters: { since: args.since, until: args.until, turns: args.last_turns ?? 0, includeDeleted: args.include_deleted, workspacePath: args.workspace_path },
       })
     })
-  register(ctx, 'search_preferences', 'Read the Web search history and saved filters. Supply filters to update the Web search defaults.',
+  group.add('preferences', 'Read Web search history and filters. Supplied fields update defaults.',
     { since: { ...DATE, minLength: 0 }, until: { ...DATE, minLength: 0 },
       last_turns: { type: 'integer', minimum: 0, maximum: 5000 }, rolling: { type: 'boolean' },
       include_deleted: { type: 'boolean' }, workspace_path: WORKSPACE_PATH,
@@ -417,17 +418,18 @@ export function registerSearchTools(ctx, search) {
       if (args.workspace_path !== undefined) update.workspacePath = args.workspace_path
       return search.preferences(Object.keys(update).length ? update : undefined)
     })
-  register(ctx, 'search_index_status', 'Read the index size, storage limit, and update progress without scanning sessions.', {}, [], () => search.status())
-  register(ctx, 'search_index_update', 'Update the local search index from changed sessions and mark deleted snapshots. Set background to return immediately.', {
+  group.add('index_status', 'Read size, limit and progress without a scan.', {}, [], () => search.status())
+  group.add('index_update', 'Index changes. Set background to return immediately.', {
     background: { type: 'boolean' },
   }, [], async ({ background }) => {
     if (background) return search.start()
     await search.warm()
     return search.status()
   })
-  register(ctx, 'search_index_capacity', 'Set the main search database storage limit in bytes. Pass null for unlimited. Existing snapshots are preserved.', {
+  group.add('index_capacity', 'Set the database limit in bytes or null for unlimited. Keeps snapshots.', {
     max_bytes: { anyOf: [{ type: 'integer', minimum: MIN_INDEX_BYTES }, { type: 'null' }] },
   }, ['max_bytes'], ({ max_bytes }) => search.setCapacity(max_bytes))
+  group.install()
 }
 
 function sendJson(res, status, body) {

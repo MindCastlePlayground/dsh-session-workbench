@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks'
 import { historyPage, messageTurn, recentTurn, sessionTitle } from './history.js'
 
-import { failure, LIMIT, MESSAGE, PROJECT_ID, register, SESSION_ID } from '../tools.js'
+import { actionGroup, failure, LIMIT, MESSAGE, PROJECT_ID, register, SESSION_ID } from '../tools.js'
 import { assertSession, findSession, matchesDirectory, relay, scopeDirectory, senderProject } from '../projects/sessions.js'
 
 export const coordinationServices = ['tools', 'agents', 'sessions', 'sessionQuery', 'sessionController', 'workspaceRegistry', 'workspaceController']
@@ -170,8 +170,9 @@ export function applyCoordination(ctx) {
   const waits = new Map()
   const hub = createWaitHub(ctx)
 
-  register(ctx, 'session_list',
-    'Find other independent sessions in the current workspace or selected project for a task requiring cross-session collaboration. The result includes your own session ID for replies.',
+  const peer = actionGroup(ctx, 'peer', 'Collaborate with other independent sessions in this workspace or the specified project.')
+  peer.add('list',
+    'List peers and your own ID for replies.',
     { project_id: PROJECT_ID, limit: LIMIT, offset: { type: 'integer', minimum: 0 } }, [],
     async ({ limit = 20, offset = 0, project_id: project }, caller, signal) => {
       const directory = await scopeDirectory(ctx, caller, project, signal)
@@ -192,8 +193,8 @@ export function applyCoordination(ctx) {
       }
     })
 
-  register(ctx, 'session_send',
-    'Queue a text message to another session in your workspace or selected project when the task calls for collaboration. An inactive recipient resumes. State queued confirms inbox acceptance only. To reply, use the sender session ID and its project_id when provided. A reply queues a later turn in the sender.',
+  peer.add('send',
+    'Queue text and resume an inactive peer. Reply using the sender session ID and project_id if supplied. Use workbench_session_wait with the returned message_id to wait for processing.',
     { session_id: SESSION_ID, message: MESSAGE, project_id: PROJECT_ID },
     ['session_id', 'message'],
     async ({ session_id: id, message, project_id: project }, caller, signal) => {
@@ -214,8 +215,8 @@ export function applyCoordination(ctx) {
       return ctx.agents.withSessionAdmission?.(id, admit) ?? admit()
     })
 
-  register(ctx, 'session_history',
-    'Read committed human, peer-message, and assistant text in another session in your workspace or selected project. Omit before_seq for the newest page. Pass next_before_seq to get older messages.',
+  peer.add('history',
+    'Read committed messages, newest page first. Pass next_before_seq as before_seq for older messages. Limit 20.',
     {
       session_id: SESSION_ID,
       project_id: PROJECT_ID,
@@ -228,8 +229,8 @@ export function applyCoordination(ctx) {
       return { session_id: id, ...historyPage(events, inherited, before, limit) }
     })
 
-  register(ctx, 'session_status',
-    'Read another session in your workspace or selected project’s running, idle, inactive, or archived state, queue count when loaded, and last recorded turn outcome. Does not start it.',
+  peer.add('status',
+    'Read state, queue count and last outcome without starting the peer.',
     { session_id: SESSION_ID, project_id: PROJECT_ID }, ['session_id'],
     async ({ session_id: id, project_id: project }, caller, signal) => {
       const directory = await peerDirectory(ctx, caller, id, project, signal)
@@ -243,6 +244,7 @@ export function applyCoordination(ctx) {
       }
     })
 
+  peer.install()
   register(ctx, 'session_wait',
     'Wait for a workspace peer to become idle, or pass the message_id returned by your send to wait for the specific turn that consumes it. Check turn_outcome and read history for the response. Timeout leaves the peer running. During a wait, inbound replies stay queued for your later turn.',
     {

@@ -249,7 +249,7 @@ check('all: stats counted', allValue.stats.sessions === 1 && allValue.stats.ques
 const indexTools = new Map()
 registerSearchTools({ tools: { register: tool => indexTools.set(tool.name, tool) } }, searchApi)
 const agentRuntime = { agent: { session: { header: { id: 's1' } } }, signal: new AbortController().signal }
-const unlimited = await indexTools.get('workbench_search_index_capacity').execute({ max_bytes: null }, agentRuntime)
+const unlimited = await indexTools.get('workbench_search').execute({ action: 'index_capacity', max_bytes: null }, agentRuntime)
 check('Agent can remove the capacity limit', unlimited.maxBytes === null)
 
 const sessionOnly = await post({ action: 'search', query: '侧边栏', scope: 'session' })

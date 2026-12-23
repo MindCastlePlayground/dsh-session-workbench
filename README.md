@@ -14,10 +14,11 @@
 
 ## 功能
 
-- **[会话压缩与原文召回（Beta）](#会话压缩与原文召回)** — 扩展压缩功能（自定义算法、原文召回、轨迹/部分/紧急压缩、固定上下文、工具调用编辑、压缩历史与裁剪）现为 Beta 实验性功能，默认关闭（含旧版本升级后）；关闭时输入栏压缩按钮仅开放原生压缩（ACP 会话为 ACP 压缩），可在「设置 → 会话管理 → 压缩扩展 Beta」按需开启。
+- **[会话压缩与原文召回（Beta）](#会话压缩与原文召回)** — 扩展压缩功能（自定义算法、原文召回、轨迹/部分/紧急压缩、固定上下文、工具调用编辑、压缩历史与裁剪）现为 Beta 实验性功能，默认关闭（含旧版本升级后）；关闭时输入栏压缩按钮仅开放原生压缩（ACP 会话为 ACP 压缩），可在「设置 → 会话管理 → 会话偏好 → 压缩扩展 Beta」按需开启。
 - **消息列表** — 按运行中、待回复和已完成分组。已完成会话优先显示未读，已读会话可折叠。未读状态沿用 DSH 的原生规则。
 - **项目状态** — 左侧栏的工作区即使折叠，也会显示运行中和未读的会话数，并保留待处理提示；项目右键菜单首位提供「新会话」并支持「复制文件夹路径」。多个子 Agent 同时运行时，所属父会话只计一次。
 - **会话整理** — 在「设置 → 会话管理」和侧栏菜单中归档、恢复、迁移会话，管理星标、标签和回收站。恢复归档会话时优先调用 DSH 的 `workspaceRegistry.unarchiveSession`，由宿主同步侧栏。仅在旧宿主没有该接口时沿用原有存储方式。
+- **会话偏好** — 在「设置 → 会话管理 → 会话偏好」设置自动归档天数、是否跳过收藏会话、侧栏草稿排序和压缩扩展。
 - **导入与导出** — 在会话详情选择「导出会话 (JSON)」，再从「会话管理 → 导入会话」选择文件和目标工作区。每次导入都创建新会话，保留压缩前后的事件、检查点和分支继承边界。JSON 可能包含工具输出和本地路径，请妥善保管，只导入可信文件。附件文件和子会话另用原始日志 ZIP 保存。
 - **图片导出** — 从标题栏导出整段会话，或在回复下方选择「导出本轮为图片」。导出使用对话视图的正文字号、行高和标题间距。
 - **标题栏快捷控制** — 标题左侧提供置顶按钮，点击标题或重命名图标可原地重命名；右侧按功能分组展示会话 ID 前缀标签（hover 浮出完整 ID、点击复制）、磁盘体积、未读标记、侧栏 GPS 定位、移动工作区、归档及二次点击确认删除。
@@ -119,7 +120,7 @@ try {
 
 ## 会话压缩与原文召回
 
-> **Beta 提示**：自定义压缩算法、原文召回、轨迹/部分/紧急压缩、固定上下文、工具调用编辑、压缩历史与上下文裁剪等压缩扩展功能目前为 **Beta** 状态，**默认关闭（从旧版本升级后也默认关闭）**。未开启时，输入栏压缩按钮仅开放原生压缩（ACP 会话为 ACP 压缩），宿主压缩引擎保持原样。如需试用，可在「设置 → 会话管理」维护栏中开启「压缩扩展 Beta」。
+> **Beta 提示**：自定义压缩算法、原文召回、轨迹/部分/紧急压缩、固定上下文、工具调用编辑、压缩历史与上下文裁剪等压缩扩展功能目前为 **Beta** 状态，**默认关闭（从旧版本升级后也默认关闭）**。未开启时，输入栏压缩按钮仅开放原生压缩（ACP 会话为 ACP 压缩），宿主压缩引擎保持原样。如需试用，可在「设置 → 会话管理 → 会话偏好」中开启「压缩扩展 Beta」。
 
 同时启用工作台和 AAA（`dsh-acp-bridge` 0.6.1）时，输入栏只显示工作台的压缩按钮。ACP 会话显示「ACP 压缩」，点击后由 AAA 调用当前后端的压缩命令。开启 Beta 后，后端忙或不支持压缩时点右侧箭头可查看原因，ACP 会话的轨迹页只供查看，修改 DSH 本地记录无法压缩后端会话。切回普通会话后，按钮恢复显示工作台的算法。
 
@@ -163,47 +164,65 @@ try {
 
 ## Agent 工具
 
+默认可用 8 个工具。会话开启原文召回后，还可以使用 `workbench_recall`。分组工具将 `action` 和操作参数放在同一层。`workbench_session_wait` 和 `workbench_recall` 仍直接传参。
+
+从 2.0.0 起，分组工具取代了原有的独立工具。升级前请先调整脚本和工具白名单。例如，原先调用 `workbench_session_move`，现在调用 `workbench_project`，并在原有参数中加入 `"action": "session_move"`。`workbench_session_search` 改为 `workbench_search` 的 `query` 操作。原 `workbench_manager_*` 分散到查询、管理、整理和回收站四组，每组白名单会覆盖组内所有操作。
+
 ### 项目与会话
 
-| 工具 | 参数与行为 |
+| 工具 | 操作 |
 | --- | --- |
-| `workbench_project_list` | 列出项目 ID、名称和目录，并返回当前项目与默认聊天工作区。 |
-| `workbench_project_create` | 传入 `name`。可用 `path` 指定宿主上的绝对路径，省略时从 DSH 数据目录分配独立目录。相同规范路径和名称返回已有项目。超出当前目录写入授权的操作走 DSH 审批。 |
-| `workbench_project_rename` | 传入 `project_id` 和新 `name`。保留目录和会话。 |
-| `workbench_session_create` | 传入 `project_id`。可用 `title` 命名，或用 `message` 投递初始任务。 |
-| `workbench_session_move` | 传入 `session_id` 和 `target_project_id`。原会话位于其他项目时，带上 `source_project_id`。宿主支持关闭单个会话时，可用 `stop_running: true` 停止目标会话并立即移动。 |
-| `workbench_session_move_status` | 传入 `session_id` 和目标 `project_id`，查询是否已经到达目标项目，或是否仍有旧版待移动记录。 |
+| `workbench_project` | `list`、`create`、`rename`、`session_create`、`session_move`、`session_move_status` |
 
-创建或迁移会话时，可用 `default` 选择默认聊天工作区。旧配置没有 DSH 原生默认工作区时，首次使用会创建专用的「默认聊天」工作区。
+`list` 返回项目 ID、名称、目录及当前项目与默认聊天工作区。`create` 传入 `name`，可用 `path` 指定宿主绝对路径，省略时从 DSH 数据目录分配独立目录。相同规范路径和名称返回已有项目。超出当前目录写入授权的操作走 DSH 审批。`rename` 传入 `project_id` 和 `name`，保留目录和会话。
 
-迁移保留会话 ID 和历史，同时更新工作目录。Web 中打开的空闲会话也可以直接切换。运行中的目标会话会返回运行状态，由用户决定是否停止该会话。仍由其他宿主持有的会话需要先在原宿主关闭。
+`session_create` 传入 `project_id`，可用 `title` 命名或用 `message` 投递初始任务。创建或迁移时可用 `default` 选择默认聊天工作区。旧配置没有 DSH 原生默认工作区时，首次使用会创建专用的「默认聊天」工作区。
 
-Agent 可以把当前会话移入选定项目。工作区写入模式通过 DSH 原生审批确认目标项目和目录。获批后工具返回 `switching_after_step`，当前工具批次保存后宿主切换工作目录，再自动接续原请求。切换期间已入队的消息随会话迁移，新提交消息在新的会话运行环境接收。无需补发提示，可以用 `workbench_session_move_status` 查看进度。
+```json
+{"action":"session_create","project_id":"project-id","title":"检查接口"}
+```
 
-宿主按会话 ID 保留迁移期间的写入权，并在宿主退出后按恢复记录核对日志归属。一个共享数据目录内，使用补丁的宿主会遵守同一写入锁。旧宿主仍在持有原始写入权时，请在持有端关闭这一条会话，再重试。
+`session_move` 传入 `session_id` 和 `target_project_id`，其他项目中的会话还应带上 `source_project_id`。宿主支持关闭单个会话时，可用 `stop_running: true` 停止目标会话并立即移动。`session_move_status` 传入 `session_id` 和目标 `project_id`，查询是否已到达目标或仍有旧版待移动记录。
+
+迁移保留会话 ID 和历史，同时更新工作目录。Web 中打开的空闲会话可以直接切换。运行中的目标会话会返回运行状态，由用户决定是否停止。仍由其他宿主持有的会话需要先在原宿主关闭。
+
+Agent 可以把当前会话移入选定项目。工作区写入模式通过 DSH 原生审批确认目标项目和目录。获批后返回 `switching_after_step`，当前工具批次保存后宿主切换工作目录并自动接续原请求。切换期间已入队的消息随会话迁移，新提交消息在新的运行环境接收，无需补发提示。
+
+宿主按会话 ID 保留迁移期间的写入权，并在退出后按恢复记录核对日志归属。共享数据目录内使用补丁的宿主遵守同一写入锁。旧宿主仍持有原始写入权时，请在持有端关闭这一条会话再重试。
 
 ### 搜索与会话管理
 
-| 工具 | 用途 |
+| 工具 | 操作 |
 | --- | --- |
-| `workbench_session_search` | 按范围、日期和 `workspace_path` 查询，返回片段、命中备注与标签、分页位置及索引版本。可用 `include_deleted` 包含删除快照。`scope` 支持 `summary` 和 `output`（需启用工具输出索引），`surface` 可选 `all`、`current`、`shadowed`、`log-only`，`order` 可选 `time`、`relevance`。 |
-| `workbench_manager_note_get` / `workbench_manager_note_set` | 读取或编辑会话备注。传空字符串可清空备注。 |
-| `workbench_search_index_status`、`workbench_search_index_update`、`workbench_search_index_capacity` | 查看占用与进度，启动增量同步（可后台执行），或设置主库容量上限。 |
-| `workbench_manager_*` | 查询会话和分支、批量移动和归档、标星、处理标签及保存筛选、管理回收站、导出 Markdown。归档、删除和批量移动等操作通过原生审批。 |
+| `workbench_search` | `query`、`preferences`、`index_status`、`index_update`、`index_capacity` |
+| `workbench_recall` | 启用原文召回时可用，无 `action` |
+| `workbench_inspect` | `sessions`、`archived_list`、`storage`、`sidebar_state`、`lineage_tree`、`branch_points`、`details`、`export_markdown` |
+| `workbench_manage` | `pending_moves`、`pending_cancel`、`pending_retry`、`move_many`、`archive`、`archive_many`、`restore`、`restore_many`、`delete`、`delete_many`、`auto_archive_settings`、`auto_archive_run` |
+| `workbench_organize` | `tags_list`、`filters_list`、`star_set`、`tag_create`、`tag_rename`、`tag_merge`、`tag_delete`、`tag_set`、`note_get`、`note_set`、`filter_save`、`filter_delete` |
+| `workbench_trash` | `list`、`verify`、`settings`、`restore`、`purge`、`purge_many` |
+
+搜索的 `query` 按范围、日期和 `workspace_path` 查询，返回片段、命中备注与标签、分页位置及索引版本。可用 `include_deleted` 包含删除快照。`scope` 可选 `note`、`tag`、`summary` 和 `output`（需启用工具输出索引），`surface` 可选 `all`、`current`、`shadowed`、`log-only`，`order` 可选 `time`、`relevance`。索引操作可查看占用与进度、启动增量同步（可后台执行）或设置主库容量上限。
+
+管理工具保留原有 camelCase 参数。归档、删除、批量移动等操作通过 DSH 原生审批。当前会话的移动使用 `workbench_project` 的 `session_move`，其他会话可通过 `move_many` 移至 `targetPath`。删除将会话移入回收站，永久删除使用 `purge` 或 `purge_many`。回收站可恢复会话并设置保留期限。`workbench_trash` 的 `verify` 一次校验整个回收站，只传 `action`。`auto_archive_settings` 的 `inactiveDays` 支持 30、60、90 天，传 0 关闭。
+
+以下示例通过 `workbench_organize` 写入会话备注。
+
+```json
+{"action":"note_set","sessionId":"session-id","note":"待确认接口"}
+```
+
+备注传空字符串可清空。
 
 ### 跨会话协作
 
 | 工具 | 行为 |
 | --- | --- |
-| `workbench_session_list` | 查找其他未归档的独立会话，返回会话 ID 和运行状态。 |
-| `workbench_session_send` | 投递文本并返回 `message_id`。目标会话未加载时会恢复运行。 |
-| `workbench_session_history` | 分页读取已经写入的用户消息、会话间消息及助手回复。用 `next_before_seq` 读取更早内容。 |
-| `workbench_session_status` | 查询运行、空闲、未加载或归档状态，以及最近结束的轮次。 |
-| `workbench_session_wait` | 等待会话空闲，或带上 `message_id` 等待处理该消息的轮次。 |
+| `workbench_peer` | `list` 查找其他未归档的独立会话，`send` 投递文本，`history` 分页读取消息和回复，`status` 查询运行状态与最近结束的轮次 |
+| `workbench_session_wait` | 无 `action`。等待会话空闲，或带上 `message_id` 等待处理该消息的轮次 |
 
-这些工具在同一个 DSH 宿主内工作。省略 `project_id` 时使用当前会话的工作目录。显式选择项目后，可与那个项目的独立会话协作。回复用原发送者会话 ID。跨项目时，如果消息带有发送者项目 ID，把它一并传给发送工具。
+这些工具在同一个 DSH 宿主内工作。省略 `project_id` 时使用当前会话的工作目录。显式选择项目后，可与该项目的独立会话协作。回复使用原发送者会话 ID。跨项目时，如果消息带有发送者项目 ID，把它一并传给发送工具。
 
-发消息返回 `queued` 表示已入队。等待返回 `settled` 时，查看 `turn_outcome` 判断该轮是完成、出错还是中断，再从历史读取回复。单次等待默认 30 秒、最多 120 秒，超时后目标会话继续运行。两个会话之间形成等待循环时，后加入的等待会报错。
+`send` 返回 `queued` 表示已入队，并返回 `message_id`。目标会话未加载时会恢复运行。`history` 用 `next_before_seq` 读取更早内容。等待返回 `settled` 时，查看 `turn_outcome` 判断该轮是完成、出错还是中断，再从历史读取回复。单次等待默认 30 秒、最多 120 秒，超时后目标会话继续运行。两个会话之间形成等待循环时，后加入的等待会报错。
 
 ## 从源码构建
 

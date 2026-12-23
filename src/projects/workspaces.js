@@ -31,7 +31,7 @@ export async function resolveProject(ctx, id, signal, createDefault = false) {
   const project = id === DEFAULT_PROJECT
     ? await defaultWorkspace(ctx, signal, createDefault)
     : ctx.workspaceRegistry.get(id)
-  if (!project) throw failure('PROJECT_NOT_FOUND', `Project "${id}" is unavailable. Use workbench_project_list to find project IDs.`)
+  if (!project) throw failure('PROJECT_NOT_FOUND', `Project "${id}" is unavailable. Use workbench_project with action=list to find project IDs.`)
   return project
 }
 
@@ -49,7 +49,7 @@ export async function prepareWorkspace(ctx, name, path) {
       return Object.freeze({ existing: projectView(existing), requestedPath, targetPath, canonicalPath, name })
     }
     if (path !== undefined) {
-      throw failure('PROJECT_PATH_IN_USE', `That directory belongs to project "${existing.id}". Use workbench_project_rename to change its name.`)
+      throw failure('PROJECT_PATH_IN_USE', `That directory belongs to project "${existing.id}". Use workbench_project with action=rename to change its name.`)
     }
     targetPath += `-${randomUUID().slice(0, 8)}`
     canonicalPath = await canonicalDestination(targetPath)

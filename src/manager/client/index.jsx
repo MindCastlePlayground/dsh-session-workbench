@@ -13,6 +13,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { aliveSessionCount, analyzeMoveSource, applyTagFilter, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, planSidebarForkFamilies, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
 import { installBranchPointsIntegration } from './branch-points.jsx'
+import { FilterSelect, ImportFile, PanelIcon, PanelTools, SessionPreferences, SessionViews, TrashContents } from './panel-controls.jsx'
 import { installForkFamilyTreeIntegration } from './fork-family-tree.jsx'
 import { installHeaderActionsIntegration } from './header-actions.jsx'
 import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.js'
@@ -42,16 +43,29 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
    background/color 绘制弹层），即使 color-scheme 判定被扩展或环境干扰，
    暗色下也不会出现白底配浅色文字的不可读组合。 */
 .archv option{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
-.archv{--dsm-radius-tag:6px;--dsm-radius-ctl:8px;--dsm-radius-sheet:10px;--dsm-radius-card:12px;box-sizing:border-box;width:100%;min-width:0;max-width:820px;container-type:inline-size;container-name:archv;display:flex;flex-direction:column;gap:0;padding:8px 4px 32px;color:var(--dsw-alias-label-primary)}
-.archv-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 6px}
-.archv-head>.dswb-upd-btn{margin-left:auto}
-.archv-title{font-size:16px;font-weight:650;line-height:22px;color:var(--dsw-alias-label-primary);letter-spacing:-0.015em;margin:0}
-.archv-stamp{box-sizing:border-box;display:inline-flex;align-items:center;height:22px;font-size:11px;font-weight:500;line-height:1;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary);background:transparent;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);border-radius:999px;padding:0 8px;white-space:nowrap;cursor:pointer;transition:color .14s ease,box-shadow .14s ease,background-color .14s ease}
-@media (hover:hover){.archv-stamp:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3)}}
-.archv-count{box-sizing:border-box;display:inline-flex;align-items:center;height:22px;font-size:11px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);border-radius:999px;padding:0 8px;flex:none}
-.archv-sub{font-size:12px;line-height:1.55;color:var(--dsw-alias-label-tertiary);margin:0 0 14px;max-width:68ch}
-.archv>.mv-sheet{margin-top:0;margin-bottom:12px}
-.archv-err{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);border-radius:var(--dsm-radius-sheet);color:var(--dsw-alias-state-error-primary);font-size:12px;margin-bottom:12px}
+.archv{
+  --dsm-ink:var(--dsw-alias-label-primary);--dsm-muted:var(--dsw-alias-label-secondary);--dsm-accent:var(--dsw-alias-state-business-primary,#3964fe);
+  --dsm-soft:color-mix(in srgb,var(--dsm-ink) 4%,var(--dsw-alias-bg-layer-2));--dsm-line:color-mix(in srgb,var(--dsm-ink) 10%,transparent);
+  --dsm-tint:color-mix(in srgb,var(--dsm-accent) 9%,var(--dsw-alias-bg-layer-2));--dsm-link:color-mix(in srgb,var(--dsm-accent) 78%,var(--dsm-ink));
+  --dsm-danger:color-mix(in srgb,var(--dsw-alias-state-error-primary) 79%,var(--dsm-ink));
+  --dsm-radius-tag:5px;--dsm-radius-ctl:8px;--dsm-radius-sheet:12px;--dsm-radius-card:10px;
+  box-sizing:border-box;width:100%;min-width:0;max-width:820px;container:archv / inline-size;display:flex;flex-direction:column;padding:8px 4px 32px;color:var(--dsm-ink)
+}
+.archv-head,.archv-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.archv-head{margin:0 0 16px}
+.archv-head-actions{margin-left:auto}
+.archv-title{font-size:18px;font-weight:650;line-height:26px;letter-spacing:-.015em;margin:0}
+.archv-stamp{appearance:none;border:0;padding:3px 5px;border-radius:5px;font:inherit;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsm-muted);background:var(--dsm-soft);cursor:pointer;transition:color .14s ease}
+.archv-head-actions .dswb-upd-btn{box-shadow:none;background:transparent;color:var(--dsm-muted);font-weight:500}
+.archv .dsm-import{gap:6px;height:32px;padding:0 12px;background:color-mix(in srgb,var(--dsm-accent) 86%,black);box-shadow:none;color:white;font-weight:600}
+body[data-ds-dark-theme] .archv .dsm-import:not([aria-expanded="true"]){background:var(--dsm-accent);color:var(--dsw-alias-bg-layer-1)}
+@media (hover:hover){
+  .archv-stamp:hover{color:var(--dsm-ink)}
+  .archv .dsm-import:hover:not(:disabled){background:color-mix(in srgb,var(--dsm-accent) 75%,black)}
+}
+.archv .dsm-import[aria-expanded="true"]{background:var(--dsm-tint);color:var(--dsm-link)}
+.archv>.mv-sheet{margin:0 0 8px;border-color:var(--dsm-line);animation:mv-in .16s ease-out}
+.archv-err{display:flex;align-items:center;justify-content:space-between;gap:10px;overflow-wrap:anywhere;flex-wrap:wrap;padding:9px 12px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent);border-radius:var(--dsm-radius-sheet);color:var(--dsm-danger);font-size:12px;margin-bottom:12px}
 .archv-errretry{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;padding:0 10px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,transparent);background:transparent;color:inherit;border-radius:var(--dsw-radius-sm,8px);font:inherit;font-size:12px;line-height:18px;font-weight:500;cursor:pointer;flex:none;white-space:nowrap;transition:background-color .14s ease,color .14s ease}
 @media (hover:hover){.archv-errretry:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent)}}
 .archv-errretry:active:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 18%,transparent)}
@@ -62,38 +76,30 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 .dsm-pending-item{display:flex;flex-direction:column;gap:4px;padding:6px 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dsm-pending-item:last-child{border-bottom:none}
 .dsm-pending-err{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:7px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 7%,transparent);color:var(--dsw-alias-state-error-primary);font-size:11.5px;line-height:1.45}
-.sess-fwrap{margin:0 0 10px;display:flex;align-items:center}
-.sess-filter{display:inline-flex;align-items:center;flex-wrap:wrap;gap:3px;max-width:100%;padding:3px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-1);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2)}
-/* 低频分类（已收藏/空白/回收站）横向收纳：默认 max-width:0 + max-height:0 隐藏
-   （避免窄屏换行撑高分段容器），点按箭头（sess-fmore-open）或低频分类处于
-   选中态（sess-fsec-on）时展开；overflow 裁剪回缩过程。 */
-.sess-fmore{display:inline-flex;align-items:center;gap:0;max-width:0;max-height:0;opacity:0;overflow:hidden;white-space:nowrap;transform:translateX(-6px);visibility:hidden;pointer-events:none;transition:max-width .22s cubic-bezier(.16,1,.3,1),max-height .22s cubic-bezier(.16,1,.3,1),opacity .18s ease,transform .22s cubic-bezier(.16,1,.3,1),visibility 0s .22s}
-.sess-fwrap.sess-fmore-open .sess-fmore,.sess-fwrap.sess-fsec-on .sess-fmore{max-width:36em;max-height:8em;gap:3px;opacity:1;transform:none;visibility:visible;pointer-events:auto;transition:max-width .22s cubic-bezier(.16,1,.3,1),max-height .22s cubic-bezier(.16,1,.3,1),opacity .18s ease,transform .22s cubic-bezier(.16,1,.3,1)}
-.sess-farrow{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:7px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;flex:none;padding:0;opacity:.78;pointer-events:auto;transition:opacity .16s ease,color .16s ease,background-color .16s ease}
-.sess-fwrap:hover .sess-farrow,.sess-fwrap:focus-within .sess-farrow,.sess-fwrap.sess-fmore-open .sess-farrow,.sess-fwrap.sess-fsec-on .sess-farrow{opacity:1}
-@media (hover:hover){.sess-farrow:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}}
-.sess-farrow:active{background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}
-.sess-farrow svg{display:block;transition:transform .22s cubic-bezier(.16,1,.3,1)}
-.sess-fwrap.sess-fmore-open .sess-farrow svg,.sess-fwrap.sess-fsec-on .sess-farrow svg{transform:rotate(180deg)}
-.sess-fbtn{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;min-height:28px;padding:0 11px;border:none;box-shadow:none;background:transparent;color:var(--dsw-alias-label-secondary);border-radius:7px;font:inherit;font-size:12px;line-height:18px;font-weight:500;font-variant-numeric:tabular-nums;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,color .14s ease,box-shadow .14s ease}
-@media (hover:hover){.sess-fbtn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
-.sess-fbtn:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}
-.sess-fbtn:disabled{opacity:.4;cursor:default}
-.sess-fbtn-on{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-weight:600;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3),0 1px 2px rgb(0 0 0/.08)}
-@media (hover:hover){.sess-fbtn-on:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}}
-.archv .maint-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 12px;padding:6px 8px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-1);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l1)}
-.archv .maint-bar .archv-btn{min-height:28px;height:28px;padding:0 9px;font-size:12px}
-.archv .maint-bar .archv-btn[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover));color:var(--dsw-alias-label-primary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l4)}
-.dsm-maint-ico{flex:none;color:var(--dsw-alias-label-tertiary);transition:color .14s ease}
-@media (hover:hover){.archv .maint-bar .archv-btn:hover:not(:disabled) .dsm-maint-ico{color:var(--dsw-alias-label-primary)}}
-.archv .maint-bar .archv-btn[aria-expanded="true"] .dsm-maint-ico{color:var(--dsw-alias-label-primary)}
-.archv .maint-bar .archv-go .dsm-maint-ico{color:var(--dsw-alias-state-business-primary)}
-.archv .maint-note{font-size:11px;color:var(--dsw-alias-label-tertiary);margin-left:auto;padding-right:4px;white-space:nowrap;font-variant-numeric:tabular-nums}
-.dsm-toolbar{box-sizing:border-box;min-width:0;max-width:100%;display:flex;flex-direction:column;gap:8px;padding:10px 12px;margin:0 0 10px;border-radius:var(--dsw-radius-lg,12px);background:var(--dsw-alias-bg-layer-1);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2)}
-.sess-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;min-width:0;margin:0}
-.sess-tools-4{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}
-/* 搜索占主宽（minmax(190px,2fr)），其余 4 个等高筛选/排序/分组控件均分。 */
-.sess-tools-5{grid-template-columns:minmax(190px,2fr) repeat(4,minmax(100px,1fr))}
+.archv .maint-bar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:4px;border-radius:12px;margin:0 0 8px;background:var(--dsm-soft)}
+.dsm-tool{appearance:none;display:flex;align-items:center;justify-content:center;gap:6px;min-height:42px;padding:5px 2px;white-space:nowrap;border:0;border-radius:9px;background:transparent;font:inherit;font-size:12.5px;font-weight:500;color:var(--dsm-ink);cursor:pointer;transition:background .16s,color .16s,box-shadow .16s}
+.dsm-tool-icon{display:grid;place-items:center;width:26px;height:26px;border-radius:8px;color:var(--dsm-link);background:color-mix(in srgb,currentColor 10%,transparent)}
+.dsm-tool-storage{color:color-mix(in srgb,#129b87 80%,var(--dsm-ink))}
+.dsm-tool-perf{color:color-mix(in srgb,#8d67d6 85%,var(--dsm-ink))}
+.dsm-tool-preferences{color:var(--dsm-muted)}
+.dsm-tool>svg{color:var(--dsm-muted);transition:transform .16s}
+.dsm-tool[aria-expanded="true"]>svg{transform:rotate(180deg)}
+.dsm-tool:disabled{opacity:.5;cursor:default}
+@media (hover:hover){.dsm-tool:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2)}}
+.dsm-tool[aria-expanded="true"]{background:var(--dsw-alias-bg-layer-2);color:var(--dsm-link);box-shadow:0 1px 4px rgb(0 0 0/.09)}
+.sess-filter{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border-bottom:1px solid var(--dsm-line);margin:0 0 14px}
+.sess-fbtn{position:relative;display:flex;align-items:center;justify-content:center;gap:5px;min-height:44px;padding:6px 0;border:none;background:transparent;color:var(--dsm-muted);font:inherit;font-size:13px;line-height:18px;cursor:pointer;white-space:nowrap;transition:color .14s ease}
+.sess-count{min-width:1.5em;max-width:100%;padding:0 4px;font-weight:500;font-size:11.5px;font-variant-numeric:tabular-nums;background:var(--dsm-soft);border-radius:6px;overflow:hidden;text-overflow:ellipsis}
+.sess-fbtn::after{content:"";position:absolute;bottom:-1px;height:2px;width:85%;border-radius:2px;background:var(--dsm-accent);transform:scaleX(0);transition:transform .16s ease}
+@media (hover:hover){.sess-fbtn:hover{color:var(--dsm-ink)}}
+.sess-fbtn[aria-selected="true"]{color:var(--dsm-link);font-weight:600}
+.sess-fbtn[aria-selected="true"] .sess-count{background:var(--dsm-tint)}
+.sess-fbtn[aria-selected="true"]::after{transform:scaleX(1)}
+#dsm-results{min-width:0}
+.dsm-toolbar{display:flex;flex-direction:column;gap:7px;min-width:0}
+.sess-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;min-width:0}
+.sess-tools-5{grid-template-columns:repeat(4,minmax(0,1fr))}
+.sess-tools-5>.sess-field:first-child{grid-column:1 / -1}
 .dsm-kids{display:flex;flex-direction:column;gap:4px;margin:8px 0 2px 34px;padding-left:12px;border-left:1.5px solid var(--dsw-alias-border-l2)}
 .dsm-kid .dsm-kids{margin-left:8px;margin-top:6px}
 .dsm-kids-toggle{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;height:20px;min-height:20px;padding:0 7px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-business-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent);color:var(--dsw-alias-state-business-primary);border-radius:var(--dsm-radius-tag);font:inherit;font-size:11px;line-height:18px;font-weight:500;cursor:pointer;flex:none;white-space:nowrap;transition:background-color .14s ease}
@@ -108,54 +114,54 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 .dsm-kid-meta{font-size:11px;color:var(--dsw-alias-label-tertiary);flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
 .dsm-kid-acts{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 .dsm-kid-acts .archv-btn{min-height:26px;padding:0 9px;font-size:11px;line-height:16px}
-.sess-field{display:flex;flex-direction:column;gap:4px;min-width:0}
-.sess-field label{font-size:11px;font-weight:500;line-height:15px;color:var(--dsw-alias-label-tertiary)}
+.sess-field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.sess-field label{font-size:12px;line-height:16px;color:var(--dsm-muted)}
 .sess-search-wrap,.sess-select-wrap{position:relative;display:flex;align-items:center;min-width:0;width:100%}
-.sess-search-ico{position:absolute;left:10px;display:inline-flex;color:var(--dsw-alias-label-tertiary);pointer-events:none}
-.sess-select-chev{position:absolute;right:8px;display:inline-flex;color:var(--dsw-alias-label-tertiary);pointer-events:none}
-.sess-field input,.sess-field select{box-sizing:border-box;width:100%;min-width:0;max-width:100%;height:34px;min-height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;overflow:hidden;text-overflow:ellipsis;transition:border-color .14s ease,background-color .14s ease}
-.sess-field .sess-search-wrap input{padding-left:30px}
-.sess-field select{appearance:none;-webkit-appearance:none;padding-right:26px;cursor:pointer}
-@media (hover:hover){.sess-field input:hover:not(:disabled),.sess-field select:hover:not(:disabled){border-color:var(--dsw-alias-border-l3)}}
-.sess-field select:disabled{opacity:.45;cursor:default}
-.sess-tools .sess-field .archv-btn{height:34px;min-height:34px;padding:0 12px;font-size:12px;line-height:18px;border-radius:var(--dsm-radius-ctl)}
-.sess-results{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--dsw-alias-label-secondary);margin:0;padding-top:8px;border-top:var(--dsh-hairline-width,.5px) solid var(--dsw-alias-border-l1);font-variant-numeric:tabular-nums}
-/* T4 后计数行右侧挂了「保存筛选」控件组，正文独占左侧可收缩。 */
+.sess-search-ico,.sess-select-icon,.sess-select-chev{position:absolute;display:inline-flex;left:10px;color:var(--dsm-muted);pointer-events:none}
+.sess-select-chev{left:auto;right:8px}
+.sess-field input,.sess-field select,.dsm-pref select{box-sizing:border-box;width:100%;min-width:0;max-width:100%;height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsm-ink);font:inherit;font-size:12.5px;line-height:18px;overflow:hidden;text-overflow:ellipsis;transition:border-color .14s ease,background-color .14s ease}
+.sess-field .sess-search-wrap input{height:36px;padding-left:34px;font-size:13px}
+.sess-field input::placeholder{color:var(--dsm-muted)}
+.sess-field select{appearance:none;padding-right:24px;cursor:pointer}
+.sess-select-icon+select{padding-left:31px}
+@media (hover:hover){.sess-field input:hover:not(:disabled),.sess-field select:hover:not(:disabled),.dsm-pref select:hover:not(:disabled){border-color:var(--dsw-alias-border-l3)}}
+.sess-field select:disabled,.dsm-pref select:disabled{opacity:.5;cursor:default}
+.sess-tools .sess-field .archv-btn{height:34px;font-size:12px;border-radius:var(--dsm-radius-ctl)}
+.sess-results{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;min-height:36px;padding:0 2px 6px 6px;font-size:12px;color:var(--dsm-muted);font-variant-numeric:tabular-nums}
+.dsm-select-all{display:inline-flex;align-items:center;gap:8px;cursor:pointer;color:var(--dsm-ink)}
 .sess-results-main{flex:1 1 auto;min-width:0;line-height:20px}
+.archv .dsm-save-filter,.archv .dsm-reset{font-size:12px;box-shadow:none;padding:0 5px;color:var(--dsm-link)}
 .archv button:focus-visible,.archv input:focus-visible,.archv select:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:2px}
-.sess-batch{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:36px;padding:6px 10px;margin:0 0 8px;border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-1);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l1);transition:background-color .16s ease,box-shadow .16s ease}
-/* issue #7：勾选后批量操作栏吸顶——列表再长，操作按钮也一直在手边。 */
-.sess-batch-pin{position:sticky;top:4px;z-index:30;margin:0 0 8px;padding:8px 10px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 7%,var(--dsw-alias-bg-layer-2));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dsw-alias-state-business-primary) 34%,transparent),0 6px 18px rgb(0 0 0/.16);backdrop-filter:blur(12px)}
+.sess-batch{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:36px;padding:8px 10px;margin:0 0 6px;border-radius:10px;background:var(--dsm-tint)}
+.sess-batch-pin{position:sticky;top:4px;z-index:30;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dsm-accent) 24%,transparent),0 4px 12px rgb(0 0 0/.06)}
 .sess-btntext{font-size:12px;color:var(--dsw-alias-label-secondary);flex:1 1 auto;min-width:0;font-variant-numeric:tabular-nums}
-.sess-batch-pin .sess-btntext{color:var(--dsw-alias-state-business-primary);font-weight:600}
+.sess-batch-pin .sess-btntext{color:var(--dsm-link);font-weight:600}
 .sess-batch .mv-sheet{flex-basis:100%;margin-top:6px}
-.archv-list{display:flex;flex-direction:column;gap:6px}
-.archv-card{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-card);background:var(--dsw-alias-bg-layer-2);transition:border-color .15s ease,background-color .15s ease,box-shadow .15s ease}
+.archv-list{display:flex;flex-direction:column;border-top:1px solid var(--dsm-line)}
+.archv-card{display:flex;min-width:0;flex-direction:column;padding:12px 6px;border-bottom:1px solid var(--dsm-line);transition:background-color .15s ease}
 .archv-card:has(.more-menu){position:relative;z-index:60}
-@media (hover:hover){.archv-card:hover{border-color:var(--dsw-alias-border-l3);background:color-mix(in srgb,var(--dsw-alias-interactive-bg-hover) 32%,var(--dsw-alias-bg-layer-2))}}
-.archv-card-sel{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 48%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 6%,var(--dsw-alias-bg-layer-2))}
-@media (hover:hover){.archv-card-sel:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 62%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 9%,var(--dsw-alias-bg-layer-2))}}
-.archv-card-exp{border-color:var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1)}
-.dsm-orphan-card{background:var(--dsw-alias-bg-layer-1)}
+.archv-card-exp,.dsm-orphan-card{background:var(--dsm-soft)}
+@media (hover:hover){.archv-card:hover{background:var(--dsm-soft)}}
+.archv-card-sel,.archv-card-sel:hover{background:var(--dsm-tint)}
 .archv-row{display:flex;align-items:center;gap:10px;width:100%;min-width:0}
 .archv-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
-.archv-titlerow{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
-.archv-name{font-size:13.5px;font-weight:600;line-height:20px;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;min-width:0;flex:0 1 auto}
-.archv-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
-.archv-wtag{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;flex:0 1 auto;min-height:20px;font-size:11px;font-weight:500;line-height:18px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1);border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-tag);padding:0 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.archv-wtag-ico{flex:none;color:var(--dsw-alias-label-tertiary)}
-.archv-status-dot{width:6px;height:6px;border-radius:50%;flex:none;background:currentColor}
-.archv-wgone{border:1px dashed color-mix(in srgb,var(--dsw-alias-state-error-primary) 55%,transparent);box-shadow:none;color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 7%,transparent)}
-.archv-active{color:var(--dsw-alias-state-success-primary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-success-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 8%,transparent)}
-.archv-archived{color:var(--dsw-alias-label-tertiary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
-.archv-date{font-size:11.5px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
-.dsm-branch-chip{display:inline-flex;align-items:center;flex:none;height:20px;min-height:20px;padding:0 7px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-success-primary) 40%,transparent);border-radius:var(--dsm-radius-tag);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 9%,transparent);color:var(--dsw-alias-state-success-primary);font-size:11px;font-weight:500;line-height:18px;white-space:nowrap}
-.dsm-empty-chip{display:inline-flex;align-items:center;flex:none;height:20px;min-height:20px;padding:0 7px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-tag);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:500;line-height:18px;white-space:nowrap}
-/* 3.7.0 T4 标签 chip 系：卡片标题行内、分支/空白 chip 之后。警示色系区别于
-   分支（绿）/空白（灰），名字超长省略号；+N 计数 chip 中性色。 */
-.dsm-tagchip{display:inline-flex;align-items:center;flex:none;max-width:9em;height:20px;min-height:20px;padding:0 7px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-warn-primary,#EAB308) 42%,transparent);border-radius:var(--dsm-radius-tag);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#EAB308) 10%,transparent);color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:500;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dsm-tagchip-more{max-width:none;color:var(--dsw-alias-label-tertiary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
-.archv-id{appearance:none;border:none;background:none;display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:var(--dsm-radius-tag);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary);flex:none;margin-left:auto;white-space:nowrap;cursor:pointer;transition:color .12s ease,background-color .12s ease}
+.archv-titlerow{display:flex;align-items:center;gap:5px 6px;min-width:0;flex-wrap:wrap}
+.archv-headline{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.archv-id svg{display:none}
+.archv-name{font-size:14px;font-weight:550;line-height:21px;color:var(--dsm-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;min-width:0}
+.archv-meta{display:flex;align-items:center;gap:10px;min-width:0;line-height:18px;font-size:12px;color:var(--dsm-muted)}
+.archv-wtag{display:inline-flex;align-items:center;gap:5px;min-width:0;white-space:nowrap}
+.archv-wtag-txt{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.archv-wtag-ico{flex:none}
+.archv-wgone{color:var(--dsw-alias-state-error-primary)}
+.archv-archived,.archv-active{flex:none}
+.archv-status-dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--dsw-alias-label-tertiary)}
+.archv-active .archv-status-dot{background:var(--dsw-alias-state-success-primary)}
+.archv-date{font-size:11.5px;color:var(--dsm-muted);margin-left:auto;white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
+.dsm-branch-chip,.dsm-empty-chip,.dsm-tagchip{display:inline-block;flex:none;max-width:min(9em,100%);padding:0 6px;border-radius:var(--dsm-radius-tag);background:var(--dsm-tint);color:var(--dsm-link);font-size:11px;font-weight:500;line-height:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsm-branch-chip{color:color-mix(in srgb,#129b87 74%,var(--dsm-ink));background:color-mix(in srgb,currentColor 10%,transparent)}
+.dsm-empty-chip,.dsm-tagchip-more{background:var(--dsm-soft);color:var(--dsm-muted)}
+.archv-id{appearance:none;border:none;background:none;display:inline-flex;align-items:center;height:20px;padding:0 1px;border-radius:var(--dsm-radius-tag);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary);flex:none;margin-left:auto;white-space:nowrap;cursor:pointer;transition:color .12s ease,background-color .12s ease}
 @media (hover:hover){.archv-id:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}}
 .archv-id-copied{color:var(--dsw-alias-state-success-primary,var(--dsw-alias-state-business-primary));background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 12%,transparent)}
 .archv-dot{color:var(--dsw-alias-border-l3);flex:none}
@@ -164,7 +170,7 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 @media (hover:hover){.archv-star:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);transform:scale(1.08)}}
 .archv-star:active{transform:scale(.92)}
 .archv-star svg{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round;display:block}
-.archv-star-on,.archv-star-on:hover{color:var(--dsw-alias-state-business-primary)}
+.archv-star-on,.archv-star-on:hover{color:var(--dsw-alias-state-warn-primary,#d99112)}
 .archv-star-on svg{fill:currentColor}
 .archv-body{flex:1;min-width:0;display:flex;align-items:center;gap:10px}
 .archv-actions{display:flex;gap:8px;flex:none;flex-wrap:nowrap;justify-content:flex-end}
@@ -172,8 +178,8 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 @media (hover:hover){.archv-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}
 .archv-btn:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}
 .archv-btn:disabled{opacity:.4;cursor:default}
-.archv-del{color:var(--dsw-alias-state-error-primary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,transparent)}
-@media (hover:hover){.archv-del:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsw-alias-state-error-primary)}}
+.archv-del{color:var(--dsm-danger);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,transparent)}
+@media (hover:hover){.archv-del:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsm-danger)}}
 .archv-del:active:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 16%,transparent)}
 .archv-go{color:var(--dsw-alias-state-business-primary);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 8%,transparent)}
 @media (hover:hover){.archv-go:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 14%,transparent);color:var(--dsw-alias-state-business-primary)}}
@@ -182,10 +188,14 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 @media (hover:hover){.mv-foot-acts .archv-go:hover:not(:disabled),.mv-sheet button[type="submit"].archv-go:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-state-business-primary));color:var(--dsw-alias-label-primary-foreground,#fff)}}
 .mv-foot-acts .archv-go:active:not(:disabled),.mv-sheet button[type="submit"].archv-go:active:not(:disabled){background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-state-business-primary));opacity:.92}
 .archv-empty{display:flex;align-items:center;gap:10px;padding:20px 14px;border:1px dashed var(--dsw-alias-border-l3);border-radius:var(--dsm-radius-card);color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:1.5}
-.archv-skel{display:flex;flex-direction:column;gap:8px}
-.archv-skel-card{height:58px;border-radius:var(--dsm-radius-card);background:var(--dsw-alias-bg-layer-1);position:relative;overflow:hidden}
+.archv .dsm-list-empty{justify-content:center;flex-direction:column;padding:38px 12px;text-align:center;color:var(--dsm-muted);background:var(--dsm-soft);border:0}
+.dsm-list-empty>svg{color:var(--dsm-link)}
+.archv-skel{display:flex;flex-direction:column;gap:8px;font-size:13px;color:var(--dsm-muted)}
+.archv-skel-card{height:60px;border-radius:var(--dsm-radius-card);background:var(--dsm-soft);position:relative;overflow:hidden}
+.archv-skel-card::before{content:"";position:absolute;left:14px;top:13px;width:50%;height:12px;border-radius:4px;background:var(--dsm-line);box-shadow:0 21px 0 -2px var(--dsm-line)}
+.archv-skel-card:nth-child(odd)::before{width:38%}
 .archv-skel-card::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--dsw-alias-bg-layer-2) 75%,transparent),transparent);animation:archv-shimmer 1.4s infinite}
-.archv-status{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483601;background:linear-gradient(var(--dsw-alias-bg-layer-2),var(--dsw-alias-bg-layer-2)),var(--dsw-alias-bg-layer-1,Canvas);border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);padding:9px 16px;border-radius:999px;font-size:12px;line-height:1.5;text-align:center;box-shadow:0 8px 24px rgb(0 0 0/.25);display:flex;align-items:center;gap:8px;animation:archv-pop .18s ease-out;max-width:min(92vw,480px);cursor:pointer}
+.archv-status{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483601;background:linear-gradient(var(--dsw-alias-bg-layer-2),var(--dsw-alias-bg-layer-2)),var(--dsw-alias-bg-layer-1,Canvas);border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);padding:9px 16px;border-radius:999px;font-size:12px;line-height:1.5;text-align:center;box-shadow:0 8px 24px rgb(0 0 0/.25);display:flex;align-items:center;gap:8px;animation:archv-pop .18s ease-out;box-sizing:border-box;width:max-content;max-width:min(92vw,480px);overflow-wrap:anywhere;cursor:pointer}
 .archv-status-long{border-radius:14px;text-align:left}
 .archv-spin{width:12px;height:12px;border:2px solid color-mix(in srgb,var(--dsw-alias-label-secondary) 35%,transparent);border-top-color:var(--dsw-alias-label-secondary);border-radius:50%;animation:archv-rot .8s linear infinite;flex:none}
 @keyframes archv-shimmer{100%{transform:translateX(100%)}}
@@ -213,9 +223,15 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 .mv-segbtn:disabled{opacity:.4;cursor:default}
 .mv-segbtn-on{background:var(--dsw-alias-bg-layer-1);border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);box-shadow:0 1px 3px rgb(0 0 0/.1)}
 .mv-field{display:flex;flex-direction:column;gap:6px}
-.mv-field input[type=file]{font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary)}
-.mv-field input[type=file]::file-selector-button{font:inherit;padding:7px 10px;margin-right:10px;cursor:pointer;border-radius:var(--dsm-radius-ctl);border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}
-.mv-field label.mv-field-label{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}
+.dsm-file{display:flex;align-items:center;gap:10px;position:relative;min-width:0;border-radius:var(--dsm-radius-ctl)}
+.dsm-file .archv-btn{flex:none;height:34px}
+.dsm-file-name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsm-file input{position:absolute;inset:0;margin:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.dsm-file:focus-within{outline:2px solid var(--dsm-accent);outline-offset:2px}
+.dsm-file:has(:disabled){opacity:.5}
+@media (hover:hover){.dsm-file:hover .archv-btn{background:var(--dsw-alias-interactive-bg-hover)}}
+.mv-field label.mv-field-label,form.mv-sheet>.mv-field{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}
+form.mv-sheet .mv-field select{appearance:auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .mv-field select,.mv-field input[type=text],.mv-field input[type=search]{box-sizing:border-box;appearance:none;width:100%;min-height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-size:12px;font-family:inherit}
 .mv-field select:focus-visible,.mv-field input[type=text]:focus-visible,.mv-field input[type=search]:focus-visible,.mv-sheet-close:focus-visible,.mv-ws-opt:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:1px}
 .mv-search-wrap{position:relative;display:flex;align-items:center}
@@ -260,7 +276,6 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 .mv-foot-sel{font-size:11.5px;color:var(--dsw-alias-label-secondary);min-width:0;flex:1 1 180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mv-foot-sel-err{color:var(--dsw-alias-state-error-primary)}
 .mv-foot-acts{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none}
-@media (prefers-reduced-motion:reduce){.archv-skel-card::after{animation:none}.archv-card,.archv-btn,.archv-star,.archv-stamp,.archv-id,.sess-fbtn,.sess-fmore,.sess-farrow,.sess-farrow svg,.sess-batch,.sess-field input,.sess-field select,.dsm-fbar select,.dsm-kid-row,.dsm-maint-ico,.more-btn,.more-item,.mv-ws-opt,.mv-segbtn,.mv-sheet-close{transition:none}.archv-star:hover,.archv-star:active{transform:none}.archv-status,.archv-spin,.mv-sheet-move{animation:none}}
 .dtl-sheet{margin-top:10px;padding:14px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-sheet);background:var(--dsw-alias-bg-layer-1)}
 .dtl-sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .dtl-sheet-title{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary);margin:0}
@@ -289,11 +304,11 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 @media (hover:hover){.more-item:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}
 .more-item:focus-visible{outline-offset:-2px}
 .more-item:disabled{opacity:.4;cursor:default}
-.more-item-danger{color:var(--dsw-alias-state-error-primary)}
-@media (hover:hover){.more-item-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsw-alias-state-error-primary)}}
+.more-item-danger{color:var(--dsm-danger)}
+@media (hover:hover){.more-item-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsm-danger)}}
 .dlg-backdrop{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px}
-.dlg{width:min(420px,92vw);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l3);border-radius:14px;padding:18px;box-shadow:0 16px 48px rgb(0 0 0/.28);display:flex;flex-direction:column;gap:12px}
-.dlg-title{font-size:15px;font-weight:650;color:var(--dsw-alias-label-primary);margin:0}
+.dlg{box-sizing:border-box;width:min(440px,100%);max-height:100%;overflow:auto;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l3);border-radius:14px;padding:18px;box-shadow:0 16px 48px rgb(0 0 0/.28);display:flex;flex-direction:column;gap:12px}
+.dlg-title{font-size:15px;font-weight:650;color:var(--dsw-alias-label-primary);margin:0;overflow-wrap:anywhere}
 .dlg-text{font-size:13px;line-height:1.6;color:var(--dsw-alias-label-secondary);margin:0;word-break:break-all}
 /* issue #18 第 4 条：删除确认框里的「连带子代理」勾选行。与面板其它勾选项
    同一套视觉语言（13px / 中性标签色 / 8px 间距），不自造按钮样式。 */
@@ -321,25 +336,135 @@ body[data-ds-dark-theme] .archv{color-scheme:dark}
 @media (hover:hover){.dsm-fbar select:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}}
 .dsm-fbar select:disabled{opacity:.45;cursor:default}
 .dsm-fbar input{box-sizing:border-box;min-width:8em;flex:1 1 8em;max-width:100%;height:28px;min-height:28px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-ctl);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:11.5px}
-.archv .dsm-trash{margin-top:12px;border-top:var(--dsh-hairline-width,.5px) solid var(--dsw-alias-border-l2);padding-top:14px}
-.archv .dsm-trash-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
-.archv .dsm-trash-h h3{font-size:13.5px;font-weight:600;color:var(--dsw-alias-label-primary);margin:0}
-.archv .dsm-trash-count{font-size:11.5px;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
-.archv .dsm-trash-list{display:flex;flex-direction:column;gap:6px;max-height:280px;overflow:auto}
-.archv .dsm-trash-row{display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsm-radius-sheet);background:var(--dsw-alias-bg-layer-2)}
-.archv .dsm-trash-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500;color:var(--dsw-alias-label-primary)}
-.archv .dsm-trash-date{font-size:11px;color:var(--dsw-alias-label-tertiary);flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+.archv .dsm-trash{display:flex;flex-direction:column;gap:12px}
+.dsm-trash-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.dsm-trash-tools .sess-field{flex:1 1 128px;max-width:190px}
+.dsm-trash-tools .archv-btn{height:34px}
+.dsm-trash-tools .archv-del{margin-left:auto}
+.dsm-trash-info{font-size:12px;line-height:1.6;color:var(--dsm-muted)}
+.dsm-trash-check{padding:9px 12px;background:var(--dsm-soft);color:var(--dsm-ink);font-size:12px;border-radius:8px}
+.archv .dsm-trash-list{display:flex;flex-direction:column;border-top:1px solid var(--dsm-line)}
+.archv .dsm-trash-row{display:flex;align-items:center;gap:10px;padding:12px 2px;border-bottom:1px solid var(--dsm-line)}
+.archv .dsm-trash-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;color:var(--dsm-ink)}
+.archv .dsm-trash-date{font-size:11.5px;color:var(--dsm-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .archv .dsm-trash-actions{display:flex;gap:6px;flex:none}
 .archv .dsm-trash-actions .archv-btn{min-width:68px}
-.archv .dsm-trash-empty{font-size:12px;color:var(--dsw-alias-label-tertiary);padding:8px 2px}
-.archv .mv-sheet-actions{display:flex;align-items:center;gap:6px}
+.archv .mv-sheet-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.archv .maint-note{font-size:11.5px;color:var(--dsm-muted);white-space:nowrap}
+.dsm-storage-sum{font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dsm-perf-meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--dsw-alias-label-secondary);word-break:break-all}
+.dsm-perf-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,222px),1fr));gap:8px}
+.dsm-perf-card{padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2)}
+.dsm-perf-card-t{font-size:11.5px;font-weight:600;color:var(--dsw-alias-label-primary);margin-bottom:4px}
+.dsm-perf-card-b{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11.5px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.dsm-perf-list{max-height:240px;overflow-y:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:4px 8px;background:var(--dsw-alias-bg-layer-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.55}
+.dsm-perf-row{display:flex;align-items:baseline;gap:8px;padding:2px 0;border-bottom:1px dashed var(--dsw-alias-border-l2)}
+.dsm-perf-row:last-child{border-bottom:none}
+.dsm-perf-ts{flex:0 0 auto;color:var(--dsw-alias-label-tertiary)}
+.dsm-perf-tag{flex:0 0 auto;padding:0 5px;border-radius:4px;font-size:10px;font-weight:600}
+.dsm-perf-tag-host{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3b82f6) 16%,transparent);color:var(--dsw-alias-state-business-primary,#3b82f6)}
+.dsm-perf-tag-client{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 16%,transparent);color:var(--dsw-alias-state-success-primary,#16a34a)}
+.dsm-perf-detail{min-width:0;color:var(--dsw-alias-label-primary);word-break:break-word}
+.dsm-perf-path{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dsm-storage-list{display:flex;flex-direction:column}
+.dsm-storage-row{display:flex;align-items:center;gap:10px;min-height:37px;padding:2px 0;border-bottom:1px solid var(--dsm-line)}
+.dsm-storage-row:last-child{border-bottom:none}
+.dsm-storage-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--dsm-ink)}
+.dsm-storage-bar{flex:0 0 96px;height:5px;border-radius:999px;background:var(--dsm-line);overflow:hidden}
+.dsm-storage-fill{display:block;height:100%;border-radius:999px;background:var(--dsm-accent)}
+.dsm-storage-size,.dsm-storage-count{flex:none;text-align:right;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dsm-storage-size{min-width:6em}
+.dsm-storage-count{width:6em;color:var(--dsm-muted);overflow:hidden;text-overflow:ellipsis}
 .archv .aa-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}
 .archv .aa-check input{width:15px;height:15px;accent-color:var(--dsw-alias-state-business-primary);cursor:pointer;flex:none}
-@media (max-width:640px){.archv{padding:6px 2px 24px}}
-/* 按 .archv 容器实宽自适应（556px 设置侧面板在 1210px 视口下也会触发），避免只按 viewport 断点导致右侧控件截断。 */
-@container archv (max-width:680px){.sess-tools-5{grid-template-columns:repeat(4,minmax(0,1fr))}.sess-tools-5>.sess-field:first-child{grid-column:1 / -1}}
-@container archv (max-width:500px){.archv-sub{margin:0 0 10px;line-height:1.45}.sess-fwrap{margin:0 0 8px}.sess-fbtn{min-height:32px;height:32px;padding:0 9px}.sess-farrow{min-height:32px;height:32px;width:32px}.sess-fwrap.sess-fmore-open .sess-fmore,.sess-fwrap.sess-fsec-on .sess-fmore{max-width:100%;max-height:12em;white-space:normal;flex-wrap:wrap}.archv .maint-bar{gap:5px;margin:0 0 8px;padding:6px}.archv .maint-bar .archv-btn{min-height:30px;height:30px;padding:0 8px;font-size:11.5px}.archv .maint-note{margin-left:0;flex-basis:100%;padding-right:0}.dsm-toolbar{gap:6px;padding:8px 10px;margin:0 0 8px}.sess-tools-5{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.sess-tools-5>.sess-field:first-child{grid-column:1 / -1}.sess-field{gap:3px}.sess-results{padding-top:6px;gap:6px 8px}.archv-btn{min-height:30px;height:auto}.dsm-fbar .archv-btn,.dsm-fbar select,.dsm-fbar input{min-height:30px;height:30px}.sess-btntext{flex:1 1 100%;margin-right:0}.archv-card{padding:10px 11px}.archv-actions{justify-content:flex-end}.archv-star{width:26px;height:26px}.archv-star svg{width:19px;height:19px}.more-btn{width:30px;height:30px}.dsm-kids{margin-left:10px}.archv-titlerow{flex-wrap:wrap}.dsm-kid-row{flex-wrap:wrap}.dsm-kid-acts{margin-left:0}.archv-row{align-items:flex-start;gap:8px}.archv-check{margin-top:3px}.mv-sheet{padding:12px}.mv-sheet-head,.archv .mv-sheet-actions{flex-wrap:wrap}.mv-ws-opt{min-height:44px}.mv-foot-sel{flex-basis:100%}.mv-foot-acts{width:100%;justify-content:flex-end}.archv .dsm-trash-row{flex-wrap:wrap}.dsm-tag-acts{margin-left:auto;flex-wrap:wrap;justify-content:flex-end}.dsm-storage-bar{display:none}.dsm-storage-count{max-width:40%}}
-@container archv (max-width:280px){.sess-tools,.sess-tools-4,.sess-tools-5{grid-template-columns:1fr}}
+.archv .dsm-preferences{gap:0;padding:12px 16px 4px}
+.dsm-pref{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 20px;padding:14px 0}
+.dsm-pref+.dsm-pref{border-top:1px solid var(--dsm-line)}
+.dsm-pref-name{display:block;font-size:13px;font-weight:600;line-height:20px}
+.dsm-pref p{margin:3px 0 0;color:var(--dsm-muted);font-size:12px;line-height:1.6}
+.dsm-pref select{width:146px;cursor:pointer}
+.dsm-pref-extra{grid-column:1 / -1;display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.dsm-pref-extra p{width:100%;margin:0}
+.dsm-pref-extra .archv-btn{margin-left:auto}
+.dsm-pref .aa-check input{margin:0}
+.dsm-beta{display:inline-block;font-size:10.5px;font-weight:600;line-height:17px;margin-left:3px;padding:0 6px;border-radius:5px;color:var(--dsm-link);background:var(--dsm-tint);vertical-align:middle}
+.dsm-switch{display:flex;align-items:center;gap:8px;justify-self:end;height:34px;padding:0;border:0;background:transparent;color:var(--dsm-muted);font:inherit;font-size:12px;cursor:pointer}
+.dsm-switch:disabled{opacity:.6;cursor:default}
+.dsm-switch span{width:36px;height:21px;border-radius:16px;background:color-mix(in srgb,var(--dsm-muted) 48%,transparent);transition:background-color .16s}
+.dsm-switch span::before{content:"";display:block;width:17px;height:17px;margin:2px;background:white;border-radius:50%;box-shadow:0 1px 2px rgb(0 0 0/.15);transition:transform .16s}
+.dsm-switch[aria-checked="true"] span{background:var(--dsm-accent)}
+.dsm-switch[aria-checked="true"] span::before{transform:translateX(15px)}
+@container archv (min-width:740px){
+  .sess-tools-5{grid-template-columns:minmax(200px,2fr) repeat(4,minmax(120px,1fr))}
+  .sess-tools-5>.sess-field:first-child{grid-column:auto}
+}
+@container archv (max-width:510px){
+  .archv-head{gap:5px;margin-bottom:12px}
+  .archv-title{font-size:17px}
+  .archv-head-actions{gap:4px}
+  .archv .dsm-import{padding:0 10px;gap:4px}
+  .archv .maint-bar{gap:2px;padding:3px}
+  .dsm-tool{flex-direction:column;gap:3px;padding:6px 0;font-size:12px;line-height:18px}
+  .dsm-tool>svg{display:none}
+  .sess-filter{margin-bottom:12px}
+  .sess-fbtn{flex-direction:column-reverse;font-size:12px;gap:3px;padding:6px 0 8px}
+  .sess-count{font-size:14px;font-weight:600}
+  .sess-fbtn .sess-count,.sess-fbtn[aria-selected="true"] .sess-count{background:transparent}
+  .sess-tools-5{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .sess-field input,.sess-field select{height:36px;font-size:13px}
+  .sess-results{gap:5px 8px;padding-left:2px}
+  .archv-btn{min-height:32px;height:auto}
+  .dsm-fbar .archv-btn,.dsm-fbar select,.dsm-fbar input{min-height:32px;height:32px}
+  .sess-batch{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sess-btntext,.sess-batch>.mv-sheet{grid-column:1 / -1}
+  .archv-card{padding:10px 2px}
+  .archv-row,.archv-body{gap:6px}
+  .archv-row,.archv-body{align-items:flex-start}
+  .archv-headline{gap:4px}
+  .archv-id{justify-content:center;width:28px;height:30px;margin-top:-4px}
+  .archv-id svg{display:block}
+  .archv-id span{display:none}
+  .archv-row>.archv-check{margin-top:4px}
+  .archv-star{width:26px;height:26px;margin-top:-2px}
+  .archv-star svg{width:18px;height:18px}
+  .archv-meta{font-size:11.5px;gap:7px}
+  .archv-date{font-size:11px}
+  .more-btn{width:30px;height:30px;margin-top:-4px}
+  .dsm-kids{margin-left:10px}
+  .dsm-kid-row,.mv-sheet-head,.dsm-tagrow,.dsm-perf-row{flex-wrap:wrap}
+  .dsm-perf-actions .archv-btn{flex:1 1 auto;padding:0 7px}
+  .dsm-kid-acts{margin-left:0}
+  .mv-sheet{padding:12px}
+  .mv-ws-opt{min-height:44px}
+  .mv-foot-sel{flex-basis:100%}
+  .mv-foot-acts{width:100%;justify-content:flex-end;flex-wrap:wrap}
+  .dsm-trash-tools .sess-field{flex:1 1 100%;max-width:none}
+  .dsm-trash-tools .archv-btn{flex:1}
+  .archv .dsm-trash-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px}
+  .archv .dsm-trash-actions{grid-column:2;grid-row:1 / 3}
+  .dsm-tag-acts{max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+  .archv .dsm-storage-bar{display:none}
+  .archv .dsm-storage-size{min-width:0}
+  .archv .dsm-storage-count{width:auto;max-width:32%}
+  .archv .dsm-preferences{padding:10px 12px 4px}
+  .dsm-pref{grid-template-columns:1fr;gap:8px;padding:12px 0}
+  .dsm-pref select{width:100%}
+  .dsm-switch{justify-self:start}
+}
+@container archv (max-width:335px){
+  .archv-head-actions .dswb-upd-btn{padding:0 4px;font-size:11px}
+  .archv .dsm-import{padding:0 7px}
+  .archv .dsm-import svg{display:none}
+  .archv-title{font-size:16px}
+  .archv-meta{flex-wrap:wrap;row-gap:3px}
+  .archv .dsm-trash-actions .archv-btn{min-width:0;padding:0 7px}
+}
+@container archv (max-width:259px){
+  .sess-tools,.sess-tools-5{grid-template-columns:1fr}
+  .sess-filter{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .archv .maint-bar{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (prefers-reduced-motion:reduce){.archv-skel-card::after{animation:none}.archv-card,.archv-btn,.archv-star,.archv-stamp,.archv-id,.sess-fbtn,.sess-fbtn::after,.dsm-tool,.dsm-tool>svg,.dsm-switch span,.dsm-switch span::before,.dsm-pref select,.sess-batch,.sess-field input,.sess-field select,.dsm-fbar select,.dsm-kid-row,.more-btn,.more-item,.mv-ws-opt,.mv-segbtn,.mv-sheet-close{transition:none}.archv-star:hover,.archv-star:active{transform:none}.archv-status,.archv-spin,.mv-sheet-move,.archv>.mv-sheet{animation:none}}
 `
 
 function fmtDate(iso) {
@@ -1053,9 +1178,8 @@ function SessionPanel({ workspacesSvc, close }) {
   // 注意：'storage' 已从可持久化取值中移除（它不再是视图），旧版残留的
   // filter='storage' 会自动回落到 'all'，避免落到一个已不存在的界面。
   const [filter, setFilter] = useState(() => ['all', 'active', 'archived', 'starred', 'empty', 'trash'].includes(initialPrefs.filter) ? initialPrefs.filter : 'all')
-  // 低频分类折叠区：挂载时若选中的就是低频分类（偏好恢复/上次停留）则展开，
-  // 保证激活 tab 始终可见；平时由箭头 hover/点按控制。
-  const [moreOpen, setMoreOpen] = useState(() => ['starred', 'empty', 'trash'].includes(initialPrefs.filter))
+  const [activeTool, setActiveTool] = useState(null)
+  const toolTrigger = useRef(null)
   const [query, setQuery] = useState('')
   const [workspaceFilter, setWorkspaceFilter] = useState(() => initialPrefs.workspaceFilter || 'all')
   const [sortBy, setSortBy] = useState(() => ['newest', 'oldest', 'title'].includes(initialPrefs.sortBy) ? initialPrefs.sortBy : 'newest')
@@ -1108,7 +1232,8 @@ function SessionPanel({ workspacesSvc, close }) {
       moveReturnFocusRef.current = null
     }
   }
-  const [trash, setTrash] = useState([])
+  const [trash, setTrash] = useState(null)
+  const [trashError, setTrashError] = useState('')
   // 历史遗留待移动记录：只提供手动重试或取消，不自动重试、不提示重启。
   const [pendingQueue, setPendingQueue] = useState([])
   const [pendingBusy, setPendingBusy] = useState(null)
@@ -1167,7 +1292,7 @@ function SessionPanel({ workspacesSvc, close }) {
   const [openDetails, setOpenDetails] = useState(null)
   const [detailsLoading, setDetailsLoading] = useState(null)
   const [exportBusy, setExportBusy] = useState(null)
-  const [importPath, setImportPath] = useState(null)
+  const [importPath, setImportPath] = useState('')
   const [importBusy, setImportBusy] = useState(false)
   const [importError, setImportError] = useState('')
   const [imported, setImported] = useState(null)
@@ -1176,14 +1301,13 @@ function SessionPanel({ workspacesSvc, close }) {
   const [storageBusy, setStorageBusy] = useState(false)
   // 存储统计要 stat 每条会话日志，开销不小：面板默认收起、按需加载，
   // 且展开状态刻意不持久化——否则每次打开设置面板都会触发一次全量扫描。
-  const [storageOpen, setStorageOpen] = useState(false)
+  const storageOpen = activeTool === 'storage'
   const [storageError, setStorageError] = useState(null)
-  const [aa, setAa] = useState({ settings: { inactiveDays: 0, skipStarred: true }, lastRunAt: null, lastArchivedCount: 0 })
-  const [aaOpen, setAaOpen] = useState(false)
+  // undefined 表示加载中，null 表示读取失败，避免把未知的设置显示成已关闭。
+  const [aa, setAa] = useState()
   const [aaBusy, setAaBusy] = useState(false)
-  const [compactionBeta, setCompactionBeta] = useState(false)
+  const [compactionBeta, setCompactionBeta] = useState()
   const [compactionBetaBusy, setCompactionBetaBusy] = useState(false)
-  const [perfOpen, setPerfOpen] = useState(false)
   const [draftSortMode, setDraftSortModeState] = useState(() => getDraftSortMode())
   useEffect(() => subscribeDraftSortMode((m) => setDraftSortModeState(m)), [])
   const [perfData, setPerfData] = useState(null)
@@ -1245,7 +1369,6 @@ function SessionPanel({ workspacesSvc, close }) {
   const [tagFilter, setTagFilter] = useState('')
   const [savedFilters, setSavedFilters] = useState([])
   const [openTags, setOpenTags] = useState(null)      // 展开标签编辑 sheet 的卡片 sessionId
-  const [openTagMgr, setOpenTagMgr] = useState(false) // 标签管理 sheet
   const [tagBusy, setTagBusy] = useState(null)        // 单会话写锁（sessionId）
   const [mgrBusy, setMgrBusy] = useState(false)       // 管理 sheet 写锁（全局一把）
   const [cardTagName, setCardTagName] = useState('')  // 卡内 sheet「新建标签并贴上」输入
@@ -1518,8 +1641,6 @@ function SessionPanel({ workspacesSvc, close }) {
     if (tagUnavailable) degraded.push('tag')
     setFilter(shape.view)
     clearSel()
-    setConfirmBatch(false)
-    if (shape.view === 'starred' || shape.view === 'empty' || shape.view === 'trash') setMoreOpen(true)
     setWorkspaceFilter(shape.workspace)
     setSortBy(shape.sort)
     setTagFilter(tagUnavailable ? '' : shape.tag)
@@ -1785,14 +1906,10 @@ function SessionPanel({ workspacesSvc, close }) {
   useEffect(() => {
     if (!delTarget && !purgeTarget) return
     const previous = document.activeElement
-    const onKey = (e) => {
-      if (e.key === 'Escape') { setDelTarget(null); setPurgeTarget(null) }
-    }
-    document.addEventListener('keydown', onKey)
-    requestAnimationFrame(() => dialogRef.current && dialogRef.current.querySelector('button')?.focus())
+    const frame = requestAnimationFrame(() => dialogRef.current?.querySelector('button')?.focus())
     return () => {
-      document.removeEventListener('keydown', onKey)
-      if (previous && typeof previous.focus === 'function') previous.focus()
+      cancelAnimationFrame(frame)
+      previous?.focus()
     }
   }, [delTarget, purgeTarget])
 
@@ -1857,19 +1974,8 @@ function SessionPanel({ workspacesSvc, close }) {
       return Number(b.createdAt || 0) - Number(a.createdAt || 0)
     })
   }, [sessions, archivedAll, activeAll, starredAll, emptyAll, filter, query, workspaceFilter, sortBy, tagFilter, tagsReady])
-  const selIds = Object.keys(selected).filter((k) => selected[k])
-  useEffect(() => {
-    if (movePanel && movePanel.kind === 'batch' && selIds.length === 0) {
-      setMovePanel(null)
-      setMoveWsQuery('')
-      setNewPath('')
-      setTargetWs('')
-      setMoveInlineError(null)
-      setBatchMoveOutcome(null)
-    }
-  }, [movePanel, selIds.length])
   // 「回收站」是独立视图，不共用会话列表。
-  const showSessionList = filter !== 'trash'
+  const showSessionList = sessions !== null && filter !== 'trash'
 
   // 血缘分组：把 origin === 'subagent' 的会话挂到父会话卡片下（可嵌套到孙
   // 代）。父会话不在当前列表里（被筛选掉 / 已删除 / 跨组）时子会话保持顶层，
@@ -1888,6 +1994,17 @@ function SessionPanel({ workspacesSvc, close }) {
     const { rows, orphans } = foldOrphanSubagents(br.topList, lineage)
     return { topList: rows, kidsOf: kids.kidsOf, foldedCount: kids.foldedCount, branchGroupsOf: br.branchGroupsOf, branchFolded: br.foldedCount, branchGroupCount: br.groupCount, orphanSubagents: orphans }
   }, [list, lineage, groupByLineage])
+  const selIds = useMemo(() => topList.filter(it => !it.syntheticRoot && selected[it.sessionId]).map(it => it.sessionId), [topList, selected])
+  useEffect(() => {
+    if (movePanel && movePanel.kind === 'batch' && selIds.length === 0) {
+      setMovePanel(null)
+      setMoveWsQuery('')
+      setNewPath('')
+      setTargetWs('')
+      setMoveInlineError(null)
+      setBatchMoveOutcome(null)
+    }
+  }, [movePanel, selIds.length])
   // D5：query 命中折叠组内成员（或子代理）→ 渲染层强制展开——「看得见才搜得到」。
   const matchIds = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
@@ -1994,7 +2111,7 @@ function SessionPanel({ workspacesSvc, close }) {
           <div className="dsm-kid" key={k.sessionId}>
             <div className="dsm-kid-row">
               <span className="dsm-kid-name" title={k.title || k.sessionId}>{k.title || '(无标题)'}</span>
-              <span className="dsm-kid-meta">{k.archived ? '已归档' : '活动'}{fmtDate(k.createdAt) ? ` · ${fmtDate(k.createdAt)}` : ''}</span>
+              <span className="dsm-kid-meta">{k.archived ? '已归档' : '未归档'}{fmtDate(k.createdAt) ? ` · ${fmtDate(k.createdAt)}` : ''}</span>
               <span className="dsm-kid-acts">
                 <button type="button" className="archv-btn" disabled={busy !== null} title="切换到这个子代理会话（设置面板挡着会话区，关掉即可看到）" onClick={async () => {
                   const name = k.title || (String(k.sessionId).slice(0, 8) + '…')
@@ -2003,7 +2120,7 @@ function SessionPanel({ workspacesSvc, close }) {
                   showToast(msg.text, msg.kind)
                 }}>打开</button>
                 <button type="button" className="archv-btn" disabled={busy !== null} onClick={() => act(k.archived ? 'restore' : 'archive', k)}>{k.archived ? '恢复' : '归档'}</button>
-                <button type="button" className="archv-btn archv-del" disabled={busy !== null} title="移入回收站，可在回收站恢复" onClick={() => setDelTarget(k)}>删除</button>
+                <button type="button" className="archv-btn archv-del" disabled={busy !== null} title="移入回收站，可在回收站恢复" onClick={() => setDelTarget(k)}>移入回收站</button>
               </span>
             </div>
             {(depth || 0) < 4 && renderKids(k.sessionId, (depth || 0) + 1)}
@@ -2045,7 +2162,7 @@ function SessionPanel({ workspacesSvc, close }) {
               {branchBadge(k.sessionId)}
               {emptyBadge(k.sessionId)}
               {kidsBadge(k.sessionId)}
-              <span className="dsm-kid-meta">{k.archived ? '已归档' : '活动'}{fmtDate(k.createdAt) ? ` · ${fmtDate(k.createdAt)}` : ''}</span>
+              <span className="dsm-kid-meta">{k.archived ? '已归档' : '未归档'}{fmtDate(k.createdAt) ? ` · ${fmtDate(k.createdAt)}` : ''}</span>
               <span className="dsm-kid-acts">
                 <button type="button" className="archv-btn" disabled={busy !== null} title="切换到这个分支会话（设置面板挡着会话区，关掉即可看到）" onClick={async () => {
                   const name = k.title || (String(k.sessionId).slice(0, 8) + '…')
@@ -2055,7 +2172,7 @@ function SessionPanel({ workspacesSvc, close }) {
                   showToast(msg.text, msg.kind)
                 }}>打开</button>
                 <button type="button" className="archv-btn" disabled={busy !== null} onClick={() => act(k.archived ? 'restore' : 'archive', k)}>{k.archived ? '恢复' : '归档'}</button>
-                <button type="button" className="archv-btn archv-del" disabled={busy !== null} title="移入回收站，可在回收站恢复" onClick={() => setDelTarget(k)}>删除</button>
+                <button type="button" className="archv-btn archv-del" disabled={busy !== null} title="移入回收站，可在回收站恢复" onClick={() => setDelTarget(k)}>移入回收站</button>
               </span>
             </div>
             {renderKids(k.sessionId, 1)}
@@ -2068,10 +2185,12 @@ function SessionPanel({ workspacesSvc, close }) {
   const toggle = (id) => {
     if (busy !== null) return
     setBatchMoveOutcome(null)
+    setConfirmBatch(false)
     setSelected((s) => ({ ...s, [id]: !s[id] }))
   }
   const clearSel = () => {
     setSelected({})
+    setConfirmBatch(false)
     if (movePanel && movePanel.kind === 'batch') closeMovePanel()
   }
   // issue #18 第 3 条：全选只选「当前列表里真正占据一行、且能单独勾选」的会话。
@@ -2081,6 +2200,7 @@ function SessionPanel({ workspacesSvc, close }) {
   const selectAll = () => {
     if (busy !== null) return
     setBatchMoveOutcome(null)
+    setConfirmBatch(false)
     const o = {}
     topList.forEach((x) => { if (x && x.sessionId != null && !x.syntheticRoot) o[x.sessionId] = true })
     setSelected(o)
@@ -2109,7 +2229,7 @@ function SessionPanel({ workspacesSvc, close }) {
         setBusy(null)
         const n = delTarget.title || delTarget.sessionId
         const cascaded = Number((r && r.cascaded) || 0)
-        showToast(`已删除 ${n}${cascaded ? `（连同 ${cascaded} 个子代理会话）` : ''}（已移入回收站）`)
+        showToast(`已将「${n}」${cascaded ? `和 ${cascaded} 个子代理会话` : ''}移入回收站`)
         const gone = new Set([String(delTarget.sessionId), ...((r && r.cascadedIds) || []).map(String)])
         setDelTarget(null)
         // 删除进入回收站：本地移除这些行（含被连带回收的子代理）+ 单刷回收站，
@@ -2122,9 +2242,19 @@ function SessionPanel({ workspacesSvc, close }) {
   }
 
   const loadTrash = () => {
+    setTrashError('')
+    setTrashCheck(null)
     postJSON('/archived-sessions/trash/list', {})
-      .then((r) => { setTrash(r.items || []); setTrashSettings(r.settings || { retentionDays: 0 }) })
-      .catch(() => {})
+      .then(r => {
+        if (!Array.isArray(r.items)) throw new Error('未收到会话列表')
+        setTrash(r.items)
+        setTrashSettings(r.settings || { retentionDays: 0 })
+      })
+      .catch(e => {
+        setTrash(null)
+        setPurgeTarget(null)
+        setTrashError(String(e.message || e))
+      })
   }
 
   const updateRetention = (days) => {
@@ -2206,19 +2336,22 @@ function SessionPanel({ workspacesSvc, close }) {
   }
 
   // 自动归档设置。一次纯读取会顺带让 host 跑一遍每日检查（host 侧按天节流）。
-  const applyAa = (r) => setAa({ settings: r.settings || { inactiveDays: 0, skipStarred: true }, lastRunAt: r.lastRunAt ?? null, lastArchivedCount: r.lastArchivedCount || 0 })
+  const applyAa = (r) => {
+    if (!r?.settings) throw new Error('无法读取自动归档策略')
+    setAa(r)
+  }
 
   const loadAutoArchive = () => {
-    postJSON('/archived-sessions/auto-archive/settings', {})
-      .then(applyAa)
-      .catch(() => {})
+    setAa(undefined)
+    postJSON('/archived-sessions/auto-archive/settings', {}).then(applyAa).catch(() => setAa(null))
   }
 
   const loadCompactionBeta = () => {
+    setCompactionBeta(undefined)
     fetch('/dswb-compaction/beta')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((r) => { if (r && typeof r.enabled === 'boolean') setCompactionBeta(r.enabled) })
-      .catch(() => {})
+      .then(res => res.ok ? res.json() : null)
+      .then(r => setCompactionBeta(typeof r?.enabled === 'boolean' ? r.enabled : null))
+      .catch(() => setCompactionBeta(null))
   }
 
   const toggleCompactionBeta = () => {
@@ -2227,13 +2360,12 @@ function SessionPanel({ workspacesSvc, close }) {
     setCompactionBetaBusy(true)
     postJSON('/dswb-compaction/beta', { enabled: next })
       .then((r) => {
-        const enabled = Boolean(r && r.enabled)
+        if (typeof r?.enabled !== 'boolean') throw new Error('无法确认压缩扩展状态')
+        const enabled = r.enabled
         setCompactionBetaBusy(false)
         setCompactionBeta(enabled)
         try { window.dispatchEvent(new CustomEvent('dswb-compaction-beta-changed', { detail: { enabled } })) } catch {}
-        showToast(enabled
-          ? '已开启压缩扩展功能（Beta），输入栏压缩按钮已开放扩展选项'
-          : '已关闭压缩扩展功能（Beta），压缩按钮已恢复仅原生压缩')
+        showToast(enabled ? '已开启压缩扩展 Beta' : '已关闭压缩扩展 Beta')
       })
       .catch((e) => {
         setCompactionBetaBusy(false)
@@ -2245,7 +2377,12 @@ function SessionPanel({ workspacesSvc, close }) {
     if (aaBusy) return
     setAaBusy(true)
     postJSON('/archived-sessions/auto-archive/settings', patch)
-      .then((r) => { setAaBusy(false); applyAa(r); showToast('已更新自动归档策略') })
+      .then((r) => {
+        setAaBusy(false)
+        applyAa(r)
+        if (r.sweep?.archived) refresh()
+        showToast('已更新自动归档策略')
+      })
       .catch((e) => { setAaBusy(false); setError(String((e && e.message) || e)) })
   }
 
@@ -2273,7 +2410,6 @@ function SessionPanel({ workspacesSvc, close }) {
         const cascaded = Number((r && r.cascaded) || 0)
         const base = r && r.workspaceGone ? '已恢复会话（原工作区已删除，会话暂归「未分组」）' : '已恢复会话'
         showToast(base + (cascaded ? `，连同 ${cascaded} 个子代理会话` : ''))
-        loadTrash()
         refresh()
       })
       .catch((e) => { setTrashBusy(null); setError(String((e && e.message) || e)) })
@@ -2286,7 +2422,7 @@ function SessionPanel({ workspacesSvc, close }) {
       .catch((e) => { setTrashBusy(null); setError(String((e && e.message) || e)) })
   }
   const purgeAllTrash = () => {
-    if (trashBusy || !trash.length) return
+    if (trashBusy || !trash?.length) return
     setTrashBusy('__all')
     const all = trash.map((t) => t.sessionId)
     postJSON('/archived-sessions/trash/purge-many', { sessionIds: all })
@@ -2567,7 +2703,10 @@ function SessionPanel({ workspacesSvc, close }) {
     setOpenMenu(null)
     if (id === 'restore') act('restore', it)
     else if (id === 'archive') act('archive', it)
-    else if (id === 'delete') setDelTarget(it)
+    else if (id === 'delete') {
+      triggerEl?.focus()
+      setDelTarget(it)
+    }
     else if (id === 'move') openMoveFor(it, triggerEl)
     else if (id === 'tags') openTagsFor(it)
     else if (id === 'details') toggleDetails(it)
@@ -2583,11 +2722,17 @@ function SessionPanel({ workspacesSvc, close }) {
           ['move', moveLabel],
           ['tags', tagsLabel],
           ['details', detailsLabel],
-          ['delete', '删除'],
+          ['delete', '移入回收站'],
         ]
-      : [['archive', '归档'], ['move', moveLabel], ['tags', tagsLabel], ['details', detailsLabel], ['delete', '删除']]
+      : [['archive', '归档'], ['move', moveLabel], ['tags', tagsLabel], ['details', detailsLabel], ['delete', '移入回收站']]
     return (
-      <div ref={openMenu === it.sessionId ? menuRef : null} className="more-wrap">
+      <div ref={openMenu === it.sessionId ? menuRef : null} className="more-wrap"
+        onKeyDown={e => {
+          if (e.key !== 'Escape' || openMenu !== it.sessionId) return
+          e.stopPropagation()
+          setOpenMenu(null)
+          e.currentTarget.querySelector('.more-btn')?.focus()
+        }}>
         <button
           type="button"
           className={'more-btn' + (openMenu === it.sessionId ? ' more-btn-open' : '')}
@@ -2628,26 +2773,91 @@ function SessionPanel({ workspacesSvc, close }) {
     )
   }
 
+  const toggleTool = (tool, trigger) => {
+    if (importBusy) return
+    const next = activeTool === tool ? null : tool
+    toolTrigger.current = trigger
+    setActiveTool(next)
+    if (next === 'import') {
+      setImportError('')
+      setImported(null)
+      setImportPath(workspaces.find(w => w.path === workspaceFilter)?.path || (workspaces.length === 1 ? workspaces[0].path : ''))
+    }
+    if (next === 'tags') setRenamingTagId(null)
+    if (next === 'storage' && (!storage || storageDirty.current) && !storageBusy) loadStorage()
+    if (next === 'perf' && !perfBusy) loadPerf()
+  }
+  const closeTool = () => {
+    if (importBusy) return
+    setActiveTool(null)
+    toolTrigger.current?.focus()
+  }
+
+  const views = [
+    ['all', '全部', totalTopCount],
+    ['active', '未归档', activeList.length],
+    ['archived', '已归档', archivedList.length],
+    ['starred', '已收藏', starredList.length],
+    ['empty', '空白', emptyList.length],
+    ['trash', '回收站', trashError ? '—' : trash?.length ?? '…'],
+  ]
+  const currentYear = new Date().getFullYear() + '年'
+  const visibleCount = topList.length - syntheticCount
+  const hasFilters = Boolean(query.trim() || workspaceFilter !== 'all' || tagFilter)
+  const selectView = (key) => {
+    if (key === filter) return
+    setFilter(key)
+    setAppliedSavedId('')
+    clearSel()
+  }
+  const resetFilters = () => {
+    setQuery('')
+    setWorkspaceFilter('all')
+    setTagFilter('')
+    setAppliedSavedId('')
+    clearSel()
+  }
+
   return (
-    <div className="archv" role="region" aria-label="会话管理">
+    <div className="archv" role="region" aria-label="会话管理" onKeyDown={e => {
+      if (e.key === 'Tab' && dialogRef.current) {
+        const controls = dialogRef.current.querySelectorAll('button:enabled, input:enabled')
+        const first = controls[0]
+        const last = controls[controls.length - 1]
+        if (e.target === (e.shiftKey ? first : last)) {
+          e.preventDefault()
+          const next = e.shiftKey ? last : first
+          next.focus()
+        }
+      }
+      if (e.key !== 'Escape') return
+      if (delTarget || purgeTarget) {
+        e.stopPropagation()
+        setDelTarget(null)
+        setPurgeTarget(null)
+      } else if (activeTool && e.target.closest('.archv > .mv-sheet, .maint-bar, .dsm-import')) {
+        e.stopPropagation()
+        closeTool()
+      }
+    }}>
       <style>{CSS + UPDATER_CSS}</style>
       <div className="archv-head">
         <h2 className="archv-title">会话管理</h2>
-        {capabilities && capabilities.buildStamp
-          ? <span
-              className="archv-stamp"
-              role="button"
-              aria-label="复制完整版本号"
-              title={capabilities.buildStamp}
-              onClick={copyBuildStamp}
-            >v{String(capabilities.buildStamp).split('+')[0]}</span>
-          : null}
-        {sessions !== null && <span className="archv-count" title={groupByLineage ? '子代理会话折叠在父会话下，不计入此数' : undefined} aria-label={`${totalTopCount} 个会话`}>{totalTopCount}</span>}
-        <UpdaterTrigger updater={updater} />
+        {capabilities?.buildStamp && (
+          <button className="archv-stamp" type="button" aria-label="复制完整版本号" title={capabilities.buildStamp} onClick={copyBuildStamp}>
+            v{String(capabilities.buildStamp).split('+')[0]}
+          </button>
+        )}
+        <div className="archv-head-actions">
+          <UpdaterTrigger updater={updater} />
+          {sessions !== null && (
+            <button type="button" className="archv-btn dsm-import" disabled={importBusy} aria-expanded={activeTool === 'import'}
+              onClick={e => toggleTool('import', e.currentTarget)}>
+              <PanelIcon name="import" />导入会话
+            </button>
+          )}
+        </div>
       </div>
-      <p className="archv-sub">
-        统一管理全部会话：归档 / 恢复 / 移动到其他工作区 / 会话详情 / 批量操作，删除会先进入回收站，可在回收站内恢复或彻底清理。
-      </p>
       <UpdaterPanel
         updater={updater}
         currentSessionId={dsmActiveSessionId()}
@@ -2671,132 +2881,19 @@ function SessionPanel({ workspacesSvc, close }) {
           >重试</button>
         </div>
       )}
-      {sessions === null ? (
-        <div className="archv-skel" aria-label="加载中">
-          {[0, 1, 2].map((i) => <div key={i} className="archv-skel-card" />)}
+      {sessions === null ? !error && (
+        <div className="archv-skel" role="status">
+          正在读取会话…
+          {[0, 1, 2].map(i => <div key={i} className="archv-skel-card" />)}
         </div>
       ) : (
         <>
-          <div className={'sess-fwrap' + (moreOpen ? ' sess-fmore-open' : '') + (filter === 'starred' || filter === 'empty' || filter === 'trash' ? ' sess-fsec-on' : '')}>
-            <div className="sess-filter" role="tablist" aria-label="会话筛选">
-              <button type="button" role="tab" aria-selected={filter === 'all'} className={'sess-fbtn' + (filter === 'all' ? ' sess-fbtn-on' : '')} onClick={() => { setFilter('all'); clearSel(); setConfirmBatch(false) }}>全部 ({totalTopCount})</button>
-              <button type="button" role="tab" aria-selected={filter === 'active'} className={'sess-fbtn' + (filter === 'active' ? ' sess-fbtn-on' : '')} onClick={() => { setFilter('active'); clearSel(); setConfirmBatch(false) }}>活动 ({activeList.length})</button>
-              <button type="button" role="tab" aria-selected={filter === 'archived'} className={'sess-fbtn' + (filter === 'archived' ? ' sess-fbtn-on' : '')} onClick={() => { setFilter('archived'); clearSel(); setConfirmBatch(false) }}>已归档 ({archivedList.length})</button>
-              <span className="sess-fmore" role="tablist" aria-label="更多会话筛选">
-                <button type="button" role="tab" aria-selected={filter === 'starred'} className={'sess-fbtn' + (filter === 'starred' ? ' sess-fbtn-on' : '')} onClick={() => { setFilter('starred'); clearSel(); setConfirmBatch(false) }}>已收藏 ({starredList.length})</button>
-                <button type="button" role="tab" aria-selected={filter === 'empty'} className={'sess-fbtn' + (filter === 'empty' ? ' sess-fbtn-on' : '')} onClick={() => { setFilter('empty'); clearSel(); setConfirmBatch(false) }}>空白 ({emptyList.length})</button>
-                <button type="button" role="tab" aria-selected={filter === 'trash'} className={'sess-fbtn' + (filter === 'trash' ? ' sess-fbtn-on' : '')} onClick={() => { setFilter('trash'); clearSel(); setConfirmBatch(false) }}>回收站 ({trash.length})</button>
-              </span>
-              <button type="button" className="sess-farrow" aria-expanded={moreOpen} aria-label={moreOpen ? '收起更多筛选' : '展开更多筛选'} title={moreOpen ? '收起更多筛选' : '展开更多筛选（已收藏 / 空白 / 回收站）'} onClick={() => setMoreOpen(!moreOpen)}>
-                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
-              </button>
-            </div>
-          </div>
-
-
-          {/* 维护栏是面板级工具，与当前查看哪一组会话无关，故所有视图都显示。 */}
-          <div className="maint-bar">
-              <button type="button" className="archv-btn" disabled={importBusy} aria-expanded={importPath !== null} onClick={() => {
-                setImportError('')
-                setImported(null)
-                setImportPath(importPath !== null ? null : workspaces.find(w => w.path === workspaceFilter)?.path || (workspaces.length === 1 ? workspaces[0].path : ''))
-              }}>
-                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <path d="M8 2.5v7.5M5.3 7.3L8 10l2.7-2.7M2.8 11.5v1.3c0 .66.54 1.2 1.2 1.2h8c.66 0 1.2-.54 1.2-1.2v-1.3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                导入会话
-              </button>
-              <button type="button" className="archv-btn" aria-expanded={storageOpen} onClick={() => { const next = !storageOpen; setStorageOpen(next); if (next && (!storage || storageDirty.current) && !storageBusy) loadStorage() }}>
-                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <ellipse cx="8" cy="4.2" rx="5.2" ry="1.8" stroke="currentColor" strokeWidth="1.35" />
-                  <path d="M2.8 4.2v7.6c0 1 2.33 1.8 5.2 1.8s5.2-.8 5.2-1.8V4.2" stroke="currentColor" strokeWidth="1.35" />
-                  <path d="M2.8 8c0 1 2.33 1.8 5.2 1.8s5.2-.8 5.2-1.8" stroke="currentColor" strokeWidth="1.25" />
-                </svg>
-                存储占用{storage ? ` · ${fmtBytes(storage.totalBytes) || '0 B'}` : ''}
-              </button>
-              {/* 标签管理：面板级低频工具（v3.7.x 从筛选行移入维护栏，存储占用右边）；不新增顶层视图 tab（UI 红线）。 */}
-              <button
-                type="button"
-                className="archv-btn"
-                aria-expanded={openTagMgr}
-                disabled={!tagsReady && !openTagMgr}
-                title={tagsReady ? '新建 / 重命名 / 合并 / 删除标签' : tagsBlockedTitle}
-                onClick={() => { setOpenTagMgr(!openTagMgr); setRenamingTagId(null) }}
-              >
-                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <path d="M2.5 3.2c0-.4.3-.7.7-.7h4.2c.2 0 .4.08.53.22l5.35 5.35a1 1 0 0 1 0 1.42l-3.8 3.8a1 1 0 0 1-1.41 0L2.72 7.93A.75.75 0 0 1 2.5 7.4V3.2Z" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
-                  <circle cx="5.5" cy="5.5" r=".9" fill="currentColor" />
-                </svg>
-                标签管理{tagsReady && tagDefs.length ? ` (${tagDefs.length})` : ''}
-              </button>
-              <button type="button" className={'archv-btn' + (aa.settings.inactiveDays ? ' archv-go' : '')} aria-expanded={aaOpen} onClick={() => setAaOpen(!aaOpen)}>
-                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <rect x="2" y="2.6" width="12" height="2.7" rx=".8" stroke="currentColor" strokeWidth="1.35" />
-                  <path d="M3.2 5.3v7c0 .66.54 1.2 1.2 1.2h7.2c.66 0 1.2-.54 1.2-1.2v-7M6.5 8.8h3" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                自动归档{aa.settings.inactiveDays ? `：${aa.settings.inactiveDays} 天未活跃` : '：未启用'}
-              </button>
-              <button
-                type="button"
-                className={'archv-btn' + (draftSortMode === DRAFT_SORT_MODES.PINNED_GROUP ? ' archv-go' : '')}
-                title={draftSortMode === DRAFT_SORT_MODES.PINNED_GROUP
-                  ? '模式 2（当前）：有输入草稿的会话置顶显示（消息栏独立分组、项目视图前置，手动排序下仅显示图标）。点击切换至模式 1'
-                  : '模式 1（当前）：最后输入时间参与时间排序。点击切换至模式 2（草稿置顶/独立分组）'}
-                onClick={() => {
-                  const next = draftSortMode === DRAFT_SORT_MODES.PINNED_GROUP
-                    ? DRAFT_SORT_MODES.RECENCY
-                    : DRAFT_SORT_MODES.PINNED_GROUP
-                  setDraftSortMode(next)
-                  showToast(next === DRAFT_SORT_MODES.PINNED_GROUP
-                    ? '草稿排序：模式 2（草稿置顶 / 消息栏独立分组）'
-                    : '草稿排序：模式 1（最后输入时间参与时间排序）')
-                }}
-              >
-                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <path d="M5.2 3v10M5.2 3L3.3 5M5.2 3l1.9 2M10.8 13V3M10.8 13l-1.9-2M10.8 13l1.9-2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                草稿排序：{draftSortMode === DRAFT_SORT_MODES.PINNED_GROUP ? '置顶分组' : '时间混排'}
-              </button>
-              <button
-                type="button"
-                className={'archv-btn' + (compactionBeta ? ' archv-go' : '')}
-                disabled={compactionBetaBusy}
-                aria-pressed={compactionBeta}
-                title={compactionBeta
-                  ? '压缩扩展功能（Beta）已开启：包含自定义压缩算法、原文召回、轨迹/部分/紧急压缩、上下文固定、工具调用编辑、压缩历史与裁剪。点击关闭并恢复仅原生压缩'
-                  : '压缩扩展功能（Beta）默认关闭：输入栏压缩按钮仅开放原生压缩，避免当前实验性功能不完全导致错误。点击开启 Beta 扩展'}
-                onClick={toggleCompactionBeta}
-              >
-                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <path d="M8 1.5v4m-2.8-2.8L8 5.5l2.8-2.8M3 8h10M8 14.5v-4m-2.8 2.8L8 10.5l2.8 2.8" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                压缩扩展 Beta：{compactionBeta ? '已开启' : '已关闭'}
-              </button>
-              <button
-                type="button"
-                className="archv-btn"
-                aria-expanded={perfOpen}
-                onClick={() => {
-                  const next = !perfOpen
-                  setPerfOpen(next)
-                  if (next && !perfBusy) loadPerf()
-                }}
-              >
-                <svg className="dsm-maint-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
-                  <path d="M2 8.5h2.5l1.6-4.2 3.1 7.4 1.8-3.2H14" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                性能日志
-              </button>
-              {aa.lastRunAt ? <span className="maint-note">上次检查 {fmtDate(aa.lastRunAt)}，归档 {aa.lastArchivedCount} 个</span> : <span className="maint-note">尚未检查</span>}
-          </div>
-
-          {importPath !== null && (
-            <form className="mv-sheet" aria-label="导入会话" onSubmit={importSession} onKeyDown={e => {
-              if (e.key === 'Escape' && !importBusy) { e.stopPropagation(); setImportPath(null) }
-            }}>
+          <PanelTools active={activeTool} onToggle={toggleTool} tagsReady={tagsReady} tagsBlockedTitle={tagsBlockedTitle} importBusy={importBusy} />
+          {activeTool === 'import' && (
+            <form className="mv-sheet" aria-label="导入会话" onSubmit={importSession}>
               <div className="mv-sheet-head">
                 <h3 className="mv-sheet-title">{imported ? '已导入新会话' : '导入会话'}</h3>
-                <button type="button" className="mv-sheet-close" aria-label="关闭导入" disabled={importBusy} onClick={() => setImportPath(null)}>×</button>
+                <button type="button" className="mv-sheet-close" aria-label="关闭导入" disabled={importBusy} onClick={closeTool}>×</button>
               </div>
               {imported ? (
                 <div className="mv-foot">
@@ -2808,10 +2905,8 @@ function SessionPanel({ workspacesSvc, close }) {
                 </div>
               ) : (
                 <>
-                  <div className="dtl-note">请选择可信的工作台 JSON 文件。导入会保留压缩前后的记录，并在目标工作区创建新会话。</div>
-                  <label className="mv-field">会话文件
-                    <input type="file" name="archive" accept=".json,application/json" required disabled={importBusy} onChange={() => setImportError('')} style={{ maxWidth: '100%' }} />
-                  </label>
+                  <div className="dtl-note">仅导入可信的工作台 JSON。新会话会保留压缩前后的记录。</div>
+                  <ImportFile disabled={importBusy} onChange={() => setImportError('')} />
                   <label className="mv-field">目标工作区
                     <select required disabled={importBusy} value={importPath} onChange={e => setImportPath(e.target.value)}>
                       <option value="">{workspaces.length ? '选择工作区' : '请先创建工作区'}</option>
@@ -2826,14 +2921,11 @@ function SessionPanel({ workspacesSvc, close }) {
               {importError && <div role="alert" className="archv-err">{importError}</div>}
             </form>
           )}
-          {/* T4 标签管理 sheet：照自动归档/待移动队列的 mv-sheet 先例。
-              每行 = 名字 / 用量 / 重命名（内联输入）/ 并入 select + 确认 / 删除。
-              删除确认文案含「只删标签，不会删除会话」红线（logic.tagDeleteConfirm）。 */}
-          {openTagMgr && (
+          {activeTool === 'tags' && (
             <div className="mv-sheet" aria-label="标签管理">
               <div className="mv-sheet-head">
                 <h3 className="mv-sheet-title">标签管理 · {tagDefs.length}</h3>
-                <button type="button" className="mv-sheet-close" aria-label="关闭" onClick={() => { setOpenTagMgr(false); setRenamingTagId(null) }}>×</button>
+                <button type="button" className="mv-sheet-close" aria-label="关闭标签管理" onClick={closeTool}>×</button>
               </div>
               <div className="mv-field">
                 <label className="mv-field-label" htmlFor="dsm-tag-new">新建标签</label>
@@ -2870,7 +2962,7 @@ function SessionPanel({ workspacesSvc, close }) {
                               aria-label={'重命名标签 ' + t.name}
                               autoFocus
                               onChange={(e) => setRenameTagValue(e.target.value)}
-                              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitTagRename(t) } if (e.key === 'Escape') setRenamingTagId(null) }}
+                              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitTagRename(t) } if (e.key === 'Escape') { e.stopPropagation(); setRenamingTagId(null) } }}
                             />
                             <span className="dsm-tag-acts">
                               <button type="button" className="archv-btn archv-go" disabled={mgrBusy || !renameTagValue.trim()} onClick={() => commitTagRename(t)}>保存</button>
@@ -2907,7 +2999,7 @@ function SessionPanel({ workspacesSvc, close }) {
                   })}
                 </div>
               )}
-              <div className="dtl-note">标签是会话的自定义标记：新建、重命名、合并、删除都只改标记本身，不会删除或移动任何会话。单个会话的标签数量与标签总数都有服务端上限，超限时会提示并自动回退本地改动。</div>
+              <div className="dtl-note">合并或删除标签会更新所有使用该标签的会话，保留会话内容和位置。</div>
             </div>
           )}
           {pendingQueue.length > 0 && (
@@ -2954,32 +3046,17 @@ function SessionPanel({ workspacesSvc, close }) {
               })}
             </div>
           )}
-          {aaOpen && (
-            <div className="mv-sheet" aria-label="自动归档设置">
-              <div className="mv-sheet-head">
-                <h3 className="mv-sheet-title">自动归档</h3>
-                <button type="button" className="mv-sheet-close" aria-label="关闭" onClick={() => setAaOpen(false)}>×</button>
-              </div>
-              <div className="mv-field">
-                <label className="mv-field-label" htmlFor="dsm-aa-days">将多久未活跃的会话自动归档</label>
-                <select id="dsm-aa-days" value={aa.settings.inactiveDays} disabled={aaBusy} onChange={(e) => updateAutoArchive({ inactiveDays: Number(e.target.value) })}>
-                  <option value="0">不自动归档</option>
-                  <option value="30">30 天未活跃</option>
-                  <option value="60">60 天未活跃</option>
-                  <option value="90">90 天未活跃</option>
-                </select>
-              </div>
-              <label className="aa-check">
-                <input type="checkbox" checked={aa.settings.skipStarred !== false} disabled={aaBusy} onChange={(e) => updateAutoArchive({ skipStarred: e.target.checked })} />
-                跳过已收藏的会话
-              </label>
-              <div className="mv-foot">
-                <button type="button" className="archv-btn" disabled={aaBusy || !aa.settings.inactiveDays} onClick={runAutoArchive}>{aaBusy ? '检查中…' : '立即检查'}</button>
-              </div>
-              <div className="dtl-note">
-                自动归档只是把会话收进「已归档」，不删除任何数据，随时可恢复。当前正在使用的会话永远不会被自动归档。检查在打开本面板时触发，每天最多一次。
-              </div>
-            </div>
+          {activeTool === 'preferences' && (
+            <SessionPreferences
+              archive={aa} lastCheck={fmtDate(aa?.lastRunAt)} archiveBusy={aaBusy}
+              onArchiveChange={updateAutoArchive} onCheck={runAutoArchive} onReadArchive={loadAutoArchive}
+              draftMode={draftSortMode} onDraftChange={mode => {
+                setDraftSortMode(mode)
+                showToast(mode === DRAFT_SORT_MODES.PINNED_GROUP ? '侧栏草稿已置顶并分组' : '侧栏草稿已按输入时间混排')
+              }}
+              beta={compactionBeta} betaBusy={compactionBetaBusy} onToggleBeta={toggleCompactionBeta}
+              onReadBeta={loadCompactionBeta} onClose={closeTool}
+            />
           )}
           {storageOpen && (
             <div className="mv-sheet" aria-label="存储占用">
@@ -2987,7 +3064,7 @@ function SessionPanel({ workspacesSvc, close }) {
                 <h3 className="mv-sheet-title">存储占用</h3>
                 <div className="mv-sheet-actions">
                   <button type="button" className="archv-btn" disabled={storageBusy} onClick={loadStorage}>{storageBusy ? '统计中…' : '重新统计'}</button>
-                  <button type="button" className="mv-sheet-close" aria-label="关闭" onClick={() => setStorageOpen(false)}>×</button>
+                  <button type="button" className="mv-sheet-close" aria-label="关闭存储占用" onClick={closeTool}>×</button>
                 </div>
               </div>
               {storageError ? (
@@ -3028,23 +3105,23 @@ function SessionPanel({ workspacesSvc, close }) {
                       </div>
                     </div>
                   )}
-                  <div className="dtl-note">统计的是会话日志文件的磁盘占用（压缩后的实际大小），只读，不修改任何数据。</div>
+                  <div className="dtl-note">按会话日志压缩后实际占用的磁盘空间统计。</div>
                 </>
               )}
             </div>
           )}
-          {perfOpen && (
+          {activeTool === 'perf' && (
             <div className="mv-sheet" aria-label="性能日志">
               <div className="mv-sheet-head">
                 <h3 className="mv-sheet-title">性能日志</h3>
-                <div className="mv-sheet-actions">
-                  <button type="button" className="archv-btn" disabled={perfBusy} onClick={samplePerfNow}>{perfBusy ? '采集中…' : '立即采样'}</button>
-                  <button type="button" className="archv-btn" disabled={perfBusy} onClick={loadPerf}>刷新</button>
-                  <button type="button" className="archv-btn" onClick={() => openPerfLog(false)}>打开完整日志</button>
-                  <button type="button" className="archv-btn" onClick={() => openPerfLog(true)}>下载</button>
-                  <button type="button" className="archv-btn" disabled={perfBusy} onClick={clearPerfLogs}>清空</button>
-                  <button type="button" className="mv-sheet-close" aria-label="关闭" onClick={() => setPerfOpen(false)}>×</button>
-                </div>
+                <button type="button" className="mv-sheet-close" aria-label="关闭性能日志" onClick={closeTool}>×</button>
+              </div>
+              <div className="mv-sheet-actions dsm-perf-actions">
+                <button type="button" className="archv-btn" disabled={perfBusy} onClick={samplePerfNow}>{perfBusy ? '采集中…' : '立即采样'}</button>
+                <button type="button" className="archv-btn" disabled={perfBusy} onClick={loadPerf}>刷新</button>
+                <button type="button" className="archv-btn" onClick={() => openPerfLog(false)}>打开完整日志</button>
+                <button type="button" className="archv-btn" onClick={() => openPerfLog(true)}>下载</button>
+                <button type="button" className="archv-btn archv-del" disabled={perfBusy} onClick={clearPerfLogs}>清空</button>
               </div>
               {perfError ? (
                 <div className="archv-err" role="alert">
@@ -3056,7 +3133,7 @@ function SessionPanel({ workspacesSvc, close }) {
               ) : (
                 <>
                   <div className="dsm-perf-meta">
-                    <span title={perfData.logPath}>文件：{perfData.logPath}</span>
+                    <span className="dsm-perf-path" title={perfData.logPath}>{pathName(perfData.logPath)}</span>
                     <span>大小：{fmtBytes(perfData.logBytes) || '0 B'}{perfData.backupBytes ? `（含轮转 +${fmtBytes(perfData.backupBytes)}）` : ''}</span>
                     <span>周期：{Math.round((perfData.intervalMs || 60000) / 1000)}s</span>
                     <span>记录：{perfData.totalLines || 0} 条</span>
@@ -3104,196 +3181,142 @@ function SessionPanel({ workspacesSvc, close }) {
                     <div className="archv-empty">暂无采集日志，点击「立即采样」即可生成首条记录。</div>
                   )}
                   <div className="dtl-note">
-                    每 {Math.round((perfData.intervalMs || 60000) / 1000)} 秒自动采集一次并追加到 JSONL 日志（超过 2 MB 自动轮转）。点击「打开完整日志」可在新标签页查看原始 JSONL。
+                    每 {Math.round((perfData.intervalMs || 60000) / 1000)} 秒采样一次。日志超过 2 MB 后自动轮转。
                   </div>
                 </>
               )}
             </div>
           )}
-          {showSessionList && (
-            <div className="dsm-toolbar">
-              <div className="sess-tools sess-tools-5" aria-label="查找和整理会话">
-                <div className="sess-field">
-                  <label htmlFor="dsm-search">搜索会话</label>
-                  <div className="sess-search-wrap">
-                    <span className="sess-search-ico" aria-hidden="true">
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <circle cx="11" cy="11" r="7" />
-                        <path d="M21 21l-4.3-4.3" />
-                      </svg>
-                    </span>
-                    <input id="dsm-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="标题、会话 ID 或工作区" />
-                  </div>
-                </div>
-                <div className="sess-field">
-                  <label htmlFor="dsm-workspace-filter">工作区</label>
-                  <div className="sess-select-wrap">
-                    <select id="dsm-workspace-filter" value={workspaceFilter} onChange={(e) => setWorkspaceFilter(e.target.value)}>
-                      <option value="all">全部工作区</option>
-                      {/* issue #29：两项「非路径」口径。顺序按面板 chip 的语义排：
-                          完全没有路径 = 未分组；有路径但已不在注册表 = 工作区已删。 */}
-                      <option value={WS_UNGROUPED}>未分组</option>
-                      <option value={WS_GONE}>工作区已删</option>
-                      {workspaces.map((w) => <option key={w.workspaceId} value={w.path}>{w.title}</option>)}
-                      {/* 已存筛选可能指向已删除的工作区：补一个兜底 option，select 永不显示空白。
-                          两个哨兵不是路径，不能走这条兜底（否则会渲染成「已删工作区 · ?」）。 */}
-                      {workspaceFilter !== 'all' && workspaceFilter !== WS_UNGROUPED && workspaceFilter !== WS_GONE && !workspaces.some((w) => w.path === workspaceFilter) && (
-                        <option value={workspaceFilter}>已删工作区 · {pathName(workspaceFilter) || '?'}</option>
-                      )}
-                    </select>
-                    <span className="sess-select-chev" aria-hidden="true">
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                    </span>
-                  </div>
-                </div>
-                <div className="sess-field">
-                  {/* T4 标签筛选（单选）。v1 明确不做多选 AND：见 logic.applyTagFilter 注释。 */}
-                  <label htmlFor="dsm-tag-filter">标签</label>
-                  <div className="sess-select-wrap">
-                    <select
-                      id="dsm-tag-filter"
-                      value={tagFilter}
-                      disabled={!tagsReady}
-                      title={!tagsReady ? tagsBlockedTitle : tagFilter ? '当前按「' + (tagMap.get(tagFilter) || '所选标签') + '」筛选；多选组合可用「保存当前筛选」固化' : '按标签筛选（单选）'}
-                      onChange={(e) => setTagFilter(e.target.value)}
-                    >
-                      <option value="">全部标签</option>
-                      {tagDefs.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                      {tagFilter && !tagMap.has(tagFilter) && <option value={tagFilter}>（已删标签）</option>}
-                    </select>
-                    <span className="sess-select-chev" aria-hidden="true">
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                    </span>
-                  </div>
-                </div>
-                <div className="sess-field">
-                  <label htmlFor="dsm-sort">排序</label>
-                  <div className="sess-select-wrap">
-                    <select id="dsm-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
-                      <option value="newest">最新创建</option><option value="oldest">最早创建</option><option value="title">标题 A–Z</option>
-                    </select>
-                    <span className="sess-select-chev" aria-hidden="true">
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                    </span>
-                  </div>
-                </div>
-                <div className="sess-field">
-                  <label htmlFor="dsm-group">分组</label>
-                  <div className="sess-select-wrap">
-                    <select id="dsm-group" value={groupByLineage ? 'lineage' : 'flat'} onChange={(e) => setGroupByLineage(e.target.value === 'lineage')} title="血缘分组：子代理折叠、分支聚拢成组；平铺：与 DSH 原生一致，全部并列">
-                      <option value="lineage">血缘（折叠）</option>
-                      <option value="flat">平铺（并列）</option>
-                    </select>
-                    <span className="sess-select-chev" aria-hidden="true">
-                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                    </span>
-                  </div>
+          <SessionViews views={views} value={filter} grouped={groupByLineage} onSelect={selectView} />
+        </>
+      )}
+      {showSessionList && (
+        <div id="dsm-results" role="tabpanel" aria-labelledby={'dsm-view-' + filter}>
+          <div className="dsm-toolbar">
+            <div className="sess-tools sess-tools-5" role="group" aria-label="查找和整理会话">
+              <div className="sess-field">
+                <div className="sess-search-wrap">
+                  <span className="sess-search-ico"><PanelIcon name="search" size={17} /></span>
+                  <input id="dsm-search" type="search" aria-label="搜索会话" value={query}
+                    placeholder="搜索标题、会话 ID 或工作区"
+                    onChange={e => { setQuery(e.target.value); clearSel() }}
+                    onKeyDown={e => {
+                      if (e.key === 'Escape' && query) {
+                        e.stopPropagation()
+                        e.preventDefault()
+                        setQuery('')
+                        clearSel()
+                      }
+                    }} />
                 </div>
               </div>
-              <div className="sess-results">
-                {/* 一句话说清现状：有子代理折叠时，折叠数取代「共 X 个」尾巴
-                    出现在同一句里；没有折叠时维持「显示 N 个，共 M 个」。
-                    role=status 移到这句正文上，右侧保存控件组不进播报区。 */}
-                <span className="sess-results-main" role="status">
-                  显示 {topList.length - syntheticCount} 个会话
-                  {foldedCount || branchFolded
-                    ? `，另有 ${[foldedCount ? `${foldedCount} 个子代理折叠在父会话下` : '', branchFolded ? `${branchFolded} 个分支聚成 ${branchGroupCount} 组` : ''].filter(Boolean).join('、')}`
-                    : query || workspaceFilter !== 'all' || tagFilter
-                      ? `，共 ${filter === 'archived' ? archivedList.length : filter === 'active' ? activeList.length : filter === 'starred' ? starredList.length : filter === 'empty' ? emptyList.length : totalTopCount} 个`
-                      : (topList.length !== list.length ? `，共 ${list.length} 个` : '')}
-                </span>
-                {/* T4：计数行右侧的保存筛选控件组。保存 = 抓 {view,workspace,
-                    sort,tag} 快照（logic.filterSnapshotOf）落盘；已存下拉
-                    「选中即应用」（logic.filterShapeFromSaved 还原，非法字段
-                    回落默认并 toast 标注），行内删除作用于当前选中项。 */}
-                <span className="dsm-fbar">
-                  {saveFilterOpen ? (
-                    <>
-                      <input
-                        type="text"
-                        value={saveFilterName}
-                        maxLength={40}
-                        placeholder="筛选名称"
-                        aria-label="为当前筛选命名"
-                        autoFocus
-                        disabled={mgrBusy}
-                        onChange={(e) => setSaveFilterName(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); saveCurrentFilter() } if (e.key === 'Escape') { setSaveFilterOpen(false); setSaveFilterName('') } }}
-                      />
-                      <button type="button" className="archv-btn archv-go" disabled={mgrBusy || !saveFilterName.trim()} onClick={saveCurrentFilter}>保存</button>
-                      <button type="button" className="archv-btn" disabled={mgrBusy} onClick={() => { setSaveFilterOpen(false); setSaveFilterName('') }}>取消</button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="archv-btn"
-                      title="把当前视图 / 工作区 / 标签 / 排序存为一个可复用的筛选"
-                      onClick={() => { setSaveFilterOpen(true); setSaveFilterName('') }}
-                    >保存当前筛选</button>
-                  )}
-                  <span className="sess-select-wrap">
-                    <select
-                      aria-label="已存筛选"
-                      value={savedFilters.some((f) => String(f.id) === appliedSavedId) ? appliedSavedId : ''}
-                      disabled={!savedFilters.length || mgrBusy}
-                      title={!savedFilters.length ? '还没有已存筛选；点左侧「保存当前筛选」创建' : '选择一个已存筛选并立即应用；选中后右侧可删除'}
-                      onChange={(e) => applySavedFilter(e.target.value)}
-                    >
-                      <option value="">{savedFilters.length ? '已存筛选…' : '无已存筛选'}</option>
-                      {savedFilters.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-                    </select>
-                    <span className="sess-select-chev" aria-hidden="true">
-                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                    </span>
-                  </span>
-                  {appliedSavedId && (
-                    <button
-                      type="button"
-                      className="archv-btn archv-del"
+              <FilterSelect id="dsm-workspace-filter" label="工作区" icon="workspace" value={workspaceFilter}
+                onChange={e => { setWorkspaceFilter(e.target.value); setAppliedSavedId(''); clearSel() }}>
+                <option value="all">全部工作区</option>
+                {/* issue #29：两项「非路径」口径。顺序按面板 chip 的语义排：
+                    完全没有路径 = 未分组；有路径但已不在注册表 = 工作区已删。 */}
+                <option value={WS_UNGROUPED}>未分组</option>
+                <option value={WS_GONE}>工作区已删</option>
+                {workspaces.map((w) => <option key={w.workspaceId} value={w.path}>{w.title}</option>)}
+                {/* 已存筛选可能指向已删除的工作区：补一个兜底 option，select 永不显示空白。
+                    两个哨兵不是路径，不能走这条兜底（否则会渲染成「已删工作区 · ?」）。 */}
+                {workspaceFilter !== 'all' && workspaceFilter !== WS_UNGROUPED && workspaceFilter !== WS_GONE && !workspaces.some((w) => w.path === workspaceFilter) && (
+                  <option value={workspaceFilter}>已删工作区 · {pathName(workspaceFilter) || '?'}</option>
+                )}
+              </FilterSelect>
+              <FilterSelect id="dsm-tag-filter" label="标签" icon="tags" value={tagFilter} disabled={!tagsReady}
+                title={tagsReady ? '按标签筛选' : tagsBlockedTitle} onChange={e => { setTagFilter(e.target.value); setAppliedSavedId(''); clearSel() }}>
+                <option value="">{tagsState === 'failed' ? '标签不可用' : tagsReady ? '全部标签' : '读取中…'}</option>
+                {tagDefs.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                {tagFilter && !tagMap.has(tagFilter) && <option value={tagFilter}>（已删标签）</option>}
+              </FilterSelect>
+              <FilterSelect id="dsm-sort" label="排序" icon="sort" value={sortBy}
+                onChange={e => { setSortBy(e.target.value); setAppliedSavedId('') }}>
+                <option value="newest">最新创建</option><option value="oldest">最早创建</option><option value="title">标题 A–Z</option>
+              </FilterSelect>
+              <FilterSelect id="dsm-group" label="分组" icon="group" value={groupByLineage ? 'lineage' : 'flat'}
+                title="血缘分组会将子代理和分支收在来源会话下" onChange={e => { setGroupByLineage(e.target.value === 'lineage'); clearSel() }}>
+                <option value="lineage">血缘分组</option><option value="flat">平铺显示</option>
+              </FilterSelect>
+            </div>
+            <div className="sess-results">
+              {visibleCount > 0 && (
+                <label className="dsm-select-all" title={groupByLineage ? '只选当前列表中带复选框的会话' : '选择当前列表中的全部会话'}>
+                  <input type="checkbox" className="archv-check" disabled={busy !== null} checked={selIds.length === visibleCount}
+                    ref={node => { if (node) node.indeterminate = selIds.length > 0 && selIds.length < visibleCount }}
+                    onChange={e => e.target.checked ? selectAll() : clearSel()} />
+                  全选
+                </label>
+              )}
+              <span className="sess-results-main" role="status">
+                {visibleCount} 个会话
+                {foldedCount > 0 && ` · ${foldedCount} 个子代理`}
+                {branchFolded > 0 && ` · ${branchFolded} 个分支聚为 ${branchGroupCount} 组`}
+                {orphanSubagents.length > 0 && ` · ${orphanSubagents.length} 个未归属子代理`}
+              </span>
+              {hasFilters && <button type="button" className="archv-btn dsm-reset" onClick={resetFilters}>清除筛选</button>}
+              <span className="dsm-fbar">
+                {saveFilterOpen ? (
+                  <>
+                    <input
+                      type="text"
+                      value={saveFilterName}
+                      maxLength={40}
+                      placeholder="筛选名称"
+                      aria-label="为当前筛选命名"
+                      autoFocus
                       disabled={mgrBusy}
-                      title={'删除已存筛选「' + ((savedFilters.find((f) => String(f.id) === appliedSavedId) || {}).name || appliedSavedId) + '」（只删这条保存的筛选，不动会话）'}
-                      onClick={() => deleteSavedFilter(appliedSavedId)}
-                    >删除</button>
-                  )}
-                </span>
-              </div>
+                      onChange={(e) => setSaveFilterName(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); saveCurrentFilter() } if (e.key === 'Escape') { e.stopPropagation(); setSaveFilterOpen(false); setSaveFilterName('') } }}
+                    />
+                    <button type="button" className="archv-btn archv-go" disabled={mgrBusy || !saveFilterName.trim()} onClick={saveCurrentFilter}>保存</button>
+                    <button type="button" className="archv-btn" disabled={mgrBusy} onClick={() => { setSaveFilterOpen(false); setSaveFilterName('') }}>取消</button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="archv-btn dsm-save-filter"
+                    title="保存当前分类、工作区、标签和排序"
+                    onClick={() => { setSaveFilterOpen(true); setSaveFilterName('') }}
+                  ><PanelIcon name="save" size={14} />保存筛选</button>
+                )}
+                {savedFilters.length > 0 && (
+                  <span className="sess-select-wrap">
+                    <select aria-label="已存筛选" value={savedFilters.some(f => String(f.id) === appliedSavedId) ? appliedSavedId : ''}
+                      disabled={mgrBusy} title="选择后立即应用" onChange={e => applySavedFilter(e.target.value)}>
+                      <option value="">已存筛选</option>
+                      {savedFilters.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                    </select>
+                    <span className="sess-select-chev"><PanelIcon name="down" size={12} /></span>
+                  </span>
+                )}
+                {appliedSavedId && (
+                  <button
+                    type="button"
+                    className="archv-btn archv-del"
+                    disabled={mgrBusy}
+                    title={'删除已存筛选「' + ((savedFilters.find((f) => String(f.id) === appliedSavedId) || {}).name || appliedSavedId) + '」（只删这条保存的筛选，不动会话）'}
+                    onClick={() => deleteSavedFilter(appliedSavedId)}
+                  >删除筛选</button>
+                )}
+              </span>
             </div>
-          )}
+          </div>
 
-          {showSessionList && (topList.length > 0 || orphanSubagents.length > 0) && (
-            <div className={'sess-batch' + (selIds.length > 0 ? ' sess-batch-pin' : '')}>
-              <span className="sess-btntext">{selIds.length ? `已选 ${selIds.length} 项` : (filter === 'archived' ? `共 ${archivedList.length} 个归档会话` : filter === 'starred' ? `共 ${starredList.length} 个收藏会话` : `共 ${totalTopCount} 个会话（活动 ${activeList.length} / 已归档 ${archivedList.length}）`)}</span>
-              {/* issue #18 第 3 条：全选只覆盖当前列表里能单独勾选的行；折叠中的
-                  子代理 / 分支成员与合成头不参与，避免「选中了看不见的东西」。 */}
-              <button type="button" className="archv-btn" disabled={busy !== null || topList.length === 0} title={groupByLineage ? '选中当前列表的会话行（折叠中的子代理与分支成员不会被选中）' : undefined} onClick={selectAll}>全选</button>
-              {selIds.length > 0 && (
-                <>
-                  {filter === 'archived' && (
-                    <button type="button" className="archv-btn" disabled={busy !== null} onClick={() => doBatch('restore-many')}>恢复所选</button>
-                  )}
-                  {filter !== 'archived' && (
-                    <button type="button" className="archv-btn" disabled={busy !== null} onClick={() => doBatch('archive-many')}>归档所选</button>
-                  )}
-                  {/* issue #18 复访：批量删除（移入回收站）原先只挂在「已归档」
-                      视图下，全部 / 活动 / 已收藏 / 空白视图多选后没有任何删除
-                      入口，与单条会话的「… → 移到回收站」不一致。各会话视图都给，
-                      回收站视图本身不走这个列表（showSessionList 已排除）。 */}
-                  <button type="button" className="archv-btn archv-del" disabled={busy !== null} title="移入回收站，可在回收站恢复" onClick={() => doBatch('delete-many')}>{confirmBatch ? '确认删除所选?' : '删除所选'}</button>
-                  {canMove.available && (
-                    <button
-                      type="button"
-                      className="archv-btn"
-                      disabled={busy !== null}
-                      aria-expanded={batchMoveOpen}
-                      onClick={(e) => toggleBatchMove(e.currentTarget)}
-                    >
-                      移动所选…
-                    </button>
-                  )}
-                  <button type="button" className="archv-btn" disabled={busy !== null} onClick={clearSel}>取消选择</button>
-                </>
+          {selIds.length > 0 && (
+            <div className="sess-batch sess-batch-pin" role="group" aria-label="批量操作">
+              <span className="sess-btntext">已选 {selIds.length} 项</span>
+              {filter === 'archived'
+                ? <button type="button" className="archv-btn" disabled={busy !== null} onClick={() => doBatch('restore-many')}>恢复所选</button>
+                : <button type="button" className="archv-btn" disabled={busy !== null} onClick={() => doBatch('archive-many')}>归档所选</button>}
+              {canMove.available && (
+                <button type="button" className="archv-btn" disabled={busy !== null} aria-expanded={batchMoveOpen}
+                  onClick={e => toggleBatchMove(e.currentTarget)}>移动所选…</button>
               )}
-              {selIds.length > 0 && batchMoveOpen && canMove.available && (() => {
+              <button type="button" className="archv-btn archv-del" disabled={busy !== null}
+                onClick={() => doBatch('delete-many')}>{confirmBatch ? '确认移入回收站？' : '移入回收站'}</button>
+              <button type="button" className="archv-btn" disabled={busy !== null} onClick={clearSel}>取消选择</button>
+              {batchMoveOpen && canMove.available && (() => {
                 const runningBatchIds = batchMoveOutcome && Array.isArray(batchMoveOutcome.failedEntries)
                   ? batchMoveOutcome.failedEntries.filter((f) => f.code === MOVE_ERR_RUNNING).map((f) => f.sessionId)
                   : []
@@ -3329,9 +3352,17 @@ function SessionPanel({ workspacesSvc, close }) {
             </div>
           )}
 
-          {showSessionList && topList.length === 0 && orphanSubagents.length === 0 ? (
-            <div className="archv-empty">{query || workspaceFilter !== 'all' || tagFilter ? '没有匹配的会话。请调整搜索词、标签或工作区筛选。' : filter === 'archived' ? '目前没有归档会话。在“全部”里选中会话点“归档”即可收纳进来。' : filter === 'active' ? '目前没有活动会话。' : filter === 'starred' ? '还没有收藏的会话。点击会话左侧的星标即可收藏。' : filter === 'empty' ? '没有空白会话。新开会话还没产生内容时会归到这里，侧栏会自动隐藏它们。' : '暂无可管理的会话。'}</div>
-          ) : showSessionList ? (
+          {topList.length === 0 && orphanSubagents.length === 0 ? (
+            <div className="archv-empty dsm-list-empty">
+              <PanelIcon name={hasFilters ? 'search' : 'workspace'} size={23} />
+              {hasFilters ? '没有匹配的会话，试试其他关键词或清除筛选。'
+                : filter === 'archived' ? '还没有归档会话。在会话的「更多操作」中选择「归档」。'
+                : filter === 'active' ? '没有未归档的会话。'
+                : filter === 'starred' ? '还没有收藏。点击会话左侧的星标即可收藏。'
+                : filter === 'empty' ? '没有空白会话。新开会话还没产生内容时会归到这里，侧栏会自动隐藏它们。'
+                : '暂无可管理的会话。'}
+            </div>
+          ) : (
             <div className="archv-list" role="list">
               {topList.map((it) => {
                 if (it && it.syntheticRoot) {
@@ -3364,6 +3395,8 @@ function SessionPanel({ workspacesSvc, close }) {
                   )
                 }
                 const date = fmtDate(it.createdAt)
+                const title = effectiveTitleOf(it, dsmAuthoritativeTitles)
+                const copied = copiedId === it.sessionId
                 const isSel = !!selected[it.sessionId]
                 const expanded = openMove === it.sessionId || openTags === it.sessionId || openDetails === it.sessionId
                 return (
@@ -3375,13 +3408,13 @@ function SessionPanel({ workspacesSvc, close }) {
                         disabled={busy !== null}
                         checked={isSel}
                         onChange={() => toggle(it.sessionId)}
-                        aria-label={'选择 ' + (it.title || it.sessionId)}
+                        aria-label={'选择 ' + (title || it.sessionId)}
                       />
                       <button
                         type="button"
                         className={'archv-star' + (it.starred ? ' archv-star-on' : '')}
                         aria-pressed={!!it.starred}
-                        aria-label={(it.starred ? '取消收藏 ' : '收藏 ') + (it.title || it.sessionId)}
+                        aria-label={(it.starred ? '取消收藏 ' : '收藏 ') + (title || it.sessionId)}
                         title={it.starred ? '取消收藏' : '收藏'}
                         onClick={(e) => { e.stopPropagation(); toggleStar(it) }}
                       >
@@ -3389,21 +3422,28 @@ function SessionPanel({ workspacesSvc, close }) {
                       </button>
                       <div className="archv-body">
                         <div className="archv-main">
-                          <div className="archv-titlerow">
-                            <span className="archv-name" title={it.title || ''}>{it.title || '(无标题)'}</span>
-                            {branchBadge(it.sessionId)}
-                            {emptyBadge(it.sessionId)}
-                            {tagChips(it.sessionId)}
-                            {kidsBadge(it.sessionId)}
-                            {branchGroupBadge(it.sessionId)}
-                            <button type="button" className={'archv-id' + (copiedId === it.sessionId ? ' archv-id-copied' : '')} title={it.sessionId + '（点击复制完整 ID）'} aria-label={'复制会话 ID ' + it.sessionId} onClick={(e) => { e.stopPropagation(); copySessionId(it.sessionId) }}>{copiedId === it.sessionId ? '已复制' : shortId(it.sessionId)}</button>
+                          <div className="archv-headline">
+                            <div className="archv-titlerow">
+                              <span className="archv-name" title={title}>{title || '未命名会话'}</span>
+                              {branchBadge(it.sessionId)}
+                              {emptyBadge(it.sessionId)}
+                              {tagChips(it.sessionId)}
+                              {kidsBadge(it.sessionId)}
+                              {branchGroupBadge(it.sessionId)}
+                            </div>
+                            <button type="button" className={'archv-id' + (copied ? ' archv-id-copied' : '')}
+                              title={it.sessionId + '（点击复制完整 ID）'} aria-label={copied ? '已复制' : '复制会话 ID ' + it.sessionId}
+                              onClick={e => { e.stopPropagation(); copySessionId(it.sessionId) }}>
+                              <span>{copied ? '已复制' : shortId(it.sessionId)}</span>
+                              <PanelIcon name={copied ? 'done' : 'copy'} size={15} />
+                            </button>
                           </div>
                           <div className="archv-meta">
                             {it.archived
                               ? <span className="archv-wtag archv-archived"><span className="archv-status-dot" aria-hidden="true" />已归档</span>
-                              : <span className="archv-wtag archv-active"><span className="archv-status-dot" aria-hidden="true" />活动</span>}
+                              : <span className="archv-wtag archv-active"><span className="archv-status-dot" aria-hidden="true" />未归档</span>}
                             {workspaceTag(it)}
-                            {date && <><span className="archv-dot">·</span><span className="archv-date">{date}</span></>}
+                            {date && <span className="archv-date" title={date}>{date.replace(currentYear, '')}</span>}
                           </div>
                         </div>
                         {rowMenu(it)}
@@ -3581,7 +3621,7 @@ function SessionPanel({ workspacesSvc, close }) {
                         <div className="archv-meta">
                           <span className="archv-wtag archv-wgone">父会话不在当前列表</span>
                           <span className="archv-dot">·</span>
-                          <span className="archv-date">不再混进上面的会话列表；展开后可打开 / 归档 / 删除</span>
+                          <span className="archv-date">展开后可单独管理</span>
                         </div>
                       </div>
                     </div>
@@ -3596,7 +3636,7 @@ function SessionPanel({ workspacesSvc, close }) {
                               <span className="dsm-kid-name" title={k.title || k.sessionId}>{k.title || '(无标题)'}</span>
                               {emptyBadge(k.sessionId)}
                               {tagChips(k.sessionId)}
-                              <span className="dsm-kid-meta">{k.archived ? '已归档' : '活动'}{fmtDate(k.createdAt) ? ` · ${fmtDate(k.createdAt)}` : ''}</span>
+                              <span className="dsm-kid-meta">{k.archived ? '已归档' : '未归档'}{fmtDate(k.createdAt) ? ` · ${fmtDate(k.createdAt)}` : ''}</span>
                               <span className="dsm-kid-acts">
                                 <button type="button" className="archv-btn" disabled={busy !== null} title="切换到这个子代理会话（设置面板挡着会话区，关掉即可看到）" onClick={async () => {
                                   const name = k.title || (String(k.sessionId).slice(0, 8) + '…')
@@ -3605,7 +3645,7 @@ function SessionPanel({ workspacesSvc, close }) {
                                   showToast(msg.text, msg.kind)
                                 }}>打开</button>
                                 <button type="button" className="archv-btn" disabled={busy !== null} onClick={() => act(k.archived ? 'restore' : 'archive', k)}>{k.archived ? '恢复' : '归档'}</button>
-                                <button type="button" className="archv-btn archv-del" disabled={busy !== null} title="移入回收站，可在回收站恢复" onClick={() => setDelTarget(k)}>删除</button>
+                                <button type="button" className="archv-btn archv-del" disabled={busy !== null} title="移入回收站，可在回收站恢复" onClick={() => setDelTarget(k)}>移入回收站</button>
                               </span>
                             </div>
                           </div>
@@ -3616,19 +3656,19 @@ function SessionPanel({ workspacesSvc, close }) {
                 </div>
               )}
             </div>
-          ) : null}
-        </>
+          )}
+        </div>
       )}
       {toast && <div className={'archv-status' + (toast.kind === 'err' ? ' archv-status-err' : toast.kind === 'warn' ? ' archv-status-warn' : '') + (String(toast.msg).length > 28 ? ' archv-status-long' : '')} role="status" title="点击关闭" onClick={() => setToast(null)}>{toast.msg}</div>}
       {delTarget && (
         <div className="dlg-backdrop" onClick={() => setDelTarget(null)}>
-          <div ref={dialogRef} className="dlg" role="alertdialog" aria-modal="true" aria-label="删除会话" onClick={(e) => e.stopPropagation()}>
-            <h3 className="dlg-title">删除会话</h3>
-            <p className="dlg-text">确认删除「{delTarget.title || delTarget.sessionId}」？将移入回收站，可在本页底部「回收站」中恢复或彻底删除。</p>
+          <div ref={dialogRef} className="dlg" role="alertdialog" aria-modal="true" aria-label="移入回收站" onClick={(e) => e.stopPropagation()}>
+            <h3 className="dlg-title">移入回收站？</h3>
+            <p className="dlg-text">「{delTarget.title || delTarget.sessionId}」可在「回收站」中恢复或彻底删除。</p>
             {delCascadeCount > 0 && (
               <label className="dlg-check">
                 <input type="checkbox" checked={cascadeSub} disabled={busy !== null} onChange={(e) => setCascadeSub(e.target.checked)} />
-                <span>同时删除它的 {delCascadeCount} 个子代理会话（子代理生命周期跟随父会话）。取消勾选则保留，它们会收进「未归属的子代理会话」卡片，仍可单独处理。</span>
+                <span>同时移入 {delCascadeCount} 个子代理会话。取消勾选后，可以在「未归属的子代理会话」中单独管理。</span>
               </label>
             )}
             <div className="dlg-actions">
@@ -3638,55 +3678,25 @@ function SessionPanel({ workspacesSvc, close }) {
           </div>
         </div>
       )}
-      {filter === 'trash' && <section className="dsm-trash" aria-label="回收站">
-        <div className="dsm-trash-h">
-          <h3>回收站</h3>
-          <span className="dsm-trash-count">{trash.length ? `（${trash.length} 个待清理）` : '（空）'}</span>
-        </div>
-        <div className="sess-tools">
-          <div className="sess-field">
-            <label htmlFor="dsm-retention">自动清理</label>
-            <div className="sess-select-wrap">
-              <select id="dsm-retention" value={trashSettings.retentionDays || 0} disabled={trashBusy !== null} onChange={(e) => updateRetention(e.target.value)}>
-                <option value="0">不自动清理</option><option value="7">保留 7 天</option><option value="30">保留 30 天</option><option value="90">保留 90 天</option>
-              </select>
-              <span className="sess-select-chev" aria-hidden="true">
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              </span>
+      {sessions !== null && filter === 'trash' && (
+        <section className="dsm-trash" id="dsm-results" role="tabpanel" aria-labelledby="dsm-view-trash">
+          {trashError ? (
+            <div className="archv-err" role="alert">
+              <span>无法读取回收站。{trashError}</span>
+              <button className="archv-errretry" type="button" onClick={loadTrash}>重试</button>
             </div>
-          </div>
-          <div className="sess-field"><label>数据检查</label><button type="button" className="archv-btn" disabled={trashBusy !== null} onClick={verifyTrash}>{trashBusy === '__verify' ? '校验中…' : '校验日志完整性'}</button></div>
-          <div className="sess-field"><label>永久清理</label><button type="button" className="archv-btn archv-del" disabled={trashBusy !== null || !trash.length || !canPurge.available} aria-disabled={!canPurge.available} title={!canPurge.available ? canPurge.reason : '物理删除这些日志，释放磁盘空间'} onClick={() => setPurgeTarget('__all')}>清空回收站</button></div>
-        </div>
-        {!canPurge.available && (
-          <div className="archv-empty" role="status">
-            {canPurge.reason}。回收站条目会一直保留，可随时恢复；当前 DSH 版本下移入回收站<b>不会释放磁盘空间</b>，会话日志仍完整保留在原工作区目录。
-          </div>
-        )}
-        <div className="dtl-note">回收站是软删除：日志仍留在原工作区目录，「彻底删除」才是真正释放磁盘空间的一步（当前版本未支持时会保持禁用）。</div>
-        {trashCheck && <div className={trashCheck.missing ? 'archv-err' : 'archv-empty'} role="status">校验完成：{trashCheck.healthy} 条正常，{trashCheck.missing} 条日志缺失，{trashCheck.unverified || 0} 条无法直接核验。</div>}
-        {trash.length === 0 ? (
-          <div className="dsm-trash-empty">回收站为空。删除的会话会先进入这里，可恢复或彻底删除。</div>
-        ) : (
-          <div className="dsm-trash-list">
-            {trash.map((t) => (
-              <div key={t.sessionId} className="dsm-trash-row">
-                <span className="dsm-trash-name" title={t.sessionId}>{t.title || t.sessionId}</span>
-                <span className="dsm-trash-date">{fmtDate(t.deletedAt)}</span>
-                <span className="dsm-trash-actions">
-                  <button type="button" className="archv-btn" disabled={trashBusy !== null || !canRestoreTrash.available} title={!canRestoreTrash.available ? canRestoreTrash.reason : '恢复到删除前的位置与归档状态'} onClick={() => restoreTrash(t.sessionId)}>恢复</button>
-                  <button type="button" className="archv-btn archv-del" disabled={trashBusy !== null || !canPurge.available} title={!canPurge.available ? canPurge.reason : undefined} onClick={() => setPurgeTarget(t.sessionId)}>彻底删除</button>
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>}
-      {purgeTarget && (
+          ) : (
+            <TrashContents items={trash} settings={trashSettings} busy={trashBusy} check={trashCheck}
+              canPurge={canPurge} canRestore={canRestoreTrash} formatDate={fmtDate}
+              onRetention={updateRetention} onVerify={verifyTrash} onRestore={restoreTrash} onPurge={setPurgeTarget} />
+          )}
+        </section>
+      )}
+      {purgeTarget && trash && (
         <div className="dlg-backdrop" onClick={() => setPurgeTarget(null)}>
           <div ref={dialogRef} className="dlg" role="alertdialog" aria-modal="true" aria-labelledby="dsm-purge-title" onClick={(e) => e.stopPropagation()}>
-            <h3 id="dsm-purge-title" className="dlg-title">永久删除{purgeTarget === '__all' ? '全部回收站会话' : '这个会话'}？</h3>
-            <p className="dlg-text">此操作会物理删除日志并释放磁盘空间，无法恢复。归档、筛选和重新安装插件都不能找回这些数据。</p>
+            <h3 id="dsm-purge-title" className="dlg-title">永久删除{purgeTarget === '__all' ? `回收站中的 ${trash.length} 个会话` : `「${trash.find(t => t.sessionId === purgeTarget)?.title || purgeTarget}」`}？</h3>
+            <p className="dlg-text">将删除会话日志并释放磁盘空间，删除后无法恢复。</p>
             <div className="dlg-actions">
               <button type="button" className="archv-btn" onClick={() => setPurgeTarget(null)}>取消</button>
               <button type="button" className="archv-btn archv-del" onClick={() => { const target = purgeTarget; setPurgeTarget(null); target === '__all' ? purgeAllTrash() : purgeTrash(target) }}>确认永久删除</button>
@@ -3758,42 +3768,6 @@ const SIDEBAR_AUG_CSS = `
 .dsm-drop-target{position:relative;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent)!important;outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px;border-radius:8px}
 .dsm-drop-target::after{content:'移动到这里';position:absolute;right:8px;top:50%;transform:translateY(-50%);padding:1px 6px;border-radius:4px;background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-on-color,#fff);font-size:10px;font-weight:600;line-height:16px;pointer-events:none}
 .dsm-drag-busy{cursor:progress!important}
-.dsm-trash{margin-top:18px;border-top:1px solid var(--dsw-alias-border-l2);padding-top:14px}
-.dsm-trash-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
-.dsm-trash-h h3{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary);margin:0}
-.dsm-trash-count{font-size:11px;color:var(--dsw-alias-label-tertiary)}
-.dsm-trash-list{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto}
-.dsm-trash-row{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-alias-bg-layer-2)}
-.dsm-trash-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;color:var(--dsw-alias-label-primary)}
-.dsm-trash-date{font-size:11px;color:var(--dsw-alias-label-tertiary);flex:none;white-space:nowrap}
-.dsm-trash-actions{display:flex;gap:6px;flex:none}.dsm-trash-actions .archv-btn{min-width:72px}
-.dsm-trash-empty{font-size:12px;color:var(--dsw-alias-label-tertiary);padding:6px 2px}
-.dsm-storage-sum{font-size:12px;color:var(--dsw-alias-label-secondary);margin-bottom:10px}
-.dsm-perf-meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--dsw-alias-label-secondary);margin-bottom:10px;word-break:break-all}
-.dsm-perf-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px;margin-bottom:10px}
-.dsm-perf-card{padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2)}
-.dsm-perf-card-t{font-size:11.5px;font-weight:600;color:var(--dsw-alias-label-primary);margin-bottom:4px}
-.dsm-perf-card-b{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:11.5px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-.dsm-perf-list{max-height:240px;overflow-y:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:4px 8px;background:var(--dsw-alias-bg-layer-2);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.55;margin-bottom:8px}
-.dsm-perf-row{display:flex;align-items:baseline;gap:8px;padding:2px 0;border-bottom:1px dashed var(--dsw-alias-border-l2)}
-.dsm-perf-row:last-child{border-bottom:none}
-.dsm-perf-ts{flex:0 0 auto;color:var(--dsw-alias-label-tertiary)}
-.dsm-perf-tag{flex:0 0 auto;padding:0 5px;border-radius:4px;font-size:10px;font-weight:600}
-.dsm-perf-tag-host{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#3b82f6) 16%,transparent);color:var(--dsw-alias-state-business-primary,#3b82f6)}
-.dsm-perf-tag-client{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#16a34a) 16%,transparent);color:var(--dsw-alias-state-success-primary,#16a34a)}
-.dsm-perf-detail{min-width:0;color:var(--dsw-alias-label-primary);word-break:break-word}
-.dsm-storage-list{display:flex;flex-direction:column;gap:6px}
-.dsm-storage-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-alias-bg-layer-2)}
-.dsm-storage-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;color:var(--dsw-alias-label-primary)}
-.dsm-storage-bar{flex:0 0 96px;height:6px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);overflow:hidden}
-.dsm-storage-fill{display:block;height:100%;border-radius:999px;background:var(--dsw-alias-state-business-primary)}
-.dsm-storage-size{font-size:12px;color:var(--dsw-alias-label-secondary);flex:none;white-space:nowrap}
-.dsm-storage-count{font-size:11px;color:var(--dsw-alias-label-tertiary);flex:none;white-space:nowrap;max-width:32%;overflow:hidden;text-overflow:ellipsis}
-.maint-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 8px}
-.maint-note{font-size:11px;color:var(--dsw-alias-label-tertiary)}
-.mv-sheet-actions{display:flex;align-items:center;gap:6px}
-.aa-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}
-.aa-check input{width:15px;height:15px;accent-color:var(--dsw-alias-state-business-primary);cursor:pointer;flex:none}
 /* ---- 血缘分层披露（issue #6）：行内徽标 ---- */
 .dsm-lineage-pick{display:flex;flex-direction:column;gap:6px;margin:8px 0}
 .dsm-lineage-pick-btn{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:8px;background:transparent;color:inherit;cursor:pointer;font-size:12px;text-align:left}
@@ -3846,7 +3820,6 @@ const SIDEBAR_AUG_CSS = `
 [role="treeitem"].dsm-row-open>.dsm-kids-badge,
 [role="treeitem"]:focus-within>.dsm-kids-badge,[role="treeitem"]:focus-within>.dsm-tag{display:inline-flex}
 @media (prefers-reduced-motion:reduce){.dsm-row-sub{transition:none}.dsm-row-flash{transition:none}}
-@media (max-width:640px){.dsm-storage-bar{display:none}.dsm-storage-count{max-width:40%}}
 `
 
 // Shared status-dot state so the ⋯-menu / header unread action can toggle the

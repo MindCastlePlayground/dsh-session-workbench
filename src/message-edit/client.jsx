@@ -35,7 +35,7 @@ const MESSAGE_EDIT_CSS = `
 [${MOUNT_ATTR}][${INLINE_ATTR}="1"]{display:inline-flex;align-items:center;align-self:center;gap:2px;flex:none;height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)));margin:0;padding:0;line-height:0;vertical-align:var(--dswb-native-v-align,middle)}
 .dswb-me-bar{display:inline-flex;align-items:center;gap:2px;height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)));margin:0;padding:0;line-height:0}
 .dswb-me-edit-btn{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;width:var(--dswb-native-btn-w,calc(28px + var(--dsh-content-font-delta,0px)));height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)));margin:0;padding:var(--dswb-native-btn-p,6px);border:none;border-radius:var(--dswb-native-btn-r,var(--dsw-radius-sm,8px));background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,#8b95a7));font:inherit;line-height:0;vertical-align:middle;cursor:pointer;transition:opacity .14s ease,background-color .14s ease,color .14s ease}
-.dswb-me-edit-btn svg{width:var(--dswb-native-icon-size,15px);height:var(--dswb-native-icon-size,15px);min-width:var(--dswb-native-icon-size,15px);min-height:var(--dswb-native-icon-size,15px);display:block;flex:none}
+.dswb-me-edit-btn svg{width:var(--dswb-native-icon-size,calc(15px + var(--dsh-content-font-delta,0px)));height:var(--dswb-native-icon-size,calc(15px + var(--dsh-content-font-delta,0px)));min-width:var(--dswb-native-icon-size,calc(15px + var(--dsh-content-font-delta,0px)));min-height:var(--dswb-native-icon-size,calc(15px + var(--dsh-content-font-delta,0px)));display:block;flex:none}
 @media (hover:hover){.dswb-me-edit-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-secondary,var(--dsw-alias-label-primary,inherit))}}
 .dswb-me-edit-btn:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.18)));color:var(--dsw-alias-label-primary,inherit)}
 .dswb-me-edit-btn:disabled{opacity:.4;cursor:default}
@@ -214,24 +214,16 @@ export function matchSwitcherToRow(switchers, rowInfo) {
   return null
 }
 
-function findMainChatRow(nodeKey) {
-  if (typeof document === 'undefined' || !nodeKey) return null
-  const esc = escapeAttr(nodeKey)
-  const selectors = [
-    `[data-chat-node-key="${esc}"]`,
-    `[data-chat-flow-key="${esc}"]`,
-    `[data-chat-anchor-key="${esc}"]`,
-  ]
-  for (const sel of selectors) {
-    try {
-      const rows = document.querySelectorAll(sel)
-      for (const row of rows) {
-        if (row.closest('[data-sidebar-right-tab]')) continue
-        return row
-      }
-    } catch { /* ignore */ }
+// Prefer node keys to flow and anchor aliases, keeping the first main-pane row for each key.
+function indexMainChatRows() {
+  const rows = new Map()
+  for (const attr of ['data-chat-node-key', 'data-chat-flow-key', 'data-chat-anchor-key']) {
+    for (const row of document.querySelectorAll('[' + attr + ']')) {
+      const key = row.getAttribute(attr)
+      if (key && !rows.has(key) && !row.closest('[data-sidebar-right-tab]')) rows.set(key, row)
+    }
   }
-  return null
+  return rows
 }
 
 function findNativeCopyContext(rowEl) {
@@ -263,50 +255,6 @@ function findNativeCopyContext(rowEl) {
   const barEl = copyBtn.parentElement
   if (!barEl || barEl === rowEl) return null
   return { copyBtn, barEl }
-}
-
-function mirrorNativeButtonMetrics(copyBtn, mountEl) {
-  if (!copyBtn || !mountEl || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return
-  try {
-    const cs = window.getComputedStyle(copyBtn)
-    const w = parseFloat(cs.width)
-    const h = parseFloat(cs.height)
-    if (Number.isFinite(w) && w >= 20 && w <= 36) {
-      mountEl.style.setProperty('--dswb-native-btn-w', `${Number(w.toFixed(2))}px`)
-    }
-    if (Number.isFinite(h) && h >= 20 && h <= 36) {
-      mountEl.style.setProperty('--dswb-native-btn-h', `${Number(h.toFixed(2))}px`)
-    }
-    const r = parseFloat(cs.borderRadius)
-    if (Number.isFinite(r) && r >= 2 && r <= 14) {
-      mountEl.style.setProperty('--dswb-native-btn-r', `${Number(r.toFixed(2))}px`)
-    }
-    const pt = parseFloat(cs.paddingTop)
-    const pr = parseFloat(cs.paddingRight)
-    const pb = parseFloat(cs.paddingBottom)
-    const pl = parseFloat(cs.paddingLeft)
-    if ([pt, pr, pb, pl].every((v) => Number.isFinite(v) && v >= 0 && v <= 14)) {
-      const pVal = (pt === pr && pt === pb && pt === pl)
-        ? `${Number(pt.toFixed(2))}px`
-        : `${Number(pt.toFixed(2))}px ${Number(pr.toFixed(2))}px ${Number(pb.toFixed(2))}px ${Number(pl.toFixed(2))}px`
-      mountEl.style.setProperty('--dswb-native-btn-p', pVal)
-    } else {
-      mountEl.style.removeProperty('--dswb-native-btn-p')
-    }
-    if (cs.verticalAlign && cs.verticalAlign !== 'baseline') {
-      mountEl.style.setProperty('--dswb-native-v-align', cs.verticalAlign)
-    } else {
-      mountEl.style.removeProperty('--dswb-native-v-align')
-    }
-    const nativeSvg = copyBtn.querySelector('svg')
-    if (nativeSvg) {
-      const svgCs = window.getComputedStyle(nativeSvg)
-      const sw = parseFloat(svgCs.width)
-      if (Number.isFinite(sw) && sw >= 13 && sw <= 18) {
-        mountEl.style.setProperty('--dswb-native-icon-size', `${Number(sw.toFixed(2))}px`)
-      }
-    }
-  } catch { /* ignore */ }
 }
 
 function syncVersionRevealAttrs(rowEl, barEl, hasMultipleVersions) {
@@ -617,24 +565,11 @@ function MessageEditController(props) {
     } catch { /* ignore transient network errors */ }
   }, [applyVersionState])
 
-  // Reset & load state when switching sessions.
-  useEffect(() => {
-    setEditing(null)
-    setError(null)
-    setSubmitting(false)
-    setSwitching(false)
-    setModifiedFiles([])
-    setEditAttachments([])
-    setHiddenRanges([])
-    setHiddenTurns([])
-    setSwitchers([])
+  // A session owns its portals. Clean up before the next session installs its own mounts.
+  useLayoutEffect(() => () => {
+    ++reqSeqRef.current
     cleanupDomArtifacts()
-    if (!sid) return undefined
-    return () => {
-      ++reqSeqRef.current
-      cleanupDomArtifacts()
-    }
-  }, [sid, fetchState])
+  }, [])
 
   const rowInfos = useMemo(() => {
     if (!Array.isArray(order) || order.length === 0 || !nodes) return []
@@ -662,6 +597,7 @@ function MessageEditController(props) {
     }
 
     const syncDom = () => {
+      const rows = rowInfos.length ? indexMainChatRows() : null
       const hiddenFlags = computeRowVisibility(rowInfos, hiddenRanges)
       const editingIndex = editing ? rowInfos.findIndex((r) => r.key === editing.key) : -1
       const nextTargets = []
@@ -678,7 +614,7 @@ function MessageEditController(props) {
 
       for (let i = 0; i < rowInfos.length; i++) {
         const info = rowInfos[i]
-        const rowEl = findMainChatRow(info.key)
+        const rowEl = rows.get(info.key)
         if (!rowEl) continue
 
         if (hiddenFlags[i] || hiddenRows.has(rowEl)) {
@@ -730,7 +666,6 @@ function MessageEditController(props) {
                 barEl.appendChild(mountEl)
               }
             }
-            mirrorNativeButtonMetrics(copyBtn, mountEl)
             syncVersionRevealAttrs(rowEl, barEl, hasMultipleVersions)
           } else {
             if (!mountEl || mountEl.tagName !== 'DIV' || mountEl.parentElement !== rowEl) {
@@ -914,7 +849,7 @@ export function apply(ctx) {
           id: 'dswb-message-edit-controller',
           order: 95,
         },
-        (props) => <MessageEditController {...props} />,
+        (props) => <MessageEditController key={props.sessionId} {...props} />,
       ),
     )
     return () => {

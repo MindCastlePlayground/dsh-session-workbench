@@ -105,7 +105,7 @@ async function setup() {
   applyProjects(ctx, moveApi)
   const exec = (name, args = {}, sessionId = 's-a', runtime = {}) => {
     const agent = runtime.agent || { session: { header: headers.get(sessionId) } }
-    return tools.get(`workbench_${name}`).execute(args, {
+    return tools.get('workbench_project').execute({ action: name, ...args }, {
       agent, signal: new AbortController().signal, callId: runtime.callId || 'call-project-test',
       concludeTurn: runtime.concludeTurn || (() => {}),
     })
@@ -116,7 +116,9 @@ async function setup() {
 test('lists projects and the default chat', async t => {
   const state = await setup()
   t.after(() => rm(state.root, { recursive: true, force: true }))
-  const listed = await state.exec('project_list')
+  assert.deepEqual([...state.tools.keys()], ['workbench_project'])
+  assert.deepEqual(state.tools.get('workbench_project').parameters.properties.action.enum, ['list', 'create', 'rename', 'session_create', 'session_move', 'session_move_status'])
+  const listed = await state.exec('list')
   assert.equal(listed.current_project_id, 'project-a')
   assert.deepEqual(listed.projects, [
     { project_id: 'project-a', name: 'Project A', path: state.projectAPath },
@@ -125,16 +127,16 @@ test('lists projects and the default chat', async t => {
   ])
   assert.equal(listed.default_chat, null)
   state.setDefault(state.projects[2])
-  assert.deepEqual((await state.exec('project_list')).default_chat, { project_id: 'default-project', name: 'Default chat', path: state.root })
+  assert.deepEqual((await state.exec('list')).default_chat, { project_id: 'default-project', name: 'Default chat', path: state.root })
 })
 
 test('creates and renames projects', async t => {
   const state = await setup()
   t.after(() => rm(state.root, { recursive: true, force: true }))
-  const made = await state.exec('project_create', { name: 'New project', path: join(state.root, 'new-project') })
+  const made = await state.exec('create', { name: 'New project', path: join(state.root, 'new-project') })
   assert.equal(made.created, true)
   assert.deepEqual(made.project, { project_id: 'project-new-1', name: 'New project', path: join(state.root, 'new-project') })
-  const renamed = await state.exec('project_rename', { project_id: 'project-a', name: 'Renamed A' })
+  const renamed = await state.exec('rename', { project_id: 'project-a', name: 'Renamed A' })
   assert.deepEqual(renamed, { project: { project_id: 'project-a', name: 'Renamed A', path: state.projectAPath } })
   assert.deepEqual(state.renamed, [{ workspaceId: 'project-a', title: 'Renamed A' }])
 })
@@ -186,6 +188,7 @@ test('denies current-session relocation before ending the turn', async t => {
   assert.equal(concluded, false)
   assert.equal(state.moveCalls.length, 0)
   assert.equal(state.approvalRequests[0].callId, 'self-denied')
+  assert.equal(state.approvalRequests[0].toolName, 'workbench_project')
 })
 
 test('moves the current session after the host boundary and schedules continuation in the destination', async t => {

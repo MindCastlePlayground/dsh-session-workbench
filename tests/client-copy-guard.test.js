@@ -12,7 +12,9 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const SRC_CLIENT = readFileSync(join(import.meta.dirname, '../src/manager/client/index.jsx'), 'utf8')
+const SRC_CLIENT = ['index.jsx', 'panel-controls.jsx']
+  .map(file => readFileSync(join(import.meta.dirname, '../src/manager/client', file), 'utf8'))
+  .join('\n')
 const SRC_HOST = readFileSync(join(import.meta.dirname, '../src/manager/index.js'), 'utf8')
 const README_ZH = readFileSync(join(import.meta.dirname, '../README.md'), 'utf8')
 

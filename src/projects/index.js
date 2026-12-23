@@ -1,7 +1,7 @@
 import { requestApproval } from './approval.js'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, relative, sep } from 'node:path'
-import { failure, MESSAGE, PROJECT_ID, register, SESSION_ID } from '../tools.js'
+import { actionGroup, failure, MESSAGE, PROJECT_ID, SESSION_ID } from '../tools.js'
 import { assertSession, findSession, relay, scopeDirectory, senderProject } from './sessions.js'
 import { createPreparedWorkspace, defaultWorkspace, prepareWorkspace, projectView, resolveProject } from './workspaces.js'
 import { createHotRelocation } from './hot-relocation.js'
@@ -23,8 +23,9 @@ export function applyProjects(ctx, moves) {
     return operation
   }
 
-  register(ctx, 'project_list',
-    'List DSH projects and the default chat workspace. Use returned project IDs in session tools, or "default" for default chat.',
+  const group = actionGroup(ctx, 'project', 'Manage DSH projects, create sessions and move them between projects. Use "default" for default chat.')
+  group.add('list',
+    'Get project IDs, directories and the current project.',
     {}, [], async (_args, caller, signal) => {
       const defaultChat = await defaultWorkspace(ctx, signal)
       const projects = ctx.workspaceRegistry.list()
@@ -35,8 +36,8 @@ export function applyProjects(ctx, moves) {
       }
     })
 
-  register(ctx, 'project_create',
-    'Create a named DSH project. Supply an absolute project directory or omit path to have the workbench allocate a directory.',
+  group.add('create',
+    'Create a project. Omit path for a managed directory.',
     { name: NAME, path: PATH }, ['name'],
     async ({ name, path }, _caller, signal, { agent, callId }) => {
       const plan = await prepareWorkspace(ctx, name.trim(), path?.trim())
@@ -50,7 +51,7 @@ export function applyProjects(ctx, moves) {
           })
         if (policy?.mode !== 'danger-full-access' && !inside) {
           const allowed = await requestApproval(ctx, agent, {
-            toolName: 'workbench_project_create', callId, signal,
+            toolName: 'workbench_project', callId, signal,
             reason: 'Create a DSH project in an external directory',
             displayReason: {
               en: `Create or open folder for project "${plan.name}" at ${plan.canonicalPath}`,
@@ -63,8 +64,8 @@ export function applyProjects(ctx, moves) {
       return mutate(() => createPreparedWorkspace(ctx, plan, signal), signal)
     })
 
-  register(ctx, 'project_rename',
-    'Rename a DSH project by ID. Its directory and existing sessions stay in place.',
+  group.add('rename',
+    'Keep the directory and sessions in place.',
     { project_id: PROJECT_ID, name: NAME }, ['project_id', 'name'],
     ({ project_id: id, name }, _caller, signal) => mutate(async () => {
       const project = await resolveProject(ctx, id, signal)
@@ -72,8 +73,8 @@ export function applyProjects(ctx, moves) {
       return { project: { project_id: workspace.workspaceId, name: workspace.title, path: workspace.path } }
     }, signal))
 
-  register(ctx, 'session_create',
-    'Create an independent session under an existing DSH project, or pass project_id "default" for default chat. Provide message to start the task immediately, and title to name the session. Use the returned project_id and session_id for coordination.',
+  group.add('session_create',
+    'Create an independent session. Include message to start work immediately.',
     { project_id: PROJECT_ID, title: NAME, message: MESSAGE }, ['project_id'],
     async ({ project_id: id, title, message }, caller, signal) => {
       const project = await mutate(() => resolveProject(ctx, id, signal, true), signal)
@@ -98,8 +99,8 @@ export function applyProjects(ctx, moves) {
       }
     })
 
-  register(ctx, 'session_move',
-    'Move a session and its history to another project, changing its working directory. Use target_project_id "default" for default chat. Supply source_project_id when the session lives outside your current working directory. When moving the current session, the host switches after this tool batch and automatically continues the same request in the destination. Set stop_running only when moving another running session.',
+  group.add('session_move',
+    'Move with history. Set source_project_id outside your workspace. The current session switches after this batch and continues automatically. Only set stop_running for another session.',
     { session_id: SESSION_ID, target_project_id: PROJECT_ID, source_project_id: PROJECT_ID, stop_running: { type: 'boolean' } },
     ['session_id', 'target_project_id'],
     async ({ session_id: sessionId, target_project_id: id, source_project_id: source, stop_running: stopRunning }, caller, signal, runtime) => {
@@ -118,7 +119,7 @@ export function applyProjects(ctx, moves) {
         const mode = ctx.get?.('sandboxPolicy')?.resolve({ session: agent.session })?.mode
         if (mode !== 'danger-full-access') {
           const allowed = await requestApproval(ctx, agent, {
-            toolName: 'workbench_session_move', callId, signal,
+            toolName: 'workbench_project', callId, signal,
             reason: 'Change the current session working directory',
             displayReason: {
               en: `Move this session from ${sourceProject?.title ?? directory} to ${target.title} (${target.path})`,
@@ -138,8 +139,8 @@ export function applyProjects(ctx, moves) {
       }
     })
 
-  register(ctx, 'session_move_status',
-    'Check whether a session has arrived in the destination project or has an older pending move record.',
+  group.add('session_move_status',
+    'Check arrival in the target project or historical pending moves.',
     { session_id: SESSION_ID, project_id: PROJECT_ID }, ['session_id', 'project_id'],
     async ({ session_id: sessionId, project_id: id }, _caller, signal) => {
       const target = await resolveProject(ctx, id, signal)
@@ -150,4 +151,5 @@ export function applyProjects(ctx, moves) {
         : pending?.targetPath === target.path ? 'historical_pending' : 'not_moved'
       return { session_id: sessionId, project_id: target.id, state }
     })
+  group.install()
 }

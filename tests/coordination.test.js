@@ -56,8 +56,8 @@ function setup({ withEvents = false } = {}) {
     for (const fn of listeners.get(name) ?? []) fn(...args)
   }
   const run = (name, args, from = caller, signal = new AbortController().signal) =>
-    tools.get(`workbench_session_${name}`).execute(args, { agent: from, signal })
-  return { run, emit, caller, target, cold, archived }
+    tools.get(name === 'wait' ? 'workbench_session_wait' : 'workbench_peer').execute(name === 'wait' ? args : { action: name, ...args }, { agent: from, signal })
+  return { run, emit, caller, target, cold, archived, tools }
 }
 
 function text(text) {
@@ -65,7 +65,16 @@ function text(text) {
 }
 
 test('lists independent workspace peers and rejects self, children and unrelated directories', async () => {
-  const { run } = setup()
+  const { run, tools } = setup()
+  assert.deepEqual([...tools.keys()].sort(), ['workbench_peer', 'workbench_session_wait'])
+  assert.deepEqual(tools.get('workbench_peer').parameters.properties.action.enum, ['list', 'send', 'history', 'status'])
+  const wait = tools.get('workbench_session_wait')
+  assert.equal(Object.hasOwn(wait.parameters.properties, 'action'), false)
+  assert.equal(wait.timeoutMs, 125_000)
+  assert.equal(wait.isConcurrencySafe(), true)
+  assert.equal(tools.get('workbench_peer').isConcurrencySafe, undefined)
+  await assert.rejects(run('history', { session_id: 'target', limit: 21 }), { code: 'INVALID_ARGS' })
+  await assert.rejects(run('list', { message: 'unexpected' }), { code: 'INVALID_ARGS' })
   const result = await run('list', { limit: 1 })
   assert.equal(result.self_session_id, 'caller')
   assert.deepEqual(result.sessions.map(item => item.session_id), ['target'])

@@ -362,52 +362,6 @@ export function ensureStyleInjected() {
   ;(document.head || document.documentElement).appendChild(style)
 }
 
-function mirrorSiblingActionButton(btnEl) {
-  if (!btnEl || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return
-  const containers = [btnEl.parentElement, btnEl.parentElement && btnEl.parentElement.parentElement].filter(Boolean)
-  let sibling = null
-  for (const container of containers) {
-    if (typeof container.querySelectorAll !== 'function') continue
-    const buttons = container.querySelectorAll('button')
-    for (const candidate of buttons) {
-      if (candidate === btnEl) continue
-      if (candidate.hasAttribute && candidate.hasAttribute(EXPORT_ATTRS.TURN_BTN)) continue
-      if (typeof candidate.querySelector === 'function' && candidate.querySelector('svg')) {
-        sibling = candidate
-        break
-      }
-    }
-    if (sibling) break
-  }
-  if (!sibling) return
-  try {
-    const cs = window.getComputedStyle(sibling)
-    const w = parseFloat(cs.width)
-    const h = parseFloat(cs.height)
-    const r = parseFloat(cs.borderRadius)
-    if (Number.isFinite(w) && w >= 20 && w <= 36) {
-      btnEl.style.setProperty('--dswb-se-btn-w', `${Math.round(w)}px`)
-    }
-    if (Number.isFinite(h) && h >= 20 && h <= 36) {
-      btnEl.style.setProperty('--dswb-se-btn-h', `${Math.round(h)}px`)
-    }
-    if (Number.isFinite(r) && r >= 2 && r <= 14) {
-      btnEl.style.setProperty('--dswb-se-btn-r', `${Math.round(r)}px`)
-    }
-    if (cs.color && cs.color !== 'rgba(0, 0, 0, 0)' && cs.color !== 'transparent') {
-      btnEl.style.setProperty('--dswb-se-btn-color', cs.color)
-    }
-    const svg = sibling.querySelector('svg')
-    if (svg) {
-      const svgCs = window.getComputedStyle(svg)
-      const sw = parseFloat(svgCs.width)
-      if (Number.isFinite(sw) && sw >= 13 && sw <= 18) {
-        btnEl.style.setProperty('--dswb-se-icon-size', `${Math.round(sw)}px`)
-      }
-    }
-  } catch { /* ignore */ }
-}
-
 function ExportImageGlyph({ size = 16 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" focusable="false">
@@ -519,7 +473,6 @@ export function TurnExportActionButton({ sessionId, messageId }) {
 
   useLayoutEffect(() => {
     ensureStyleInjected()
-    mirrorSiblingActionButton(btnRef.current)
   }, [sid, messageId])
 
   const handleClick = useCallback((e) => {

@@ -1,13 +1,49 @@
 export const SESSION_ID = { type: 'string', minLength: 1, maxLength: 200, description: 'Exact session ID.' }
 export const PROJECT_ID = {
   type: 'string', minLength: 1, maxLength: 200,
-  description: 'Project ID from workbench_project_list, or "default" for the default chat workspace.',
+  description: 'Project ID from workbench_project (action=list), or "default" for default chat.',
 }
 export const MESSAGE = { type: 'string', minLength: 1, maxLength: 16_000 }
 export const LIMIT = { type: 'integer', minimum: 1, maximum: 50 }
 
 export function failure(code, message) {
   return Object.assign(new Error(message), { code })
+}
+
+// DSH exposes one object schema per tool. Advertise the shared fields once, then
+// validate the selected action's exact contract before invoking its handler.
+export function actionGroup(ctx, name, summary) {
+  const actions = new Map()
+  function add(id, description, properties, required, run) {
+    if (actions.has(id) || Object.hasOwn(properties, 'action')) throw new Error(`Invalid action definition: ${name}.${id}`)
+    actions.set(id, { description, properties, required, run })
+  }
+
+  function install() {
+    if (!actions.size) return
+    const fields = new Map()
+    const lines = [summary]
+    for (const [id, action] of actions) {
+      const params = []
+      for (const [key, spec] of Object.entries(action.properties)) {
+        params.push(action.required.includes(key) ? key : key + '?')
+        if (!fields.has(key)) fields.set(key, new Map())
+        fields.get(key).set(JSON.stringify(spec), spec)
+      }
+      lines.push(`${id}(${params.join(', ')})${action.description ? ' ' + action.description : ''}`)
+    }
+    const properties = { action: { type: 'string', enum: [...actions.keys()] } }
+    for (const [key, variants] of fields) {
+      const specs = [...variants.values()]
+      properties[key] = specs.length === 1 ? specs[0] : { anyOf: specs }
+    }
+    return register(ctx, name, lines.join('\n'), properties, ['action'], ({ action, ...args }, caller, signal, runtime) => {
+      const selected = actions.get(action)
+      validate(args, selected.properties, selected.required)
+      return selected.run(args, caller, signal, runtime)
+    })
+  }
+  return { add, install }
 }
 
 export function register(ctx, name, description, properties, required, run, options = {}, activation = {}) {
@@ -22,7 +58,7 @@ export function register(ctx, name, description, properties, required, run, opti
     ...options,
     async execute(args, runtime) {
       const { agent, signal } = runtime
-      signal.throwIfAborted()
+      signal?.throwIfAborted()
       const caller = agent?.session?.header
       if (!caller?.id || caller.origin === 'subagent') {
         throw failure('SESSION_SCOPE', 'Use this tool from an independent session.')
@@ -64,16 +100,21 @@ function validate(args, properties, required) {
 
 function isValidArgument(value, spec) {
   if (spec?.anyOf) return spec.anyOf.some(option => isValidArgument(value, option))
+  if (spec?.enum && !spec.enum.includes(value)) return false
   switch (spec?.type) {
     case 'null':
       return value === null
     case 'string':
       return typeof value === 'string' && value.trim().length >= (spec.minLength ?? 0) && value.length <= (spec.maxLength ?? Infinity)
-        && (!spec.enum || spec.enum.includes(value))
     case 'boolean':
       return typeof value === 'boolean'
     case 'integer':
-      return Number.isSafeInteger(value) && value >= spec.minimum && value <= (spec.maximum ?? Number.MAX_SAFE_INTEGER)
+      return Number.isSafeInteger(value) && value >= (spec.minimum ?? Number.MIN_SAFE_INTEGER) && value <= (spec.maximum ?? Number.MAX_SAFE_INTEGER)
+    case 'array':
+      return Array.isArray(value) && value.length >= (spec.minItems ?? 0) && value.length <= (spec.maxItems ?? Infinity)
+        && value.every(item => isValidArgument(item, spec.items))
+    case 'object':
+      return value !== null && typeof value === 'object' && !Array.isArray(value)
     default:
       return false
   }
