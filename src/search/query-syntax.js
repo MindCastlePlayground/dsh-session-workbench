@@ -19,6 +19,7 @@
  *       in:/ws:/project:/工作区:  workspace path/name filter
  *       after:/since:         YYYY-MM-DD lower bound
  *       before:/until:        YYYY-MM-DD upper bound
+ *       is:side               side conversations (negate with -is:side)
  */
 
 const FIELD_ALIASES = new Map([
@@ -61,6 +62,7 @@ const FIELD_ALIASES = new Map([
   ['since', 'since'],
   ['before', 'until'],
   ['until', 'until'],
+  ['is', 'is'],
 ])
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -168,6 +170,7 @@ export function parseSearchQuery(rawQuery) {
       negWorkspaceTerms: [],
       since: '',
       until: '',
+      side: null,
       highlightWords: [],
       hasSyntax: false,
       empty: true,
@@ -179,6 +182,7 @@ export function parseSearchQuery(rawQuery) {
   const negWorkspaceTerms = []
   let since = ''
   let until = ''
+  let side = null
   let hasSyntax = false
 
   const clauses = []
@@ -201,6 +205,14 @@ export function parseSearchQuery(rawQuery) {
       if (tok.negated) negWorkspaceTerms.push(tok.text)
       else workspaceTerms.push(tok.text)
       continue
+    }
+    if (tok.field === 'is' && tok.text === 'side') {
+      side = !tok.negated
+      continue
+    }
+    if (tok.field === 'is') {
+      tok.field = null
+      tok.text = 'is:' + tok.text
     }
     if (tok.field === 'since') {
       if (!tok.negated && DATE_RE.test(tok.text)) since = tok.text
@@ -229,7 +241,7 @@ export function parseSearchQuery(rawQuery) {
     }
   }
 
-  const hasFilters = workspaceTerms.length > 0 || negWorkspaceTerms.length > 0 || since !== '' || until !== ''
+  const hasFilters = workspaceTerms.length > 0 || negWorkspaceTerms.length > 0 || since !== '' || until !== '' || side !== null
   return {
     raw,
     clauses,
@@ -237,6 +249,7 @@ export function parseSearchQuery(rawQuery) {
     negWorkspaceTerms,
     since,
     until,
+    side,
     highlightWords: [...highlightSet].slice(0, MAX_TERMS),
     hasSyntax,
     empty: clauses.length === 0 && !hasFilters,

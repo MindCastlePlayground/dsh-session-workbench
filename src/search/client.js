@@ -1,3 +1,4 @@
+import { openSidechat } from '../sidechat/navigation.js'
 import { extractHighlightWords } from './query-syntax.js'
 
 // Keep DSH's access check and primary matches. A disabled native index is
@@ -25,9 +26,17 @@ export function installSidebarSearch(sessions, post) {
     }
     signal?.throwIfAborted()
     const seen = new Set(items.map(item => item.sessionId))
+    // The native workspace browser excludes side children in deriveSearchResults.
+    // Attribute a side-only hit to its visible source, keeping main hits first.
     for (const item of extra.items) {
-      if (!seen.has(item.sessionId)) items.push(item)
+      if (item.origin === 'side' || seen.has(item.sessionId)) continue
+      items.push(item)
       seen.add(item.sessionId)
+    }
+    for (const item of extra.items) {
+      if (item.origin !== 'side' || !item.parentSession || seen.has(item.parentSession)) continue
+      items.push({ sessionId: item.parentSession, snippet: '侧聊 · ' + item.snippet })
+      seen.add(item.parentSession)
     }
     return { ok: true, value: {
       items: items.slice(0, limit), hasMore: !!result.value?.hasMore || extra.hasMore || items.length > limit,
@@ -3146,7 +3155,8 @@ export function createSearchClient(React) {
   }
 
   /** Open one Session in the conversation panel, with an optional pending jump. */
-  function openSearchTarget(ctx, sessionId, jump, title) {
+  function openSearchTarget(ctx, sessionId, jump, title, session) {
+    if (openSidechat(ctx, sessionId, session, jump)) return
     /* `ctx.get` rather than `ctx.uiWorkspace`: the plugin context only injects the slots and
        locale services, so an un-injected service property can read as undefined. */
     const workspace = ctx.get('uiWorkspace')
@@ -4618,7 +4628,7 @@ export function createSearchClient(React) {
     const openSession = useCallback(
       (session) => {
         setPendingRow('s:' + session.id)
-        openTarget(session.id, null, titleOf(session))
+        openTarget(session.id, null, titleOf(session), session)
       },
       [openTarget, titleOf],
     )
@@ -4639,7 +4649,7 @@ export function createSearchClient(React) {
             scope,
             filters,
           },
-          titleOf(session),
+          titleOf(session), session,
         )
       },
       [openTarget, resultWords, titleOf, jumpQuery, scope, filters],
@@ -4666,7 +4676,7 @@ export function createSearchClient(React) {
             scope,
             filters,
           },
-          titleOf(session),
+          titleOf(session), session,
         )
       },
       [openTarget, resultWords, titleOf, jumpQuery, scope, filters],
@@ -4905,6 +4915,7 @@ export function createSearchClient(React) {
                 pendingRow === 's:' + session.id ? spinner('sm') : h('span', { className: 'dsh-cg-caret-space' }),
                 h('span', { className: 'dsh-cg-session-title', title }, markSegments(segmentsOf(title, resultWords))),
               ),
+          session.origin === 'side' ? h('span', { className: 'dsh-cg-kind-pill', title: session.parentSession }, '侧聊') : null,
           !canExpand && session.matched
             ? h('span', { className: 'dsh-cg-kind-pill dsh-cg-kind-pill--title' }, t('global.badge.titleOnly'))
             : null,
@@ -5209,6 +5220,7 @@ export function createSearchClient(React) {
       { code: 'error:timeout', desc: '按报错信息' },
       { code: 'summary:部署', desc: t('global.field.summary') },
       { code: 'output:warning', desc: t('global.field.output') },
+      { code: 'is:side', desc: '仅侧聊' },
       { code: 'title:搜索', desc: '按会话标题' },
       { code: 'q:输入', desc: '按用户输入' },
       { code: 'reply:输出', desc: '按输出段落' },
@@ -5838,7 +5850,7 @@ export function createSearchClient(React) {
               name: 'main',
               key: PANEL_ID,
               locale: NS,
-              inject: () => ({ openTarget: (sessionId, jump, title) => openSearchTarget(ctx, sessionId, jump, title) }),
+              inject: () => ({ openTarget: (sessionId, jump, title, session) => openSearchTarget(ctx, sessionId, jump, title, session) }),
             },
             GlobalSearchPage,
           ),

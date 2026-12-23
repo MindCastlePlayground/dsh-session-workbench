@@ -26,15 +26,17 @@ async function fixture(t) {
       { type: 'turn/end', data: { reason: { kind: 'completed', error: { message: 'ignored' } } } },
     ] },
     { id: 'two', events: [user('星河普通消息')] },
-    { id: 'side', origin: 'side', events: [user('私有隔离')] },
+    { id: 'side', origin: 'side', parentSession: 'two', inheritedEventCount: 1, events: [user('星河普通消息'), user('私有隔离'), user('交给侧聊的任务', 'agent-message')] },
     { id: 'child', origin: 'subagent', events: [user('私有隔离')] },
   ]
   const events = id => records.find(row => row.id === id).events.map((e, seq) => ({ ...e, seq, time: Date.now() }))
+  const archivedSessionIds = []
+  const live = new Map()
   const sessionQuery = {
-    listSessions: async () => records.map(({ id, origin, events }, i) => ({
-      header: { id, origin, cwd: dir, createdAt: i + 1 }, eventCount: events.length,
+    listSessions: async () => records.map(({ id, origin, parentSession, events }, i) => ({
+      header: { id, origin, parentSession, cwd: dir, createdAt: i + 1 }, eventCount: events.length,
     })),
-    readSession: async id => ({ events: events(id) }),
+    readSession: async id => ({ events: events(id), inheritedEventCount: records.find(row => row.id === id).inheritedEventCount ?? 0 }),
     listEvents: async id => events(id).map(({ seq, surfaceOp }) => ({
       seq, surface: !surfaceOp ? 'log-only' : id === 'one' && seq < 2 ? 'shadowed' : 'current',
     })),
@@ -47,7 +49,7 @@ async function fixture(t) {
   let handler
   const tools = new Map()
   const ctx = {
-    get: key => ({ profileContext: { dir }, sessionQuery })[key],
+    get: key => ({ profileContext: { dir }, sessionQuery, workspaceRegistry: { archivedSessionIds }, sessions: live })[key],
     webServer: { register: route => { handler = route.handler } },
     effect: fn => fn(),
     tools: { register: tool => tools.set(tool.name, tool) },
@@ -64,7 +66,7 @@ async function fixture(t) {
     assert.equal(response.ok, true, response.error?.message)
     return response.value
   }
-  return { records, post, search: (query, extra) => post({ action: 'search', query, ...extra }), tools }
+  return { records, post, live, archivedSessionIds, events, search: (query, extra) => post({ action: 'search', query, ...extra }), tools }
 }
 
 test('0.3 search separates checkpoints, error payloads, outputs and current context', async t => {
@@ -106,7 +108,7 @@ test('relevance is global across pages, refreshed sidebar is literal and exclude
   assert.equal((await search('星河', options)).sessions[0].id, 'one')
   assert.equal((await search('星河', { ...options, offset: 1 })).sessions[0].id, 'two')
   const before = await post({ action: 'recent' })
-  for (const query of ['星河旧消息', '私有隔离', '星河压缩结论', '轮次故障', 'q:星河']) {
+  for (const query of ['星河旧消息', '星河压缩结论', '轮次故障', 'q:星河']) {
     assert.deepEqual((await post({ action: 'sidebar', query })).items, [])
   }
   records[1].events.push(reply('新到消息'))
@@ -114,6 +116,47 @@ test('relevance is global across pages, refreshed sidebar is literal and exclude
   assert.deepEqual(await post({ action: 'recent' }), before)
   records[1].events.push(user('增量消息'))
   assert.equal((await search('增量消息', { refresh: true })).totalMatches, 1)
+})
+
+test('side conversations index only owned events in cold and live logs and respect sidebar visibility', async t => {
+  const { post, search, live, records, archivedSessionIds, events, tools } = await fixture(t)
+  const side = await search('私有隔离')
+  assert.deepEqual(side.sessions.map(s => s.id).sort(), ['child', 'side'])
+  assert.deepEqual((await search('is:side 交给侧聊的任务')).sessions.map(s => s.id), ['side'])
+  assert.equal(side.sessions.find(s => s.id === 'side').origin, 'side')
+  assert.equal(side.sessions.find(s => s.id === 'side').parentSession, 'two')
+  assert.deepEqual((await search('is:side')).sessions.map(s => s.id), ['side'])
+  assert.deepEqual((await search('is:side 星河普通消息')).sessions, [])
+  assert.deepEqual((await search('-is:side 私有隔离')).sessions.map(s => s.id), ['child'])
+  const sidebar = () => post({ action: 'sidebar', query: '私有隔离' })
+  assert.deepEqual((await sidebar()).items.map(s => s.sessionId), ['side'])
+  assert.equal((await sidebar()).items[0].parentSession, 'two')
+  archivedSessionIds.push('two')
+  assert.deepEqual((await sidebar()).items, [])
+  archivedSessionIds.pop()
+  archivedSessionIds.push('side')
+  assert.deepEqual((await sidebar()).items, [])
+  archivedSessionIds.length = 0
+  live.set('side', { inheritedEventCount: 1, snapshotEvents: () => events('side') })
+  records.find(row => row.id === 'side').events.push(user('侧聊新增内容'))
+  assert.equal((await search('侧聊新增内容', { refresh: true })).sessions[0].id, 'side')
+  assert.equal((await search('is:side 星河普通消息')).totalMatches, 0)
+  const result = await tools.get('workbench_search').execute({ action: 'query', query: '侧聊新增内容' },
+    { agent: { session: { header: { id: 'two' } } }, signal: AbortSignal.timeout(5000) })
+  assert.equal(result.sessions[0].origin, 'side')
+})
+
+test('workspace sidebar groups side-only matches under the visible source, preferring direct hits', async () => {
+  const sessions = { search: async () => ({ ok: true, value: { items: [] } }) }
+  const items = [
+    { sessionId: 'one', parentSession: 'root', origin: 'side', snippet: '索引' },
+    { sessionId: 'two', parentSession: 'root', origin: 'side', snippet: '索引二' },
+  ]
+  const stop = installSidebarSearch(sessions, async () => ({ items }))
+  assert.deepEqual((await sessions.search('索引')).value.items, [{ sessionId: 'root', snippet: '侧聊 · 索引' }])
+  items.push({ sessionId: 'root', snippet: '主对话索引' })
+  assert.deepEqual((await sessions.search('索引')).value.items, [items[2]])
+  stop()
 })
 
 test('sidebar preserves native access checks, order, abort signal and service lifetime', async () => {

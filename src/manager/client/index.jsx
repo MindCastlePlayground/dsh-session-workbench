@@ -18,6 +18,7 @@ import { installForkFamilyTreeIntegration } from './fork-family-tree.jsx'
 import { installHeaderActionsIntegration } from './header-actions.jsx'
 import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.js'
 import { flushClientPerfReport, measureClientPerf } from '../../perf/client.js'
+import { openSidechat } from '../../sidechat/navigation.js'
 import { openSessionImageExport, SessionImageExportController } from '../../session-export/client.jsx'
 import { DRAFT_SORT_MODES, getActiveDraftMap, getDraftSortMode, isManualWorkspaceSortMode, setDraftSortMode, subscribeDraftSortMode, subscribeDraftState } from '../../input-history/client.jsx'
 import { UPDATER_CSS, UpdaterPanel, UpdaterTrigger, useWorkbenchUpdater } from '../../updater/client.jsx'
@@ -87,7 +88,7 @@ body[data-ds-dark-theme] .archv .dsm-import:not([aria-expanded="true"]){backgrou
 .dsm-tool:disabled{opacity:.5;cursor:default}
 @media (hover:hover){.dsm-tool:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2)}}
 .dsm-tool[aria-expanded="true"]{background:var(--dsw-alias-bg-layer-2);color:var(--dsm-link);box-shadow:0 1px 4px rgb(0 0 0/.09)}
-.sess-filter{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border-bottom:1px solid var(--dsm-line);margin:0 0 14px}
+.sess-filter{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-bottom:1px solid var(--dsm-line);margin:0 0 14px}
 .sess-fbtn{position:relative;display:flex;align-items:center;justify-content:center;gap:5px;min-height:44px;padding:6px 0;border:none;background:transparent;color:var(--dsm-muted);font:inherit;font-size:13px;line-height:18px;cursor:pointer;white-space:nowrap;transition:color .14s ease}
 .sess-count{min-width:1.5em;max-width:100%;padding:0 4px;font-weight:500;font-size:11.5px;font-variant-numeric:tabular-nums;background:var(--dsm-soft);border-radius:6px;overflow:hidden;text-overflow:ellipsis}
 .sess-fbtn::after{content:"";position:absolute;bottom:-1px;height:2px;width:85%;border-radius:2px;background:var(--dsm-accent);transform:scaleX(0);transition:transform .16s ease}
@@ -105,6 +106,11 @@ body[data-ds-dark-theme] .archv .dsm-import:not([aria-expanded="true"]){backgrou
 .dsm-kids-toggle{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;height:20px;min-height:20px;padding:0 7px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) color-mix(in srgb,var(--dsw-alias-state-business-primary) 38%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent);color:var(--dsw-alias-state-business-primary);border-radius:var(--dsm-radius-tag);font:inherit;font-size:11px;line-height:18px;font-weight:500;cursor:pointer;flex:none;white-space:nowrap;transition:background-color .14s ease}
 @media (hover:hover){.dsm-kids-toggle:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}}
 .dsm-kids-toggle:active{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 24%,transparent)}
+.dsm-side-source{display:flex;align-items:center;gap:8px;padding:10px 2px 5px;font-size:12px;color:var(--dsm-muted)}
+.dsm-side-source span{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.dsm-side-source button{flex:none}
+.archv button.dsm-side-open{padding:0;background:none;border:0;text-align:left;cursor:pointer;color:var(--dsm-link)}
+.archv button.dsm-side-open:hover{text-decoration:underline}
 .dsm-src-head{display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px dashed var(--dsw-alias-border-l3);border-radius:var(--dsm-radius-card);background:var(--dsw-alias-bg-layer-1);font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dsm-src-head .dsm-src-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dsm-kid{display:flex;flex-direction:column;gap:4px;min-width:0}
@@ -461,7 +467,7 @@ form.mv-sheet .mv-field select{appearance:auto;min-width:0;overflow:hidden;text-
 }
 @container archv (max-width:259px){
   .sess-tools,.sess-tools-5{grid-template-columns:1fr}
-  .sess-filter{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .sess-filter{grid-template-columns:repeat(4,minmax(0,1fr))}
   .archv .maint-bar{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (prefers-reduced-motion:reduce){.archv-skel-card::after{animation:none}.archv-card,.archv-btn,.archv-star,.archv-stamp,.archv-id,.sess-fbtn,.sess-fbtn::after,.dsm-tool,.dsm-tool>svg,.dsm-switch span,.dsm-switch span::before,.dsm-pref select,.sess-batch,.sess-field input,.sess-field select,.dsm-fbar select,.dsm-kid-row,.more-btn,.more-item,.mv-ws-opt,.mv-segbtn,.mv-sheet-close{transition:none}.archv-star:hover,.archv-star:active{transform:none}.archv-status,.archv-spin,.mv-sheet-move,.archv>.mv-sheet{animation:none}}
@@ -653,11 +659,15 @@ let dsmLastActiveReport = { id: null, at: 0 }
  */
 async function reportActiveSession(force) {
   const id = dsmActiveSessionId()
+  const sideSessionIds = [...document.querySelectorAll('[data-sidechat] [data-dswb-side]')]
+    .filter(button => button.getClientRects().length > 0)
+    .map(button => button.dataset.dswbSide)
   const now = Date.now()
-  if (!force && id === dsmLastActiveReport.id && now - dsmLastActiveReport.at < DSM_ACTIVE_MIN_REPORT_MS) return
-  dsmLastActiveReport = { id, at: now }
+  const key = JSON.stringify([id, ...sideSessionIds])
+  if (!force && key === dsmLastActiveReport.id && now - dsmLastActiveReport.at < DSM_ACTIVE_MIN_REPORT_MS) return
+  dsmLastActiveReport = { id: key, at: now }
   try {
-    await postJSON('/archived-sessions/active-session', { clientId: DSM_CLIENT_ID, sessionId: id })
+    await postJSON('/archived-sessions/active-session', { clientId: DSM_CLIENT_ID, sessionId: id, sideSessionIds })
   } catch (e) { /* host 未就绪 / 路由缺失：静默，下个心跳再试 */ }
 }
 
@@ -1177,7 +1187,7 @@ function SessionPanel({ workspacesSvc, close }) {
   const initialPrefs = useRef(loadPanelPrefs()).current
   // 注意：'storage' 已从可持久化取值中移除（它不再是视图），旧版残留的
   // filter='storage' 会自动回落到 'all'，避免落到一个已不存在的界面。
-  const [filter, setFilter] = useState(() => ['all', 'active', 'archived', 'starred', 'empty', 'trash'].includes(initialPrefs.filter) ? initialPrefs.filter : 'all')
+  const [filter, setFilter] = useState(() => ['all', 'active', 'archived', 'starred', 'side', 'empty', 'trash'].includes(initialPrefs.filter) ? initialPrefs.filter : 'all')
   const [activeTool, setActiveTool] = useState(null)
   const toolTrigger = useRef(null)
   const [query, setQuery] = useState('')
@@ -1944,6 +1954,8 @@ function SessionPanel({ workspacesSvc, close }) {
   // 血缘分组开着时，计数只算「能作为一行被操作的会话」。平铺模式保持原样
   // （用户显式选择与 DSH 原生一致的平铺视图）。
   const topOnly = useCallback((arr) => (groupByLineage ? arr.filter((x) => !isSubagentItem(x)) : arr), [groupByLineage, isSubagentItem])
+  const sessionsById = useMemo(() => new Map((sessions || []).map((x) => [String(x.sessionId), x])), [sessions])
+  const sideList = useMemo(() => (sessions || []).filter(it => lineage[it.sessionId]?.origin === 'side'), [sessions, lineage])
   const archivedList = useMemo(() => topOnly(archivedAll), [topOnly, archivedAll])
   const activeList = useMemo(() => topOnly(activeAll), [topOnly, activeAll])
   const starredList = useMemo(() => topOnly(starredAll), [topOnly, starredAll])
@@ -1954,7 +1966,7 @@ function SessionPanel({ workspacesSvc, close }) {
     if (filter === 'trash') return []
     // 注意用 *All（含子代理）：列表管线要靠它们把子代理挂到父会话下；排除子代理
     // 发生在折叠之后的顶层行与计数（见 isSubagentItem / topOnly）。
-    const base = filter === 'archived' ? archivedAll : filter === 'active' ? activeAll : filter === 'starred' ? starredAll : filter === 'empty' ? emptyAll : sessions || []
+    const base = filter === 'side' ? sideList : filter === 'archived' ? archivedAll : filter === 'active' ? activeAll : filter === 'starred' ? starredAll : filter === 'empty' ? emptyAll : sessions || []
     // T4 标签筛选（单选，v1 不追多选 AND——理由见 logic.applyTagFilter）：在
     // 搜索/工作区之前先按标签收敛；''/未就绪时谓词原样返回，行为与旧版一致。
     const tagPassed = applyTagFilter(base, tagsReady ? tagFilter : '')
@@ -1966,14 +1978,16 @@ function SessionPanel({ workspacesSvc, close }) {
       if (!needle) return true
       // v3.6.2 #6：占位标题的会话按「有效标题」（列表值 → 侧栏权威回落）匹配，
       // 预热补齐但面板未刷新时也能按关键词搜到。
-      return [effectiveTitleOf(item, dsmAuthoritativeTitles), item.sessionId, item.workspaceTitle, item.workspacePath].some((value) => String(value || '').toLocaleLowerCase().includes(needle))
+      const sourceId = filter === 'side' ? lineage[item.sessionId]?.parentSession : null
+      const source = sourceId && sessionsById.get(sourceId)
+      return [effectiveTitleOf(item, dsmAuthoritativeTitles), item.sessionId, item.workspaceTitle, item.workspacePath, sourceId, source && effectiveTitleOf(source, dsmAuthoritativeTitles)].some((value) => String(value || '').toLocaleLowerCase().includes(needle))
     })
     return [...filtered].sort((a, b) => {
       if (sortBy === 'oldest') return Number(a.createdAt || 0) - Number(b.createdAt || 0)
       if (sortBy === 'title') return effectiveTitleOf(a, dsmAuthoritativeTitles).localeCompare(effectiveTitleOf(b, dsmAuthoritativeTitles), 'zh-CN')
       return Number(b.createdAt || 0) - Number(a.createdAt || 0)
     })
-  }, [sessions, archivedAll, activeAll, starredAll, emptyAll, filter, query, workspaceFilter, sortBy, tagFilter, tagsReady])
+  }, [sessions, sessionsById, lineage, sideList, archivedAll, activeAll, starredAll, emptyAll, filter, query, workspaceFilter, sortBy, tagFilter, tagsReady])
   // 「回收站」是独立视图，不共用会话列表。
   const showSessionList = sessions !== null && filter !== 'trash'
 
@@ -1985,6 +1999,15 @@ function SessionPanel({ workspacesSvc, close }) {
   // 「来源：<短ID>」合成头；「一行不丢」由纯函数守恒不变量保证。
   const { topList, kidsOf, foldedCount, branchGroupsOf, branchFolded, branchGroupCount, orphanSubagents } = useMemo(() => {
     if (!groupByLineage) return { topList: list, kidsOf: new Map(), foldedCount: 0, branchGroupsOf: new Map(), branchFolded: 0, branchGroupCount: 0, orphanSubagents: [] }
+    if (filter === 'side') {
+      const groups = new Map()
+      for (const row of list) {
+        const sourceId = lineage[row.sessionId]?.parentSession
+        if (!groups.has(sourceId)) groups.set(sourceId, [])
+        groups.get(sourceId).push(row)
+      }
+      return { topList: [...groups.values()].flat(), kidsOf: new Map(), foldedCount: 0, branchGroupsOf: new Map(), branchFolded: 0, branchGroupCount: 0, orphanSubagents: [] }
+    }
     const kids = foldSubagents(list, lineage)
     const br = foldBranches(kids.topList, lineage)
     // issue #18 第 1 条：分支聚拢不会动子代理（branchParentOf 明确挡掉），所以
@@ -1993,7 +2016,7 @@ function SessionPanel({ workspacesSvc, close }) {
     // 既不污染列表，也不会丢（展开仍可打开 / 归档 / 删除）。
     const { rows, orphans } = foldOrphanSubagents(br.topList, lineage)
     return { topList: rows, kidsOf: kids.kidsOf, foldedCount: kids.foldedCount, branchGroupsOf: br.branchGroupsOf, branchFolded: br.foldedCount, branchGroupCount: br.groupCount, orphanSubagents: orphans }
-  }, [list, lineage, groupByLineage])
+  }, [list, lineage, groupByLineage, filter])
   const selIds = useMemo(() => topList.filter(it => !it.syntheticRoot && selected[it.sessionId]).map(it => it.sessionId), [topList, selected])
   useEffect(() => {
     if (movePanel && movePanel.kind === 'batch' && selIds.length === 0) {
@@ -2046,7 +2069,6 @@ function SessionPanel({ workspacesSvc, close }) {
   // issue #6 之二/之三：面板侧的分支与空白视觉信号（侧栏已有同源 chip/tag）。
   // 分支标记 hover 说明来源；空白标记提示去「空白」分类清理。
   // 父会话标题查找走一次性 Map（sessions 会到几百条，每卡片 find 是 O(n²)）。
-  const sessionsById = useMemo(() => new Map((sessions || []).map((x) => [String(x.sessionId), x])), [sessions])
   // issue #18 第 4 条：删除确认框里的「连同 N 个子代理」。按官方血缘字段递归数
   // 一遍（只有对话框打开时才计算一次，列表渲染路径不承担这个成本）。
   const delCascadeCount = useMemo(() => {
@@ -2074,6 +2096,10 @@ function SessionPanel({ workspacesSvc, close }) {
     const li = lineage[String(sessionId)]
     if (!li || li.origin === 'subagent' || !li.parentSession) return null
     const parent = sessionsById.get(String(li.parentSession))
+    if (li.origin === 'side') {
+      const source = effectiveTitleOf(parent || {}, dsmAuthoritativeTitles) || shortId(li.parentSession)
+      return <span className="dsm-branch-chip" title={'来自 ' + source}>侧聊 · {source}</span>
+    }
     const label = parent && parent.title ? `分支于：${parent.title}` : `分支会话（来源：${shortId(li.parentSession)}）`
     return <span className="dsm-branch-chip" title={label}>⑂ 分支</span>
   }
@@ -2701,6 +2727,16 @@ function SessionPanel({ workspacesSvc, close }) {
 
   const runMenu = (id, it, triggerEl) => {
     setOpenMenu(null)
+    if (id === 'side' || id === 'source') {
+      const info = lineage[it.sessionId]
+      const sid = id === 'source' ? info.parentSession : it.sessionId
+      if (id === 'side' && openSidechat(dsmClientCtx, sid, info)) { close?.(); return }
+      dsmOpenSessionById(sid).then(result => {
+        if (result === 'ok') close?.()
+        else showToast('无法打开会话，请检查会话是否已被删除', 'err')
+      })
+      return
+    }
     if (id === 'restore') act('restore', it)
     else if (id === 'archive') act('archive', it)
     else if (id === 'delete') {
@@ -2725,6 +2761,11 @@ function SessionPanel({ workspacesSvc, close }) {
           ['delete', '移入回收站'],
         ]
       : [['archive', '归档'], ['move', moveLabel], ['tags', tagsLabel], ['details', detailsLabel], ['delete', '移入回收站']]
+    const info = lineage[it.sessionId]
+    if (info?.origin === 'side') {
+      if (info.parentSession && sessionsById.has(info.parentSession) && !sessionsById.get(info.parentSession).archived) items.unshift(['source', '打开来源会话'])
+      if (!it.archived) items.unshift(['side', '打开侧聊'])
+    }
     return (
       <div ref={openMenu === it.sessionId ? menuRef : null} className="more-wrap"
         onKeyDown={e => {
@@ -2798,6 +2839,7 @@ function SessionPanel({ workspacesSvc, close }) {
     ['active', '未归档', activeList.length],
     ['archived', '已归档', archivedList.length],
     ['starred', '已收藏', starredList.length],
+    ['side', '侧聊', sideList.length],
     ['empty', '空白', emptyList.length],
     ['trash', '回收站', trashError ? '—' : trash?.length ?? '…'],
   ]
@@ -3359,12 +3401,13 @@ function SessionPanel({ workspacesSvc, close }) {
                 : filter === 'archived' ? '还没有归档会话。在会话的「更多操作」中选择「归档」。'
                 : filter === 'active' ? '没有未归档的会话。'
                 : filter === 'starred' ? '还没有收藏。点击会话左侧的星标即可收藏。'
+                : filter === 'side' ? '没有符合条件的侧聊。'
                 : filter === 'empty' ? '没有空白会话。新开会话还没产生内容时会归到这里，侧栏会自动隐藏它们。'
                 : '暂无可管理的会话。'}
             </div>
           ) : (
             <div className="archv-list" role="list">
-              {topList.map((it) => {
+              {topList.map((it, index) => {
                 if (it && it.syntheticRoot) {
                   // 缺失父的分支组头（合成行）：无勾选/星标/菜单/打开，不可导航——
                   // 它代表的来源会话不在当前列表（被筛掉/已归档/已删除），只作归属展示。
@@ -3394,13 +3437,21 @@ function SessionPanel({ workspacesSvc, close }) {
                     </React.Fragment>
                   )
                 }
+                const sourceId = filter === 'side' && groupByLineage && lineage[it.sessionId]?.parentSession
+                const source = sourceId && sessionsById.get(sourceId)
+                const startGroup = sourceId && (!index || lineage[topList[index - 1].sessionId]?.parentSession !== sourceId)
                 const date = fmtDate(it.createdAt)
                 const title = effectiveTitleOf(it, dsmAuthoritativeTitles)
                 const copied = copiedId === it.sessionId
                 const isSel = !!selected[it.sessionId]
                 const expanded = openMove === it.sessionId || openTags === it.sessionId || openDetails === it.sessionId
                 return (
-                  <div key={it.sessionId} className={'archv-card' + (isSel ? ' archv-card-sel' : '') + (expanded ? ' archv-card-exp' : '')} role="listitem">
+                  <React.Fragment key={it.sessionId}>
+                  {startGroup && <div className="dsm-side-source" role="presentation">
+                    <span title={sourceId}>来自 {source ? effectiveTitleOf(source, dsmAuthoritativeTitles) || shortId(sourceId) : shortId(sourceId)}</span>
+                    {source && !source.archived && <button className="dsm-kids-toggle" type="button" onClick={() => runMenu('source', it)}>打开来源</button>}
+                  </div>}
+                  <div className={'archv-card' + (isSel ? ' archv-card-sel' : '') + (expanded ? ' archv-card-exp' : '')} role="listitem">
                     <div className="archv-row">
                       <input
                         type="checkbox"
@@ -3424,8 +3475,10 @@ function SessionPanel({ workspacesSvc, close }) {
                         <div className="archv-main">
                           <div className="archv-headline">
                             <div className="archv-titlerow">
-                              <span className="archv-name" title={title}>{title || '未命名会话'}</span>
-                              {branchBadge(it.sessionId)}
+                              {lineage[it.sessionId]?.origin === 'side' && !it.archived
+                                ? <button type="button" className="archv-name dsm-side-open" title="打开侧聊" onClick={() => runMenu('side', it)}>{title || '未命名侧聊'}</button>
+                                : <span className="archv-name" title={title}>{title || '未命名会话'}</span>}
+                              {!sourceId && branchBadge(it.sessionId)}
                               {emptyBadge(it.sessionId)}
                               {tagChips(it.sessionId)}
                               {kidsBadge(it.sessionId)}
@@ -3562,11 +3615,16 @@ function SessionPanel({ workspacesSvc, close }) {
                                   <ul className="dtl-list">{d.files.map((f, i) => <li key={i}><code>{f.path}</code> <span className="dtl-filetool">({f.tool})</span></li>)}</ul>
                                 </div>
                               )}
-                              {d.lineage && (d.lineage.parentSessionId || (d.lineage.children && d.lineage.children.length > 0) || (d.lineage.subagents && d.lineage.subagents.length > 0)) && (
+                              {d.lineage && (d.lineage.parentSessionId || d.lineage.sidechats?.length || (d.lineage.children && d.lineage.children.length > 0) || (d.lineage.subagents && d.lineage.subagents.length > 0)) && (
                                 <div className="dtl-sec"><div className="dtl-sec-t">血缘</div>
                                   <div className="dtl-paths">
                                     {d.lineage.parentSessionId && <div>父会话: <code>{d.lineage.parentSessionId}</code></div>}
                                     {d.lineage.children && d.lineage.children.length > 0 && <div>子会话 ({d.lineage.children.length}): <code>{d.lineage.children.join(', ')}</code></div>}
+                                    {d.lineage.sidechats?.length > 0 && <div>侧聊 ({d.lineage.sidechats.length}) {d.lineage.sidechats.map(id => <button type="button" className="archv-btn" key={id} onClick={() => {
+                                      const item = sessionsById.get(id)
+                                      if (item?.archived) { resetFilters(); selectView('side'); setQuery(id); return }
+                                      runMenu('side', { sessionId: id })
+                                    }}>{sessionsById.get(id)?.title || shortId(id)}</button>)}</div>}
                                     {d.lineage.subagents && d.lineage.subagents.length > 0 && <div>子代理 ({d.lineage.subagents.length}): <code>{d.lineage.subagents.join(', ')}</code></div>}
                                   </div>
                                 </div>
@@ -3596,6 +3654,7 @@ function SessionPanel({ workspacesSvc, close }) {
                       </div>
                     )}
                   </div>
+                  </React.Fragment>
                 )
               })}
               {/* issue #18 第 1 条：父会话不在当前列表（已删除 / 已归档 / 被筛选）

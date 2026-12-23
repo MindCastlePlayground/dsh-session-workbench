@@ -35,7 +35,7 @@ function isUsableSessionId(value) {
 export function createActiveSessionTracker(options = {}) {
   const ttl = Number.isFinite(options.ttlMs) ? Number(options.ttlMs) : DEFAULT_ACTIVE_TTL_MS
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
-  /** @type {Map<string, {id: string, at: number}>} */
+  /** @type {Map<string, {id: string, sideIds: string[], at: number}>} */
   const reports = new Map()
 
   function trim(at) {
@@ -53,14 +53,15 @@ export function createActiveSessionTracker(options = {}) {
    * @param {string|null} sessionId - null clears this client's slot.
    * @returns {boolean} whether it was accepted.
    */
-  function report(clientId, sessionId, at = now()) {
+  function report(clientId, sessionId, at = now(), sideIds = []) {
     const key = typeof clientId === 'string' && clientId ? clientId.slice(0, 64) : 'default'
     if (sessionId === null || sessionId === undefined || sessionId === '') {
       reports.delete(key)
       return true
     }
     if (!isUsableSessionId(sessionId)) return false
-    reports.set(key, { id: String(sessionId), at })
+    if (!Array.isArray(sideIds) || sideIds.length > 32 || !sideIds.every(isUsableSessionId)) return false
+    reports.set(key, { id: String(sessionId), sideIds: [...sideIds], at })
     trim(at)
     return true
   }
@@ -74,6 +75,7 @@ export function createActiveSessionTracker(options = {}) {
     for (const [key, value] of reports) {
       if (at - value.at > ttl) { reports.delete(key); continue }
       out.add(value.id)
+      for (const id of value.sideIds) out.add(id)
     }
     return out
   }

@@ -166,28 +166,73 @@ function addWait(waits, caller, target) {
   }
 }
 
+function identity(header) {
+  return { origin: header.origin ?? null, parent_session_id: header.parentSession ?? null }
+}
+
+async function deliver(ctx, caller, id, message, directory, signal) {
+  const admit = async () => {
+    signal.throwIfAborted()
+    await findSession(ctx, id, directory, signal)
+    if (archived(ctx, id)) throw failure('SESSION_ARCHIVED', 'Unarchive the session before sending to it.')
+    const found = await ctx.sessionController.resolveAgent(id)
+    signal.throwIfAborted()
+    if ('error' in found) throw found.error
+    assertSession(id, found.agent.session.header, directory)
+    if (archived(ctx, id)) throw failure('SESSION_ARCHIVED', 'Unarchive the session before sending to it.')
+    const input = relay(caller.id, message, senderProject(ctx, caller, directory))
+    found.agent.followup(input)
+    return { session_id: id, message_id: input.id, state: 'queued' }
+  }
+  return ctx.agents.withSessionAdmission?.(id, admit) ?? admit()
+}
+
+export async function sideModel(ctx, provider, model) {
+  if ((provider === undefined) !== (model === undefined)) {
+    throw failure('INVALID_ARGS', 'provider and model must be supplied together.')
+  }
+  if (provider === undefined) return undefined
+  const llm = ctx.get?.('llm') ?? ctx.llm
+  if (!llm?.isModelInCatalog || !llm?.resolveCallConfig) {
+    throw failure('MODEL_UNAVAILABLE', 'The DSH model catalog is unavailable.')
+  }
+  if (!await llm.isModelInCatalog(provider, model)) {
+    throw failure('MODEL_UNAVAILABLE', 'Select a model advertised by the provider catalog.')
+  }
+  const selection = { provider, model }
+  await llm.resolveCallConfig(selection)
+  return selection
+}
+
 export function applyCoordination(ctx) {
   const waits = new Map()
   const hub = createWaitHub(ctx)
 
   const peer = actionGroup(ctx, 'peer', 'Collaborate with other independent sessions in this workspace or the specified project.')
   peer.add('list',
-    'List peers and your own ID for replies.',
-    { project_id: PROJECT_ID, limit: LIMIT, offset: { type: 'integer', minimum: 0 } }, [],
-    async ({ limit = 20, offset = 0, project_id: project }, caller, signal) => {
+    'List peers and your own ID for replies. Filter side conversations by their main session with parent_session_id.',
+    { project_id: PROJECT_ID, parent_session_id: SESSION_ID, limit: LIMIT, offset: { type: 'integer', minimum: 0 } }, [],
+    async ({ limit = 20, offset = 0, project_id: project, parent_session_id: parent }, caller, signal) => {
       const directory = await scopeDirectory(ctx, caller, project, signal)
+      if (parent !== undefined) {
+        const header = await findSession(ctx, parent, directory, signal)
+        if (header.origin === 'side') throw failure('SESSION_SCOPE', 'Select a main session as the side conversation parent.')
+      }
       const records = await ctx.sessionQuery.filterSessions([{ kind: 'cwd', values: [directory] }], signal)
       signal.throwIfAborted()
-      const eligible = records.filter(({ header }) => header.id !== caller.id && matchesDirectory(header, directory) && !archived(ctx, header.id))
+      const eligible = records.filter(({ header }) => header.id !== caller.id && matchesDirectory(header, directory) && !archived(ctx, header.id)
+        && (parent === undefined || (header.origin === 'side' && header.parentSession === parent)))
       const page = eligible.slice(offset, offset + limit)
-      const sessions = page.map(({ header }) => ({
-        session_id: header.id,
-        created_at: header.createdAt,
-        state: state(ctx, header.id),
-        title: sessionTitle(ctx.sessions.get(header.id)?.snapshotEvents() ?? []),
+      const sessions = await Promise.all(page.map(async ({ header }) => {
+        const live = ctx.sessions.get(header.id)
+        const title = live ? sessionTitle(live.snapshotEvents())
+          : (await ctx.sessionQuery.readTitle?.(header.id, signal))?.title ?? null
+        return { session_id: header.id, ...identity(header), created_at: header.createdAt, state: state(ctx, header.id), title }
       }))
       return {
         self_session_id: caller.id,
+        self_origin: caller.origin ?? null,
+        self_parent_session_id: caller.parentSession ?? null,
         sessions,
         next_offset: offset + page.length < eligible.length ? offset + page.length : null,
       }
@@ -198,21 +243,32 @@ export function applyCoordination(ctx) {
     { session_id: SESSION_ID, message: MESSAGE, project_id: PROJECT_ID },
     ['session_id', 'message'],
     async ({ session_id: id, message, project_id: project }, caller, signal) => {
-      const admit = async () => {
-        signal.throwIfAborted()
-        const directory = await peerDirectory(ctx, caller, id, project, signal)
-        await findSession(ctx, id, directory, signal)
-        if (archived(ctx, id)) throw failure('SESSION_ARCHIVED', 'Unarchive the session before sending to it.')
-        const found = await ctx.sessionController.resolveAgent(id)
-        signal.throwIfAborted()
-        if ('error' in found) throw found.error
-        assertSession(id, found.agent.session.header, directory)
-        if (archived(ctx, id)) throw failure('SESSION_ARCHIVED', 'Unarchive the session before sending to it.')
-        const input = relay(caller.id, message, senderProject(ctx, caller, directory))
-        found.agent.followup(input)
-        return { session_id: id, message_id: input.id, state: 'queued' }
+      const directory = await peerDirectory(ctx, caller, id, project, signal)
+      return deliver(ctx, caller, id, message, directory, signal)
+    })
+
+  peer.add('side_create',
+    'Fork a side conversation from your current main session using the official SideChat plugin. Optional provider and model must be supplied together. A message queues the first turn; empty side conversations remain discoverable with list and parent_session_id.',
+    { title_prefix: { type: 'string', minLength: 1, maxLength: 100 }, provider: { type: 'string', minLength: 1, maxLength: 200 }, model: { type: 'string', minLength: 1, maxLength: 200 }, message: MESSAGE }, [],
+    async ({ title_prefix: titlePrefix, provider, model, message }, caller, signal) => {
+      if (caller.origin === 'side' || caller.origin === 'subagent') {
+        throw failure('SESSION_SCOPE', 'Create side conversations from a main session, never from a side conversation or subagent.')
       }
-      return ctx.agents.withSessionAdmission?.(id, admit) ?? admit()
+      const sidechat = ctx.get?.('sidechat')
+      if (typeof sidechat?.fork !== 'function') {
+        throw failure('SIDECHAT_UNAVAILABLE', 'Enable the official DSH SideChat plugin to create side conversations.')
+      }
+      const selection = await sideModel(ctx, provider, model)
+      signal.throwIfAborted()
+      const { sessionId: id } = await sidechat.fork({ sessionId: caller.id, ...(titlePrefix !== undefined && { titlePrefix }) })
+      if (selection) {
+        const found = await ctx.sessionController.resolveAgent(id)
+        if ('error' in found) throw found.error
+        assertSession(id, found.agent.session.header, caller.cwd)
+        found.agent.model.select(selection)
+      }
+      const receipt = message === undefined ? {} : await deliver(ctx, caller, id, message, caller.cwd, signal)
+      return { session_id: id, origin: 'side', parent_session_id: caller.id, ...receipt }
     })
 
   peer.add('history',
@@ -234,10 +290,12 @@ export function applyCoordination(ctx) {
     { session_id: SESSION_ID, project_id: PROJECT_ID }, ['session_id'],
     async ({ session_id: id, project_id: project }, caller, signal) => {
       const directory = await peerDirectory(ctx, caller, id, project, signal)
+      const header = await findSession(ctx, id, directory, signal)
       const { events, inherited } = await observe(ctx, directory, id, signal)
       const agent = ctx.agents.get(id)
       return {
         session_id: id,
+        ...identity(header),
         state: state(ctx, id),
         pending_messages: agent ? pending(agent).length : null,
         ...recentTurn(events, inherited),

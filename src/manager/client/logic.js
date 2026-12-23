@@ -257,7 +257,7 @@ export function ascBranchTime(a, b) {
 function branchParentOf(id, table) {
   const info = table[id]
   if (!info || typeof info !== 'object') return null
-  if (info.origin === 'subagent') return null
+  if (info.origin === 'subagent' || info.origin === 'side') return null
   const p = info.parentSession ? String(info.parentSession) : null
   if (!p || p === id) return null
   return p
@@ -463,7 +463,7 @@ export function matchWorkspaceFilter(item, workspaceFilter = 'all') {
 // 视图会把面板带进没有 tab 的状态。workspace 只验「非空字符串」——工作区可能
 // 已删，删了也允许恢复（筛选结果为 0 行，用户可理解）；#29 的两个哨兵同样
 // 是非空字符串，因此保存/还原天然支持，无需额外枚举；tag 允许 ''（=全部）。
-const SAVED_VIEWS = ['all', 'active', 'archived', 'starred', 'empty', 'trash']
+const SAVED_VIEWS = ['all', 'active', 'archived', 'starred', 'side', 'empty', 'trash']
 const SAVED_SORTS = ['newest', 'oldest', 'title']
 
 /**
@@ -859,7 +859,7 @@ export function buildForkTreeIndex(lineage, excludedIds) {
   const childrenOf = new Map()
   for (const [rawId, info] of entries) {
     if (!info || typeof info !== 'object') continue
-    if (info.origin === 'subagent') continue
+    if (info.origin === 'subagent' || info.origin === 'side') continue
     const id = String(rawId)
     const parent = info.parentSession ? String(info.parentSession) : ''
     if (!id || !parent || parent === id) continue
@@ -976,7 +976,7 @@ export function planSidebarForkFamilies(lineage, visibleGroups, { excludedIds, p
   const allNodes = new Set()
   for (const [rawId, info] of entries) {
     if (!info || typeof info !== 'object') continue
-    if (info.origin === 'subagent') continue
+    if (info.origin === 'subagent' || info.origin === 'side') continue
     const id = String(rawId)
     const parent = info.parentSession ? String(info.parentSession) : ''
     if (!id || !parent || parent === id) continue

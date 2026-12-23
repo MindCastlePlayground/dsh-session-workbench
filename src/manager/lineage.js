@@ -160,7 +160,7 @@ export function subagentDescendantsOf(headers, rootId, limit = SUBAGENT_CASCADE_
 
 export function classifyLineage(header) {
   if (!header || typeof header !== 'object') return null
-  const origin = header.origin === 'subagent' ? 'subagent' : null
+  const origin = header.origin === 'subagent' || header.origin === 'side' ? header.origin : null
   const parentSession = typeof header.parentSession === 'string' && header.parentSession
     ? header.parentSession
     : null
@@ -365,6 +365,7 @@ export function collectFamilyBranchPoints(sessionId, familySessions, sourceEvent
     const id = String(raw.id)
     byId.set(id, {
       id,
+      ...(raw.origin === 'side' && { origin: 'side' }),
       parentSession: typeof raw.parentSession === 'string' && raw.parentSession ? raw.parentSession : null,
       inheritedEventCount: Number.isSafeInteger(raw.inheritedEventCount) ? raw.inheritedEventCount : null,
       title: typeof raw.title === 'string' ? raw.title : '',
@@ -436,6 +437,7 @@ export function collectFamilyBranchPoints(sessionId, familySessions, sourceEvent
           inheritedEventCount: count,
           child: {
             id: s.id,
+            ...(s.origin === 'side' && { origin: 'side', parentSession: s.parentSession }),
             title: s.title,
             cwd: s.cwd,
             workspaceId: s.workspaceId,
@@ -469,6 +471,7 @@ export function collectFamilyBranchPoints(sessionId, familySessions, sourceEvent
         inheritedEventCount: count,
         child: {
           id: peer.id,
+          ...(peer.origin === 'side' && { origin: 'side', parentSession: peer.parentSession }),
           title: peer.title,
           cwd: peer.cwd,
           workspaceId: peer.workspaceId,

@@ -442,6 +442,7 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
       cwd: typeof raw.cwd === 'string' ? raw.cwd : null,
       workspaceId: raw.workspaceId ?? null,
       createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : null,
+      ...(raw.origin === 'side' && { origin: 'side' }),
       parentSession: typeof raw.parentSession === 'string' && raw.parentSession ? raw.parentSession : null,
       inheritedEventCount: canonicalCut,
       isRunning: raw.isRunning === true,
@@ -452,6 +453,7 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
 
   // Infer immediate parent for native seeded forks that omit `header.parentSession`.
   for (const s of byId.values()) {
+    if (s.origin === 'side') continue
     if (s.parentSession && byId.has(s.parentSession) && s.parentSession !== s.id) continue
     if (!Number.isSafeInteger(s.inheritedEventCount) || s.inheritedEventCount <= 0) continue
     if (!s.events.length) continue
@@ -633,6 +635,7 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
 
     return {
       id: s.id,
+      ...(s.origin === 'side' && { origin: 'side', parentSession: s.parentSession }),
       virtual: s.virtual === true,
       virtualReason: s.virtualReason ?? (s.virtual ? 'deleted-parent' : null),
       missingSessionId: s.missingSessionId ?? null,

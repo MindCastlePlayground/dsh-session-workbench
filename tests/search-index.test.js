@@ -232,9 +232,10 @@ test('content version rebuilds active staged content and preserves deleted snaps
   await makeIndex(0).warm()
   records[1].deleted = true
   stages.length = 0
-  await makeIndex(1).warm()
+  const upgraded = makeIndex(1)
+  const snapshot = await upgraded.snapshot()
+  await upgraded.warm()
   assert.deepEqual(stages, ['core:active', 'extras:active'])
-  const snapshot = await makeIndex(1).snapshot()
   assert.equal((await collect(snapshot.scan(['extras-v1'], false))).length, 1)
   const deleted = await collect(snapshot.scan(['core-v0'], true))
   assert.equal(deleted.length, 1)

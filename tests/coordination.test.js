@@ -57,7 +57,7 @@ function setup({ withEvents = false } = {}) {
   }
   const run = (name, args, from = caller, signal = new AbortController().signal) =>
     tools.get(name === 'wait' ? 'workbench_session_wait' : 'workbench_peer').execute(name === 'wait' ? args : { action: name, ...args }, { agent: from, signal })
-  return { run, emit, caller, target, cold, archived, tools }
+  return { run, emit, caller, target, cold, archived, tools, ctx, records, agents }
 }
 
 function text(text) {
@@ -67,7 +67,7 @@ function text(text) {
 test('lists independent workspace peers and rejects self, children and unrelated directories', async () => {
   const { run, tools } = setup()
   assert.deepEqual([...tools.keys()].sort(), ['workbench_peer', 'workbench_session_wait'])
-  assert.deepEqual(tools.get('workbench_peer').parameters.properties.action.enum, ['list', 'send', 'history', 'status'])
+  assert.deepEqual(tools.get('workbench_peer').parameters.properties.action.enum, ['list', 'send', 'side_create', 'history', 'status'])
   const wait = tools.get('workbench_session_wait')
   assert.equal(Object.hasOwn(wait.parameters.properties, 'action'), false)
   assert.equal(wait.timeoutMs, 125_000)
@@ -99,6 +99,65 @@ test('resumes a cold recipient, queues an attributed message, and rejects archiv
   await assert.rejects(run('send', { session_id: 'target', message: 'blocked' }), { code: 'SESSION_ARCHIVED' })
   assert.equal((await run('status', { session_id: 'target' })).state, 'archived')
   assert.equal(target.inbox.nextTurn.length, 1)
+})
+
+test('creates an official side conversation, selects only its model and relays its first message', async () => {
+  const { run, ctx, records, agents, caller } = setup()
+  const selections = []
+  const forks = []
+  const side = session('side', 'C:/work', 'side')
+  side.header.parentSession = caller.id
+  const sideAgent = agent(side)
+  sideAgent.model = { select: selection => selections.push(selection) }
+  const services = {
+    sidechat: { fork: async request => {
+      forks.push(request)
+      records.push(side)
+      agents.set('side', sideAgent)
+      return { sessionId: 'side' }
+    } },
+    llm: {
+      isModelInCatalog: async (provider, model) => provider === 'p' && model === 'm',
+      resolveCallConfig: async selection => selection,
+    },
+  }
+  ctx.get = name => services[name]
+  const result = await run('side_create', { title_prefix: 'Review', provider: 'p', model: 'm', message: 'inspect' })
+  assert.deepEqual(forks, [{ sessionId: caller.id, titlePrefix: 'Review' }])
+  assert.deepEqual(selections, [{ provider: 'p', model: 'm' }])
+  assert.equal(result.origin, 'side')
+  assert.equal(result.parent_session_id, caller.id)
+  assert.equal(result.message_id, sideAgent.inbox.nextTurn[0].id)
+  assert.equal(sideAgent.inbox.nextTurn[0].source.senderSessionId, caller.id)
+  assert.equal((await run('status', { session_id: 'side' })).parent_session_id, caller.id)
+  assert.deepEqual((await run('list', { parent_session_id: caller.id })).sessions.map(s => s.session_id), ['side'])
+  const sideList = await run('list', {}, sideAgent)
+  assert.equal(sideList.self_origin, 'side')
+  assert.equal(sideList.self_parent_session_id, caller.id)
+  assert.equal((await run('send', { session_id: caller.id, message: 'reply' }, sideAgent)).state, 'queued')
+  assert.equal((await run('wait', { session_id: caller.id, timeout_ms: 1 }, sideAgent)).outcome, 'idle')
+  await assert.rejects(run('side_create', {}, sideAgent), { code: 'SESSION_SCOPE' })
+})
+
+test('empty side conversations remain discoverable; invalid requests do not fork', async () => {
+  const { run, ctx, records, caller } = setup()
+  await assert.rejects(run('side_create', {}), { code: 'SIDECHAT_UNAVAILABLE' })
+  let count = 0
+  const side = session('empty-side', 'C:/work', 'side')
+  side.header.parentSession = caller.id
+  const services = {
+    sidechat: { fork: async () => { count++; records.push(side); return { sessionId: side.header.id } } },
+    llm: { isModelInCatalog: async () => false, resolveCallConfig: async () => {} },
+  }
+  ctx.get = name => services[name]
+  await assert.rejects(run('side_create', { provider: 'p' }), { code: 'INVALID_ARGS' })
+  await assert.rejects(run('side_create', { provider: 'p', model: 'missing' }), { code: 'MODEL_UNAVAILABLE' })
+  await assert.rejects(run('side_create', {}, agent(session('child', 'C:/work', 'subagent'))), { code: 'SESSION_SCOPE' })
+  assert.equal(count, 0)
+  assert.deepEqual(await run('side_create', {}), { session_id: 'empty-side', origin: 'side', parent_session_id: caller.id })
+  const listed = await run('list', { parent_session_id: caller.id })
+  assert.equal(listed.sessions[0].origin, 'side')
+  await assert.rejects(run('list', { parent_session_id: 'empty-side' }), { code: 'SESSION_SCOPE' })
 })
 
 test('pages public text while skipping inherited, runtime context, reasoning and tool records', async () => {

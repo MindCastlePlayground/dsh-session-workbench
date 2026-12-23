@@ -528,7 +528,7 @@ export function partitionMessageRows(rows, { visibleLimit = LIMITS.INITIAL_PAGE_
       drafting: drafting.length,
       running: running.length,
       waiting: waiting.length,
-      unread: finishedUnread.length,
+      unread: finishedUnread.filter(row => row.unread).length,
       finished: finishedUnread.length + finishedRead.length,
       finishedUnread: finishedUnread.length,
       finishedRead: finishedRead.length,
@@ -565,6 +565,7 @@ function renderMessageRow({ row, session, status, currentId, now, onSelectSessio
     : extractNativeSummary(row, session, title)
 
   const badges = []
+  if (row.origin === 'side') badges.push({ cls: CLS.TAG_BG, text: '侧聊' })
   if (row.waiting) {
     const effectiveStatus = row.waitingSubagent && row.subagentPendingInteraction
       ? { pendingInteraction: row.subagentPendingInteraction }

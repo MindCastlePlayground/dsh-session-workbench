@@ -13,6 +13,7 @@
  *   the explicit session-level disclosure in `conversation.session.header.utilities`.
  */
 
+import { openSidechat } from '../../sidechat/navigation.js'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   branchPointKey,
@@ -311,7 +312,8 @@ export function installBranchPointsIntegration(ctx, {
   const labelForChild = (child) => {
     if (!child) return ''
     const auth = typeof getAuthoritativeTitle === 'function' ? getAuthoritativeTitle(String(child.id)) : null
-    return String(child.title || auth || '').trim() || shortId(child.id) || String(child.id)
+    const title = String(child.title || auth || '').trim() || shortId(child.id) || String(child.id)
+    return child.origin === 'side' ? '侧聊 · ' + title : title
   }
 
   const crossProjectLabel = (child, sourceCwd) => {
@@ -345,6 +347,10 @@ export function installBranchPointsIntegration(ctx, {
   const handleOpenChild = async (child, parentSessionId, point = null) => {
     if (!child || !child.id) return
     const targetId = String(child.id)
+    if (openSidechat(ctx, targetId, child, point?.treeTurn ? point : null)) {
+      store.pendingJump = null
+      return
+    }
     const hasAnchor = Boolean(
       point && (
         Number.isSafeInteger(point.atSeq) ||

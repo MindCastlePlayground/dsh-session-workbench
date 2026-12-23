@@ -189,7 +189,7 @@ async function handleRequest(ctx, index, recent, filters, search, req, res) {
       return
     }
     if (payload.action === 'sidebar') {
-      const value = await sidebarSearch(ctx.get('sessionQuery'), index, payload.query)
+      const value = await sidebarSearch(ctx.get('sessionQuery'), index, payload.query, ctx.get('workspaceRegistry')?.archivedSessionIds)
       sendJson(res, 200, { ok: true, value })
       return
     }
@@ -239,24 +239,27 @@ async function handleRequest(ctx, index, recent, filters, search, req, res) {
 
 // This route is used only by the owner UI after the native session/search call.
 // Intersect with the current host catalog, even for retained or stale DB rows.
-async function sidebarSearch(query, index, raw) {
+async function sidebarSearch(query, index, raw, archivedSessionIds = []) {
   const input = typeof raw === 'string' ? raw.trim() : ''
   if (!input || input.length > 500) return { items: [], hasMore: false }
   const term = input.toLowerCase()
+  const archived = new Set(archivedSessionIds ?? [])
   const visible = new Set((await query.listSessions())
-    .filter(({ header }) => header.cwd !== undefined && header.origin !== 'side' && header.origin !== 'subagent')
+    .filter(({ header }) => !archived.has(header.id) && header.origin !== 'subagent' && (header.cwd !== undefined || header.origin === 'side'))
     .map(({ header }) => header.id))
   await refreshIndex(index)
   const snapshot = await index.snapshot()
   const items = []
   for await (const entry of snapshot.scan([term], false)) {
-    if (!entry || !visible.has(entry.id)) continue
+    if (!entry || !visible.has(entry.id) || entry.deleted) continue
+    if (entry.origin === 'side' && !visible.has(entry.parentSession)) continue
     for (const question of entry.questions) {
       const match = [...question.parts, ...question.paragraphs].find(row =>
         row.surface === 'current' && (!row.kind || row.kind === 'text') && row.text.toLowerCase().includes(term))
       if (!match) continue
       if (items.length === DEFAULT_RESULT_SESSIONS) return { items, hasMore: true }
-      items.push({ sessionId: entry.id, snippet: snippetOf(match.text, [term], SNIPPET_CHARS) })
+      items.push({ sessionId: entry.id, ...(entry.origin === 'side' ? { origin: 'side', parentSession: entry.parentSession } : {}),
+        deleted: entry.deleted, snippet: snippetOf(match.text, [term], SNIPPET_CHARS) })
       break
     }
   }
@@ -715,8 +718,20 @@ function createFilterStore(directory) {
 // #region Corpus index --------------------------------------------------------
 
 function createIndex(ctx, directory, deletedSessionIds) {
+  async function readLog(header, liveEvents) {
+    if (liveEvents !== undefined) {
+      const session = ctx.get('sessions')?.get?.(header.id)
+      return { events: liveEvents, inheritedEventCount: session?.inheritedEventCount ?? 0 }
+    }
+    return ctx.get('sessionQuery').readSession(header.id)
+  }
+
+  function ownedEvents(header, log) {
+    return header.origin === 'side' ? log.events.slice(log.inheritedEventCount ?? 0) : log.events
+  }
+
   return createDiskIndex({
-    contentVersion: 1,
+    contentVersion: 2,
     filename: path.join(directory, 'sessions-v1.sqlite'),
     async catalog() {
       const persistence = ctx.get('sessionPersistence')
@@ -739,38 +754,35 @@ function createIndex(ctx, directory, deletedSessionIds) {
       return ctx.get('sessions')?.get?.(id)?.snapshotEvents?.()
     },
     async read(record, events) {
-      const query = ctx.get('sessionQuery')
       const { header } = record
-      const log = events ?? (await query.readSession(header.id)).events
-      return parseSession(header.id, header, log)
+      const log = await readLog(header, events)
+      return parseSession(header.id, header, ownedEvents(header, log))
     },
     async readStage(record, events, stage, baseEntry, cachedExtras, options) {
       const query = ctx.get('sessionQuery')
       const { header } = record
+      if (stage === 'extras' && baseEntry && cachedExtras) {
+        return { entry: mergeExtrasIntoEntry(baseEntry, cachedExtras) }
+      }
+      const log = await readLog(header, events)
+      const own = ownedEvents(header, log)
       if (stage === 'core') {
-        const log = events ?? (await query.readSession(header.id)).events
-        return parseSessionCoreAndExtras(header.id, header, log, await surfaceMap(query, header.id, log))
+        return parseSessionCoreAndExtras(header.id, header, own, await surfaceMap(query, header.id, log.events))
       }
       if (stage === 'extras') {
-        if (baseEntry && cachedExtras) {
-          return { entry: mergeExtrasIntoEntry(baseEntry, cachedExtras) }
-        }
-        const log = events ?? (await query.readSession(header.id)).events
-        const { entry, extras } = parseSessionCoreAndExtras(header.id, header, log, await surfaceMap(query, header.id, log))
+        const { entry, extras } = parseSessionCoreAndExtras(header.id, header, own, await surfaceMap(query, header.id, log.events))
         return { entry: mergeExtrasIntoEntry(baseEntry ?? entry, extras) }
       }
       if (stage === 'tools') {
-        const log = events ?? (await query.readSession(header.id)).events
-        const surfaces = await surfaceMap(query, header.id, log)
-        const toolRows = parseSessionTools(log, surfaces, options)
+        const surfaces = await surfaceMap(query, header.id, log.events)
+        const toolRows = parseSessionTools(own, surfaces, options, header.origin)
         if (baseEntry) {
           return { entry: mergeToolsIntoEntry(baseEntry, toolRows) }
         }
-        const core = parseSessionCoreAndExtras(header.id, header, log, surfaces)
+        const core = parseSessionCoreAndExtras(header.id, header, own, surfaces)
         return { entry: mergeToolsIntoEntry(mergeExtrasIntoEntry(core.entry, core.extras), toolRows) }
       }
-      const log = events ?? (await query.readSession(header.id)).events
-      return { entry: parseSession(header.id, header, log) }
+      return { entry: parseSession(header.id, header, own) }
     },
     reportError(id, error) {
       ctx.logger?.warn?.('conversation-search: session ' + id + ': ' + messageOf(error))
@@ -863,7 +875,7 @@ function parseSessionCoreAndExtras(id, header, events, surfaces = new Map()) {
     }
 
     if (type === 'user/message') {
-      const part = readQuestion(event)
+      const part = readQuestion(event, header.origin)
       if (part === null) continue
       let question
       if (hasTurnBoundary && currentTurn !== null) {
@@ -957,6 +969,7 @@ function parseSessionCoreAndExtras(id, header, events, surfaces = new Map()) {
   return {
     entry: {
       id,
+      ...(header?.origin === 'side' ? { origin: 'side', parentSession: header.parentSession } : {}),
       cwd: header !== null && header !== undefined && typeof header.cwd === 'string' ? header.cwd : '',
       createdAt: header !== null && header !== undefined && typeof header.createdAt === 'number' ? header.createdAt : 0,
       title,
@@ -1023,7 +1036,7 @@ function mergeExtrasIntoEntry(baseEntry, extras) {
   return entry
 }
 
-function parseSessionTools(events, surfaces = new Map(), { includeTools = true, includeOutputs = false } = {}) {
+function parseSessionTools(events, surfaces = new Map(), { includeTools = true, includeOutputs = false } = {}, origin) {
   const rows = []
   const hasTurnBoundary = events.some(
     (event) => event !== null && typeof event === 'object' && event.type === 'turn/start',
@@ -1047,7 +1060,7 @@ function parseSessionTools(events, surfaces = new Map(), { includeTools = true, 
       continue
     }
     if (type === 'user/message') {
-      if (readQuestion(event) === null) continue
+      if (readQuestion(event, origin) === null) continue
       if (!hasTurnBoundary || currentTurn === null) ordinal += 1
       if (typeof event.seq === 'number') currentSeq = event.seq
       if (typeof event.time === 'number') currentTime = event.time
@@ -1159,17 +1172,17 @@ function mergeToolsIntoEntry(baseEntry, toolRows) {
 function parseSession(id, header, events) {
   const { entry, extras } = parseSessionCoreAndExtras(id, header, events)
   const withExtras = mergeExtrasIntoEntry(entry, extras)
-  const toolRows = parseSessionTools(events)
+  const toolRows = parseSessionTools(events, undefined, undefined, header.origin)
   return mergeToolsIntoEntry(withExtras, toolRows)
 }
 
 /** One human question, or null for injected context and non-text inputs. */
-function readQuestion(event) {
+function readQuestion(event, origin) {
   const data = event.data !== null && typeof event.data === 'object' ? event.data : undefined
   if (data === undefined) return null
   const source = data.source
   if (source !== null && source !== undefined && typeof source === 'object' && typeof source.kind === 'string') {
-    if (source.kind !== 'user' && source.kind !== 'steering') return null
+    if (source.kind !== 'user' && source.kind !== 'steering' && !(origin === 'side' && source.kind === 'agent-message')) return null
   }
   if (!Array.isArray(data.content)) return null
   const text = textOfBlocks(data.content)
@@ -1558,13 +1571,15 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
   let limited = 0
   let truncated = false
   const hasTurnScope = Boolean(spec.question || spec.paragraph || spec.file || spec.error || spec.summary || spec.output)
-  const filterOnlyQuery = parsed.clauses.length === 0 && (parsed.workspaceTerms.length > 0 || parsed.negWorkspaceTerms.length > 0 || parsed.since !== '' || parsed.until !== '')
+  const filterOnlyQuery = parsed.clauses.length === 0 && (parsed.workspaceTerms.length > 0 || parsed.negWorkspaceTerms.length > 0 || parsed.since !== '' || parsed.until !== '' || parsed.side !== null)
 
   if (!parsed.empty) {
     for await (const entry of corpus) {
       if (!entry) { unreadable++; continue }
       if ((workspace || filters.workspacePath === null) && normalizeWorkspacePath(entry.cwd) !== workspace) continue
       if (!matchesWorkspaceTerms(entry.cwd, parsed)) continue
+      if (parsed.side !== null && (entry.origin === 'side') !== parsed.side) continue
+      if (parsed.side === true && entry.questions.length === 0) continue
       indexed++
       if (entry.limited) limited++
       const titleMatched = Boolean(spec.session && (filterOnlyQuery ? true : matchesTextForField(entry.title, parsed, 'title')))
@@ -1672,6 +1687,7 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
       page.push({
         id: entry.id,
         deleted: entry.deleted,
+        ...(entry.origin === 'side' ? { origin: 'side', parentSession: entry.parentSession } : {}),
         title: entry.title,
         displayTitle: entry.displayTitle === '' ? entry.title : entry.displayTitle,
         cwd: entry.cwd,

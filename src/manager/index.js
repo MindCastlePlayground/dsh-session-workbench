@@ -45,6 +45,9 @@ const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? __BUILD_STAMP__ : '
 
 
 export const name = 'dsh-sessions-manager'
+import { sideMessages } from '../sidechat/history.js'
+import { sideModel } from '../coordination/index.js'
+
 export const inject = ['webServer', 'workspaceRegistry', 'sessionPersistence', 'sessionQuery', 'storageDomain']
 
 const MAX_TITLE = 80
@@ -2296,9 +2299,14 @@ export function apply(ctx) {
 
     if (live !== void 0) {
       meta = (live && live.header) || null
-      try { (Array.isArray(live.events) ? [...live.events] : []).forEach(absorb) } catch (e) { /* empty */ }
+      const events = live.snapshotEvents?.() ?? live.events ?? []
+      const cut = meta?.origin === 'side' ? live.inheritedEventCount ?? 0 : 0
+      for (let i = cut; i < events.length; i++) absorb(events[i])
     } else {
-      const summary = await persistence.inspectSession(sid, { signal, onEvents: (batch) => { for (const ev of batch) absorb(ev) } })
+      const summary = await persistence.inspectSession(sid, { signal, onEvents: (batch, { handle } = {}) => {
+        const cut = handle?.header?.origin === 'side' ? handle.inheritedEventCount : 0
+        for (const ev of batch) if (!(ev.seq < cut)) absorb(ev)
+      } })
       if (!summary || !summary.meta) throw new Error('找不到该会话的记录（会话不存在）')
       meta = summary.meta
     }
@@ -2339,12 +2347,15 @@ export function apply(ctx) {
     }
     const childrenSet = new Set()
     const subagentSet = new Set()
+    const sideSet = new Set()
     try {
       if (typeof sp.list === 'function') {
         for (const entry of await persistence.listEntries()) {
           const h = entry.header
           if (String(h.parentSession) !== String(sid)) continue
-          if (h.origin === 'subagent') subagentSet.add(h.id); else childrenSet.add(h.id)
+          if (h.origin === 'subagent') subagentSet.add(h.id)
+          else if (h.origin === 'side') sideSet.add(h.id)
+          else childrenSet.add(h.id)
         }
       }
     } catch (e) { /* best-effort */ }
@@ -2352,10 +2363,14 @@ export function apply(ctx) {
       try {
         sessions.list().forEach((s) => {
           if (String(s.header.parentSession) !== String(sid)) return
-          if (s.header.origin === 'subagent') subagentSet.add(s.id); else childrenSet.add(s.id)
+          if (s.header.origin === 'subagent') subagentSet.add(s.id)
+          else if (s.header.origin === 'side') sideSet.add(s.id)
+          else childrenSet.add(s.id)
         })
       } catch (e) { /* best-effort */ }
     }
+    if (sideSet.size) lineage.sidechats = [...sideSet]
+    if (meta?.origin === 'side') lineage.origin = 'side'
     lineage.children = [...childrenSet]
     lineage.subagents = [...subagentSet]
     return {
@@ -2645,6 +2660,7 @@ export function apply(ctx) {
         const base = {
           id,
           parentSession,
+          ...(header.origin === 'side' && { origin: 'side' }),
           title,
           cwd,
           workspaceId: workspaces.get(cwd) ?? null,
@@ -3030,6 +3046,7 @@ export function apply(ctx) {
           workspaceId: workspaces.get(cwd) ?? null,
           createdAt: Number.isFinite(header.createdAt) ? header.createdAt : null,
           parentSession,
+          ...(header.origin === 'side' && { origin: 'side' }),
           inheritedEventCount: summary.inheritedEventCount,
           isRunning: liveRunningSet.has(id),
           turns: summary.turns,
@@ -3147,7 +3164,7 @@ export function apply(ctx) {
     // 活跃会话心跳（客户端 → host）。0.1.7+ 起 host 无从得知 UI 当前选中了哪个
     // 会话（见 src/active-session.js），只能由客户端上报；host 只在心跳新鲜期内
     // 采信，用它拦住「移动正在看的会话」和「自动归档正在看的会话」。
-    // body: { clientId, sessionId|null }。sessionId 为空 = 该客户端当前无活跃会话。
+    // body: { clientId, sessionId|null, sideSessionIds? }。sessionId 为空 = 该客户端当前无活跃会话。
     disposers.push(registerRoute({
       kind: 'exact',
       path: '/archived-sessions/active-session',
@@ -3155,7 +3172,7 @@ export function apply(ctx) {
         const body = await readJsonBody(req)
         const clientId = body && typeof body.clientId === 'string' ? body.clientId : 'default'
         const sid = body && typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : null
-        const accepted = activeTracker.report(clientId, sid)
+        const accepted = activeTracker.report(clientId, sid, undefined, body?.sideSessionIds)
         json(res, {
           ok: accepted,
           activeSessionIds: [...activeTracker.activeIds()],
@@ -3989,6 +4006,38 @@ export function apply(ctx) {
           json(res, { items: await listWorkspaces() })
         } catch (e) {
           json(res, { error: String((e && e.message) || e) }, 500)
+        }
+      },
+    }))
+
+    disposers.push(registerRoute({
+      kind: 'exact',
+      path: '/archived-sessions/sidechat',
+      handler: async (req, res) => {
+        try {
+          if (req.method !== 'POST') return json(res, { error: '请使用 POST 请求' }, 405)
+          const body = await readJsonBody(req)
+          const sid = requireSessionId(body?.sessionId)
+          const live = ctx.get('sessions')?.get(sid)
+          const log = live ? null : await sq.readSession(sid)
+          const header = live?.header ?? log?.session
+          if (header?.origin !== 'side') return json(res, { error: '请选择侧边对话' }, 400)
+          if (body.action === 'model') {
+            if (typeof body.model !== 'string' || typeof body.provider !== 'string' || !body.model || !body.provider) {
+              return json(res, { error: '请选择模型' }, 400)
+            }
+            const selection = await sideModel(ctx, body.provider, body.model)
+            const result = await ctx.get('sessionController').resolveAgent(sid)
+            if ('error' in result) throw result.error
+            if (result.agent.session.header.origin !== 'side') return json(res, { error: '请选择侧边对话' }, 400)
+            result.agent.model.select(selection)
+            return json(res, { selected: selection })
+          }
+          if (body.action !== 'messages') return json(res, { error: '未知操作' }, 400)
+          json(res, sideMessages(live ? live.snapshotEvents() : log.events,
+            live ? live.inheritedEventCount : log.inheritedEventCount, body.before ?? Infinity))
+        } catch (error) {
+          json(res, { error: String(error.message || error) }, errorStatus(error))
         }
       },
     }))

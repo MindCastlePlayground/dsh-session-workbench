@@ -157,6 +157,13 @@ test('timestamps projection tracks user prompt, reply finish, and pending reques
   assert.deepEqual(wireView, state.view)
 })
 
+test('failed side chats stay visible without adding an unread count', () => {
+  const failed = { id: 'side', origin: 'side', failed: true, unread: false }
+  const result = partitionMessageRows([failed], { readCollapsed: true })
+  assert.deepEqual(result.slices.finishedUnread, [failed])
+  assert.equal(result.totals.unread, 0)
+})
+
 test('projectActivity groups into running, waiting, and completed (unread first) sorted by group-specific timestamps', () => {
   const items = [
     { workspaceId: 'ws-a', title: 'Workspace A', sessionIds: ['r-old', 'r-new', 'w-early', 'w-late', 'f-unread-old', 'f-unread-new', 'f-read-new', 'f-read-old'] },

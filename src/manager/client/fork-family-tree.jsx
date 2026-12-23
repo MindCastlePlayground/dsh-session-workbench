@@ -1856,7 +1856,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
                 const isSel = selected?.kind === 'branch' && selected.id === item.node.id
                 const opKind = pendingOps[item.node.id]
                 const metaParts = [
-                  item.node.forkTurn ? `自 T${item.node.forkTurn}` : '根会话',
+                  item.node.forkTurn ? `自 T${item.node.forkTurn}` : item.node.origin === 'side' ? '来源轮次未知' : '根会话',
                   `+${item.node.ownTurns.length} 轮`,
                   `共 ${item.node.totalTurnCount} 轮`,
                 ]
@@ -1874,6 +1874,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
                       }}
                     >
                       <span className="dswb-fft-branch-top">
+                        {item.node.origin === 'side' && <span className="dswb-fft-branch-idx">侧聊</span>}
                         {item.siblingCount > 1 && (
                           <span className="dswb-fft-branch-idx">#{item.siblingIndex}</span>
                         )}

@@ -1,3 +1,4 @@
+import { applySideTools } from './sidechat/client.jsx'
 import { applyCompactionClient } from './compaction/client.jsx'
 import React from 'react'
 import { apply as applyManager, inject as managerServices } from './manager/client/index.jsx'
@@ -16,6 +17,7 @@ export const inject = [...new Set([...managerServices, ...search.inject, ...work
 export function apply(ctx) {
   applyPerfClient(ctx)
   applyManager(ctx)
+  ctx.inject(['sessions', 'slots', 'remote', 'remote.models', 'conversation', 'uiWorkspace', 'sidebarRight', 'workspaces'], applySideTools)
   search.apply(ctx)
   applyWorkspaceStatus(ctx)
   applyMessageEdit(ctx)

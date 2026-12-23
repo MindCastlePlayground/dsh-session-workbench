@@ -55,6 +55,8 @@ function stableHeader(header) {
     String(header.id ?? ''),
     typeof header.cwd === 'string' ? header.cwd : '',
     typeof header.createdAt === 'number' && Number.isFinite(header.createdAt) ? header.createdAt : 0,
+    typeof header.origin === 'string' ? header.origin : '',
+    typeof header.parentSession === 'string' ? header.parentSession : '',
   ]
 }
 
@@ -174,6 +176,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
   let inspected = false
   let readable = false
   let coreReady = false
+  let needsContentRefresh = false
   let ready
   const liveStamps = new Map()
   const liveRevisionKey = (record, events) => {
@@ -241,6 +244,8 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
         dbBytes = usage(db)
         size = db.prepare('SELECT count(*) AS count FROM sessions').get().count
         revision = db.prepare("SELECT value FROM metadata WHERE key='revision'").get()?.value || 0
+        const storedVersion = db.prepare("SELECT value FROM metadata WHERE key='content_version'").get()?.value ?? 0
+        needsContentRefresh = contentVersion !== 0 && storedVersion !== contentVersion
         blockedAt = db.prepare("SELECT value FROM metadata WHERE key='limited_capacity'").get()?.value || 0
         readable = true
         if (revision > 0) {
@@ -340,12 +345,14 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
         db.prepare('SELECT id, signature, stage FROM sessions').all().map(row => [row.id, { signature: row.signature, stage: Number(row.stage) || 0 }]),
       )
       const existingRev = Number(db.prepare("SELECT value FROM metadata WHERE key='revision'").get()?.value || 0)
+      const storedVersion = Number(db.prepare("SELECT value FROM metadata WHERE key='content_version'").get()?.value || 0)
+      needsContentRefresh = contentVersion !== 0 && storedVersion !== contentVersion
       if (existingRev > 0) {
         if (revision === 0) revision = existingRev
         size = previous.size
         blockedAt = Number(db.prepare("SELECT value FROM metadata WHERE key='limited_capacity'").get()?.value || 0)
-        coreReady = true
-        markCoreReady()
+        coreReady = !needsContentRefresh
+        if (coreReady) markCoreReady()
       }
       const getPayload = db.prepare('SELECT payload FROM sessions WHERE id=?')
       const put = db.prepare([
@@ -660,6 +667,10 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
           bumpMetadata(unreadable, full)
         }
         coreReady = true
+        if (!full) {
+          db.prepare("INSERT INTO metadata VALUES ('content_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(contentVersion)
+          needsContentRefresh = false
+        }
         stages.core = {
           status: full ? 'error' : 'done',
           active: false,
@@ -998,6 +1009,10 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
     async snapshot({ partial = false } = {}) {
       if (saving) await saving
       await inspect()
+      if (needsContentRefresh) {
+        if (!building) this.start()
+        await (coreBuilding ?? building)
+      }
       if ((building && !coreReady) || revision === 0) {
         try {
           const pending = building ?? this.warm()

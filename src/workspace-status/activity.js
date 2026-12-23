@@ -140,6 +140,7 @@ export function projectActivity(items, byId, statuses, archivedIds, liveTimestam
   const bgJobsMap = draftOptions && draftOptions.bgJobsMap instanceof Map ? draftOptions.bgJobsMap : null
 
   const workspaceOf = new Map()
+  const families = new Map()
   for (const ws of Array.isArray(items) ? items : []) {
     if (!ws || typeof ws !== 'object') continue
     for (const id of ws.sessionIds ?? []) workspaceOf.set(id, ws)
@@ -147,7 +148,9 @@ export function projectActivity(items, byId, statuses, archivedIds, liveTimestam
 
   for (const [id, session] of Object.entries(byId)) {
     if (!session || session.origin === 'subagent' || archived.has(id)) continue
-    const workspace = workspaceOf.get(id)
+    const side = session.origin === 'side'
+    const owner = side && byId[session.parentId] && !archived.has(session.parentId) ? session.parentId : id
+    const workspace = workspaceOf.get(owner) ?? workspaceOf.get(id)
     const status = statusMap.get(id)
     const timestamps = session.projectionValues?.[TIMESTAMPS_PROJECTION_KEY]
     const selfRunning = isRunning(id, session)
@@ -163,28 +166,21 @@ export function projectActivity(items, byId, statuses, archivedIds, liveTimestam
     const waiting = waitingSelf || waitingSubagent
     const backgroundWaiting = !selfRunning && !waiting && (subagentRunningCount > 0 || bgJobCount > 0)
     // DSH uses the same reminder for unread completions and explicit unread marks.
-    const unread = status?.completionUnread === true
+    const unread = !side && status?.completionUnread === true
     // Detect failures from both DSH's live unread flag AND our durable projection
     // so reverse-proxy SSE errors and already-viewed failures stay visible.
     const failed = !running && (status?.completionFailed === true || timestamps?.lastTurnFailed === true)
     const errorText = failed && typeof timestamps?.lastErrorText === 'string' ? timestamps.lastErrorText : null
 
-    if (running || waiting || unread) {
-      const key = workspace?.workspaceId ?? ''
-      const count = counts.get(key) ?? { running: 0, unread: 0, waiting: 0 }
-      count.running += Number(running && !waiting)
-      count.unread += Number(unread)
-      count.waiting += Number(waiting)
-      counts.set(key, count)
-    }
-
-    if (selfRunning || backgroundWaiting || failed) {
-      const key = workspace?.workspaceId ?? ''
-      const extra = workspaceExtras.get(key) ?? { selfRunning: 0, bgWaiting: 0, failed: 0 }
-      extra.selfRunning += Number(selfRunning && !waiting)
-      extra.bgWaiting += Number(backgroundWaiting)
-      extra.failed += Number(failed)
-      workspaceExtras.set(key, extra)
+    if (running || waiting || unread || failed) {
+      const family = families.get(owner) ?? { key: workspace?.workspaceId ?? '' }
+      family.running ||= running
+      family.waiting ||= waiting
+      family.unread ||= unread
+      family.selfRunning ||= selfRunning
+      family.backgroundWaiting ||= backgroundWaiting
+      family.failed ||= failed
+      families.set(owner, family)
     }
 
     if (session.blank) continue
@@ -207,6 +203,7 @@ export function projectActivity(items, byId, statuses, archivedIds, liveTimestam
 
     rows.push({
       id,
+      ...(side && { origin: 'side', parentSession: session.parentId }),
       title: session.displayTitle || session.title || id,
       workspaceTitle: workspace?.title ?? '',
       updatedAt,
@@ -226,6 +223,24 @@ export function projectActivity(items, byId, statuses, archivedIds, liveTimestam
       failed,
       errorText,
     })
+  }
+
+  // Side chats stay individually actionable. Workspace badges count each family once.
+  for (const { key, running, waiting, unread, selfRunning, backgroundWaiting, failed } of families.values()) {
+    if (running || waiting || unread) {
+      const count = counts.get(key) ?? { running: 0, unread: 0, waiting: 0 }
+      count.running += Number(running && !waiting)
+      count.unread += Number(unread)
+      count.waiting += Number(waiting)
+      counts.set(key, count)
+    }
+    if (selfRunning || backgroundWaiting || failed) {
+      const extra = workspaceExtras.get(key) ?? { selfRunning: 0, bgWaiting: 0, failed: 0 }
+      extra.selfRunning += Number(selfRunning && !waiting)
+      extra.bgWaiting += Number(backgroundWaiting && !selfRunning && !waiting)
+      extra.failed += Number(failed)
+      workspaceExtras.set(key, extra)
+    }
   }
 
   rows.sort((a, b) => (

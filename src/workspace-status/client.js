@@ -1,4 +1,5 @@
 // Adapted from Stijnus/dsh-workspace-status v0.3.2 (c3ca1a0). See LICENSE.
+import { openSidechat } from '../sidechat/navigation.js'
 import React from 'react'
 import { createPortal } from 'react-dom'
 import { measureClientPerf } from '../perf/client.js'
@@ -100,7 +101,7 @@ function deriveActivity(items, byId, statuses, archivedSessionIds, now, watch) {
   for (const sessionId of Object.keys(sessions).sort()) {
     const row = sessions[sessionId]
     if (row === null || row === undefined) continue
-    if (row.origin === 'subagent') continue
+    if (row.origin === 'subagent' || row.origin === 'side') continue
     if (archived.has(sessionId)) {
       forget(watch, sessionId)
       continue
@@ -176,10 +177,12 @@ function describe(legacyActivity, projected, totals, titleMap) {
   if (totals.unread > 0) clauses.push(getMessage('activity.unread', { n: totals.unread }))
   else if (legacyActivity.totals.done > 0) clauses.push(getMessage('activity.done', { n: legacyActivity.totals.done }))
 
+  const waitKeys = []
   const runKeys = []
   const unreadKeys = []
   for (const [key, entry] of projected.counts) {
-    if ((entry?.running ?? 0) > 0) runKeys.push(key)
+    if ((entry?.waiting ?? 0) > 0) waitKeys.push(key)
+    else if ((entry?.running ?? 0) > 0) runKeys.push(key)
     else if ((entry?.unread ?? 0) > 0) unreadKeys.push(key)
   }
   runKeys.sort()
@@ -187,7 +190,7 @@ function describe(legacyActivity, projected, totals, titleMap) {
 
   const orderedKeys = []
   const seen = new Set()
-  for (const key of [...legacyActivity.waiting, ...runKeys, ...unreadKeys, ...legacyActivity.done]) {
+  for (const key of [...waitKeys, ...runKeys, ...unreadKeys, ...legacyActivity.done]) {
     if (seen.has(key)) continue
     seen.add(key)
     orderedKeys.push(key)
@@ -212,6 +215,7 @@ function useStandard(hook, selector, fallback) {
 }
 
 function openNativeSession(ctx, sessionId) {
+  if (openSidechat(ctx, sessionId)) return
   if (!ctx || typeof ctx.get !== 'function' || !sessionId) return
   try {
     const uiWorkspace = ctx.get('uiWorkspace')
@@ -396,6 +400,7 @@ export function WorkspaceStatus({
       : null
     return {
       counts: result?.counts instanceof Map ? result.counts : EMPTY_MAP,
+      workspaceExtras: result?.workspaceExtras ?? EMPTY_MAP,
       rows: Array.isArray(result?.rows) ? result.rows : EMPTY_ITEMS,
     }
   }, [items, sessions, statuses, archived, draftTick])
@@ -408,12 +413,14 @@ export function WorkspaceStatus({
   const totals = React.useMemo(() => {
     let running = 0
     let unread = 0
+    let waiting = 0
     for (const entry of projected.counts.values()) {
+      waiting += entry?.waiting ?? 0
       running += entry?.running ?? 0
       unread += entry?.unread ?? 0
     }
-    return { running, unread, waiting: legacyActivity.totals.waiting }
-  }, [projected.counts, legacyActivity.totals.waiting])
+    return { running, unread, waiting }
+  }, [projected.counts])
 
   const [mode, setMode] = React.useState(VIEW_MODE.WORKSPACES)
   const [visibleLimit, setVisibleLimit] = React.useState(LIMITS.INITIAL_PAGE_SIZE)
@@ -683,7 +690,7 @@ export function WorkspaceStatus({
     }
   }, [isWide])
 
-  const hasActivity = legacyActivity.marked > 0 || totals.running > 0 || totals.unread > 0
+  const hasActivity = legacyActivity.marked > 0 || totals.waiting > 0 || totals.running > 0 || totals.unread > 0
   const canPortal = typeof createPortal === 'function'
 
   return React.createElement(
@@ -735,7 +742,7 @@ export function WorkspaceStatus({
       const bgWaiting = extras?.bgWaiting ?? 0
       const running = extras ? extras.selfRunning : (counts?.running ?? 0)
       const unread = counts?.unread ?? 0
-      const waiting = Math.max(counts?.waiting ?? 0, legacyGroup?.waiting ?? 0)
+      const waiting = counts?.waiting ?? 0
       const failed = extras?.failed ?? 0
       const recentDone = (legacyGroup?.done ?? 0) > 0
       if (running <= 0 && bgWaiting <= 0 && unread <= 0 && waiting <= 0 && failed <= 0 && !recentDone) return null
