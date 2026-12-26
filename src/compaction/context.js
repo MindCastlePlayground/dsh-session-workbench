@@ -1,4 +1,5 @@
 import { importSessionTransfer } from '../manager/session-transfer.js'
+import { mainDirectory, sessionWorkspace } from '../manager/compat/workspaces.js'
 import { computeTreeView, isSeqHidden, rebuildEditTree } from '../message-edit/tree.js'
 import { compressionHistory } from './history.js'
 import { contextTurns, trimmedTransfer } from './trim.js'
@@ -125,10 +126,11 @@ export function registerContextTools(ctx, pins, projection = {}, summarizeRange,
       }
       if (action === 'trim') {
         const archive = trimmedTransfer(session.header, events, selected)
-        const workspace = ctx.workspaceRegistry.list().find(w => w.sessionIds.includes(sid))
+        const workspace = sessionWorkspace(ctx.workspaceRegistry, sid, session.header.cwd)
+          ?? ctx.workspaceRegistry.list().find(w => w.sessionIds.includes(sid))
         if (!workspace) invalid('当前会话未关联工作区，无法创建精简会话', 409)
         const result = await importSessionTransfer({
-          archive, workspacePath: workspace.path,
+          archive, workspacePath: mainDirectory(ctx.workspaceRegistry, workspace), workspaceId: workspace.id,
           workspaceRegistry: ctx.workspaceRegistry, sessionPersistence: ctx.sessionPersistence,
         })
         return send(200, { sessionId: result.sessionId, title: archive.events.find(e => e.type === 'session/title')?.data.title })

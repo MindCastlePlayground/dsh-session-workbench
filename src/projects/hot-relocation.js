@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { deriveSessionDir, encodeSegmentFor, resolveSessionRoot } from '../manager/handle-era-paths.js'
 import { failure } from '../tools.js'
+import { mainDirectory } from '../manager/compat/workspaces.js'
 
 const CONTINUATION = 'workbench-relocation'
 const PHASE = Object.freeze({
@@ -158,13 +159,14 @@ export function createHotRelocation(ctx, moves) {
       try {
         signal.throwIfAborted()
         const target = ctx.workspaceRegistry.get(record.targetProject)
-        if (target?.path !== record.target || await realpath(record.target) !== record.target) {
+        if (mainDirectory(ctx.workspaceRegistry, target) !== record.target || await realpath(record.target) !== record.target) {
           throw failure('PROJECT_PATH_CHANGED', 'The destination no longer matches the approved project directory.')
         }
         await retry(async () => {
           if (record.phase === PHASE.PREPARED) await restoreSource(record)
           await moves.moveSession(record.id, target, {
             expectedCwd: record.source,
+            sourceProjectId: record.sourceProject,
             transaction: {
               signal,
               prepare: (backup, eventCount) => save(record, { phase: PHASE.PREPARED, backup, eventCount }),
@@ -217,7 +219,7 @@ export function createHotRelocation(ctx, moves) {
     const requestId = sourceRequest(agent.session)
     const record = {
       id, requestId, continuationId: continuationId(id, requestId, callId), source: directory,
-      sourceProject: sourceProject?.id ?? null, target: target.path, targetProject: target.id,
+      sourceProject: sourceProject?.id ?? null, target: mainDirectory(ctx.workspaceRegistry, target), targetProject: target.id,
       phase: PHASE.APPROVED,
     }
     active.set(id, record)

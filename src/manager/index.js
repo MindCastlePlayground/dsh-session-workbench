@@ -29,11 +29,12 @@ import { createEmptyScanStore } from './empty-scan-index.js'
 import { createForkFamilyStore, extractForkIdentity, forkEntryUsable } from './fork-family-index.js'
 import { buildForkFamilyTree, extractSessionTurns } from './fork-family-tree.js'
 import { createActiveSessionTracker } from './active-session.js'
-import { createPersistenceAdapter } from './compat/persistence.js'
+import { createPersistenceAdapter, normalizeReadResult } from './compat/persistence.js'
 import { detectCapabilities, requireCapability } from './compat/capabilities.js'
+import { mainDirectory, byDirectory, workspaceLookup, sessionWorkspace } from './compat/workspaces.js'
 import { pathOwnsSession } from './path-guard.js'
 import { purgeSessionArtifacts, moveSessionToCwd } from './handle-era-ops.js'
-import { canonicalForkCut, classifyLineage, collectFamilyBranchPoints, emptyScanCandidate, groupBranchPoints, isEmptyEventTypes, mergeBranchPoints, nativeForkCut, nativeForkCuts, sharedForkPrefix, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
+import { canonicalForkCut, classifyLineage, collectFamilyBranchPoints, emptyScanCandidate, groupBranchPoints, groupSidePoints, isEmptyEventTypes, mergeBranchPoints, nativeForkCut, nativeForkCuts, sharedForkPrefix, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
 import { readCachedHints } from './projection-hints.js'
 import { trackAgentHandles } from './agent-handles.js'
 import { createPerfCollector } from '../perf/host.js'
@@ -45,7 +46,9 @@ const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? __BUILD_STAMP__ : '
 
 
 export const name = 'dsh-sessions-manager'
+import { createSideReader } from '../sidechat/reader.js'
 import { sideMessages } from '../sidechat/history.js'
+import { resolveSideSourceTurn, sideOwnTurns } from '../sidechat/locations.js'
 import { sideModel } from '../coordination/index.js'
 
 export const inject = ['webServer', 'workspaceRegistry', 'sessionPersistence', 'sessionQuery', 'storageDomain']
@@ -176,6 +179,7 @@ export function apply(ctx) {
   const persistence = createPersistenceAdapter(sp)
   const capabilities = detectCapabilities({ persistence: sp, workspaceRegistry: w })
   const sq = ctx.sessionQuery
+  const readSide = createSideReader(ctx)
   const dom = () => ctx.storageDomain.get('workspace')
   const authorityTitleCache = new Map()
   // 会话原始元数据缓存（title / cwd / createdAt），按日志文件 (mtime, size) 指纹校验。
@@ -350,22 +354,23 @@ export function apply(ctx) {
     return operation
   }
 
-  let wsByPath = {}
+  let lookupWorkspace = () => undefined
 
   // 把原始元数据渲染成列表项。缓存命中与解码两条路径共用，保证输出一致。
   function buildItem(key, meta, usage, exposeUsage) {
     const cwd = meta.cwd || null
-    const ws = cwd ? wsByPath[cwd] : undefined
+    const ws = lookupWorkspace(key, cwd)
     const title = meta.title || null
     const display = title ? (String(title).length > MAX_TITLE ? String(title).slice(0, MAX_TITLE) + '…' : String(title)) : null
     const base = {
       sessionId: key,
       title: display,
       createdAt: meta.createdAt || null,
-      workspacePath: cwd,
+      workspacePath: mainDirectory(w, ws) ?? (w.resolveBySession ? null : cwd),
+      workspaceId: ws?.id ?? null,
       workspaceTitle: (ws && ws.title) ? ws.title : null,
-      workspaceGone: !!(cwd && !ws),
-      hasWorkspace: !!cwd,
+      workspaceGone: !!(cwd && !ws && !w.resolveBySession),
+      hasWorkspace: !!(ws || (cwd && !w.resolveBySession)),
     }
     // sizeBytes / updatedAt 只在需要的路由里带出（存储分析 / 自动归档 / 会话
     // 列表——3.7.0 起列表也要：分支组时间回退键读 updatedAt）。它们本就来自
@@ -810,6 +815,7 @@ export function apply(ctx) {
         // v3.6.2 #7：不再把 cwd/裸 id 冒充标题永久定格——存 null，预热解出后
         // backfillTrashTitles 补写；渲染端（t.title || t.sessionId）自然降级。
         sessionId: sid, title: title || null, cwd: cwd || null,
+        ...(w.resolveBySession ? { workspaceId: w.resolveBySession(sid)?.id ?? null } : {}),
         header: header || null, originalPath: removedPath || null,
         sizeBytes: persistenceEntry && Number.isFinite(persistenceEntry.sizeBytes) ? persistenceEntry.sizeBytes : null,
         wasArchived: archived, deletedAt: Date.now(),
@@ -970,8 +976,10 @@ export function apply(ctx) {
     }
     let workspaceGone = false
     const cwd = (header && header.cwd) || (entry && entry.cwd) || null
-    if (cwd) {
-      try { workspaceGone = !w.list().some((ent) => ent.path === cwd) } catch (e) { workspaceGone = false }
+    if (w.resolveBySession) {
+      workspaceGone = Boolean(entry?.workspaceId && !w.resolveBySession(sid))
+    } else if (cwd) {
+      try { workspaceGone = !sessionWorkspace(w, sid, cwd) } catch (e) { workspaceGone = false }
     }
     return { ok: true, workspaceGone, verified, repairedPath }
   }
@@ -1028,6 +1036,27 @@ export function apply(ctx) {
     await mutateTrash(async (store) => {
       const entry = store.items.find((t) => String(t.sessionId) === sid)
       if (!entry) { const error = new Error('回收站中找不到该会话'); error.status = 404; throw error }
+      if (typeof sp.reserveDeletion === 'function' && typeof sp.capabilities === 'function') {
+        const agents = ctx.get('agents')
+        const agent = agents?.get?.(sid)
+        if (agent) {
+          if (agent.status !== 'idle') throw moveConflict('DSM_SESSION_RUNNING', '会话正在运行，请先停止会话再彻底删除。')
+          // Release our own idle writer. A foreign writer still blocks the
+          // native reservation, including a writer racing this hand-off.
+          if (typeof agents.withSessionRelocation === 'function') {
+            await agents.withSessionRelocation(sid, { stopRunning: false }, async () => {})
+          } else await releaseHeldAgentForMove(sid, agents, agent, { stopRunning: false })
+        }
+        const owner = w.resolveBySession?.(sid)
+        await purgeSessionArtifacts(sp, sid)
+        await owner?.detachSession(sid)
+        w.headers?.delete(sid)
+        await restoreOne(sid)
+        if (!store.purgedSessionIds.includes(sid)) store.purgedSessionIds.push(sid)
+        store.items = store.items.filter(item => String(item.sessionId) !== sid)
+        purged = true
+        return
+      }
       let target = null
       let locatedHeader = null
       try {
@@ -1198,14 +1227,8 @@ export function apply(ctx) {
   }
 
   // ---- "move conversation between workspaces" helper -----------------------
-  // DSH binds a conversation to the workspace whose canonical directory path
-  // equals the session's stored cwd. Moving it therefore means: (1) adopt the
-  // target path as a workspace (create if needed), (2) durably relocate the
-  // session's log so its header carries the new cwd, and (3) reassign the
-  // workspace membership (detach everywhere, attach to target). The log
-  // relocation goes through the persistence service's own encoder (handles the
-  // zstd artifact encoding) with a backup + rollback so a failure never leaves
-  // the session half-moved.
+  // Older registries group by cwd. In 0.4 a change of membership may leave
+  // the working directory intact. Only relocate the log if cwd must change.
 
   async function moveTargetWorkspace(rawPath) {
     if (typeof rawPath !== 'string' || !rawPath.trim()) throw new Error('缺少目标工作区路径')
@@ -1218,7 +1241,7 @@ export function apply(ctx) {
       await mkdir(p, { recursive: true })
       canonical = await realpath(p)
     }
-    return { canonical, entity: await w.create(canonical, basename(canonical) || 'workspace') }
+    return { canonical, entity: byDirectory(w, canonical) ?? await w.create(canonical, basename(canonical) || 'workspace') }
   }
 
   function moveConflict(code, message) {
@@ -1244,28 +1267,35 @@ export function apply(ctx) {
   async function moveOne(sid, targetPath, scope, { stopRunning, callerId, transaction }) {
     requireCapability(capabilities, 'move')
     requireSessionId(sid)
-    const registered = scope && w.get(scope.targetWorkspaceId)
-    if (scope && registered?.path !== targetPath) throw new Error('目标项目已变更或不可用')
-    if (registered?.path === scope?.expectedCwd && registered?.sessionIds.includes(sid)) {
+    const registered = scope?.targetWorkspaceId != null ? byDirectory(w, targetPath, scope.targetWorkspaceId) : undefined
+    if (registered && registered.sessionIds.includes(sid) && (registered.defaultEnvironmentId || targetPath === scope.expectedCwd)) {
+      await transaction?.commit()
       return { ok: true, already: true, workspaceId: registered.id, workspaceTitle: registered.title }
     }
-    const r = await persistence.readSession(sid, 0)
+    const snapshot = registered?.defaultEnvironmentId && persistence.hasStat ? await persistence.statSession(sid) : null
+    const r = snapshot?.header.cwd === targetPath ? { meta: snapshot.header } : await persistence.readSession(sid, 0)
     if (!r || !r.meta) throw new Error('无法读取该会话的日志')
     const meta = r.meta
     const oldCwd = meta.cwd || null
 
     const { canonical, entity: target } = registered
-      ? { canonical: registered.path, entity: registered }
+      ? { canonical: targetPath, entity: registered }
       : await moveTargetWorkspace(targetPath)
-    if (scope && oldCwd !== scope.expectedCwd && oldCwd !== canonical) {
+    if (scope?.expectedCwd !== undefined && oldCwd !== scope.expectedCwd && oldCwd !== canonical) {
       throw new Error('会话已离开原项目，请重新确认会话所在项目')
     }
 
+    const previous = w.resolveBySession?.(sid)
+    if (scope?.sourceProjectId !== undefined && w.resolveBySession && (previous?.id ?? null) !== scope.sourceProjectId) {
+      throw moveConflict('DSM_MOVE_IN_PROGRESS', '会话所属项目已变更，请重新选择。')
+    }
+    let sameDirectory = false
     if (oldCwd) {
       let oldCanon = null
       try { oldCanon = await realpath(oldCwd) } catch (e) { oldCanon = null }
-      if (oldCanon === canonical) {
-        if (scope) await assignWorkspace(sid, meta, target)
+      sameDirectory = oldCanon === canonical
+      if (sameDirectory && (!target.defaultEnvironmentId || previous?.id === target.id)) {
+        if (scope && !target.defaultEnvironmentId) await assignWorkspace(sid, meta, target)
         await transaction?.commit()
         return { ok: true, already: true, workspaceId: target.id, workspaceTitle: target.title }
       }
@@ -1276,9 +1306,14 @@ export function apply(ctx) {
     const withRelocation = agentRegistry?.withSessionRelocation
     const relocate = async () => {
       // Closing a live owner drains the final turn to storage.
-      const current = agent ? await persistence.readSession(sid, 0) : r
+      const current = agent && !sameDirectory ? await persistence.readSession(sid, 0) : r
       if (!current?.meta || current.meta.cwd !== meta.cwd) {
         throw moveConflict('DSM_MOVE_IN_PROGRESS', '会话工作目录已变更，请重新选择。')
+      }
+      if (target.defaultEnvironmentId) {
+        byDirectory(w, canonical, target.id)
+        if (w.resolveBySession(sid)?.id !== previous?.id) throw moveConflict('DSM_MOVE_IN_PROGRESS', '会话所属项目已变更')
+        if (sameDirectory) return reassignWorkspace(sid, current.meta, previous, target, transaction)
       }
       return commitMove(sid, current.meta, current.events, current.inheritedEventCount, canonical, target, transaction)
     }
@@ -1415,7 +1450,7 @@ export function apply(ctx) {
       let assigning = false
       try {
         const movedHandle = await moveSessionToCwd({
-          sp, sid, header: meta, canonical, events, inheritedEventCount, transaction,
+          sp, sid, header: meta, canonical, environmentId: target.defaultEnvironmentId, events, inheritedEventCount, transaction,
           async onRelocated(header) {
             assigning = true
             await assignWorkspace(sid, header, target)
@@ -1530,14 +1565,62 @@ export function apply(ctx) {
     }
   }
 
+  // Two environments can share a directory. Keep the existing log, including
+  // its fork prefix, and change only its membership and last binding.
+  async function reassignWorkspace(sid, header, previous, target, transaction) {
+    const writer = await sp.open(sid, 'write')
+    try {
+      if (writer.header && writer.header.cwd !== header.cwd) {
+        throw moveConflict('DSM_MOVE_IN_PROGRESS', '会话工作目录已变更，请重新选择。')
+      }
+      let count = 0
+      let before
+      for (;;) {
+        const batch = normalizeReadResult(await writer.read(count, 400))
+        before = batch.findLast(event => event.type === 'environment/change') ?? before
+        count += batch.length
+        if (batch.length < 400) break
+      }
+      let appended = false
+      try {
+        transaction?.signal.throwIfAborted()
+        await assignWorkspace(sid, header, target)
+        if (before && before.data.id !== target.defaultEnvironmentId) {
+          await writer.append([{ seq: count, time: Date.now(), type: 'environment/change', data: { id: target.defaultEnvironmentId } }])
+          appended = true
+          await writer.flush()
+        }
+        await transaction?.commit()
+      } catch (error) {
+        try {
+          if (appended) {
+            await writer.append([{ ...before, seq: count + 1, time: Date.now() }])
+            await writer.flush()
+          }
+          await target.detachSession(sid)
+          await previous?.attachSession(sid)
+        } catch (rollback) {
+          throw new AggregateError([error, rollback], '工作区切换失败，原归属未能完整恢复')
+        }
+        throw error
+      }
+      return { ok: true, moved: true, workspaceId: target.id, workspaceTitle: target.title, workspacePath: header.cwd }
+    } finally { await writer.close() }
+  }
+
   async function assignWorkspace(sid, header, target) {
     // Detach non-target workspaces before updating sessionPaths so WorkspaceEntity.sessionIds
     // getters (which filter by sessionPath === entity.path) still include sid during detach.
-    for (const entity of w.list()) {
-      if (entity.id !== target.id) await entity.detachSession(sid)
+    if (typeof w.resolveBySession === 'function') {
+      const owner = w.resolveBySession(sid)
+      if (owner && owner.id !== target.id) await owner.detachSession(sid)
+    } else {
+      for (const entity of w.list()) {
+        if (entity.id !== target.id) await entity.detachSession(sid)
+      }
     }
     w.headers?.set(sid, header)
-    w.sessionPaths?.set(sid, target.path)
+    w.sessionPaths?.set(sid, mainDirectory(w, target))
     await target.attachSession(sid)
     if (!target.sessionIds.includes(sid)) {
       throw new Error('移动后校验失败：会话未出现在目标工作区。')
@@ -1618,6 +1701,7 @@ export function apply(ctx) {
   // sidebar reflect the new grouping with NO restart required.
   async function reindexRegistry() {
     const reg = w
+    if (typeof reg?.resolveBySession === 'function') return true
     if (!reg || typeof reg.replaceHeaderIndex !== 'function') return false
     let entries = null
     try { entries = await persistence.listEntries() } catch (e) { entries = null }
@@ -1637,9 +1721,14 @@ export function apply(ctx) {
 
   async function listWorkspaces() {
     const out = []
-    try {
-      for (const ent of w.list()) out.push({ workspaceId: ent.id, title: ent.title, path: ent.path })
-    } catch (e) { /* ignore */ }
+    const counts = new Map()
+    for (const ent of w.list()) {
+      out.push({ workspaceId: ent.id, title: ent.title, path: mainDirectory(w, ent) })
+      counts.set(ent.title, (counts.get(ent.title) || 0) + 1)
+    }
+    for (const item of out) {
+      if (counts.get(item.title) > 1) item.title += ' · ' + item.workspaceId.slice(0, 8)
+    }
     return out
   }
 
@@ -1739,8 +1828,7 @@ export function apply(ctx) {
       ])
     } catch (e) {}
     const visibleIds = ids.filter((id) => !hiddenIds.has(id))
-    wsByPath = {}
-    try { for (const ent of w.list()) wsByPath[ent.path] = ent } catch (e) { wsByPath = {} }
+    lookupWorkspace = workspaceLookup(w)
     const currentArchived = new Set((await archivedState().catch(() => ({ archivedSessionIds: [] }))).archivedSessionIds || [])
     const usage = await collectUsage(entries)
     // 先按指纹把「缓存命中」与「需要补齐」分开。
@@ -1883,8 +1971,7 @@ export function apply(ctx) {
       ])
     } catch (e) {}
     const visibleIds = ids.filter((id) => !hiddenIds.has(id))
-    const localWsByPath = {}
-    try { for (const ent of w.list()) localWsByPath[ent.path] = ent } catch (e) {}
+    const localWorkspace = workspaceLookup(w)
     const usage = await collectUsage(entries)
     const items = []
     for (const id of visibleIds) {
@@ -1897,11 +1984,12 @@ export function apply(ctx) {
         || (isLiveSession(live, id) ? null : cachedTitleOfHeader(header))
         || (header && typeof header.title === 'string' && header.title ? header.title : null)
       const cwd = (header && typeof header.cwd === 'string' && header.cwd) ? header.cwd : (cached && cached.cwd ? cached.cwd : null)
-      const ws = cwd && localWsByPath[cwd] ? localWsByPath[cwd] : null
+      const ws = localWorkspace(id, cwd)
       items.push({
         sessionId: id,
         title,
-        workspacePath: cwd,
+        workspacePath: mainDirectory(w, ws) ?? (w.resolveBySession ? null : cwd),
+        workspaceId: ws?.id ?? null,
         workspaceTitle: ws ? ws.title : null,
         sizeBytes: usage.sizeById.has(id) ? usage.sizeById.get(id) : null,
       })
@@ -2043,11 +2131,24 @@ export function apply(ctx) {
     // 真判空时建条目，「误隐藏」在结构上不可能来自体积法（该路径已整体退役）。
     const lineage = {}
     const refineWanted = []
+    // An inherited turn makes the standard blank hint unreliable for sides.
+    const sides = new Map(entries.filter(e => e.header?.origin === 'side').map(e => [e.id, e]))
+    for (const session of sessions?.list?.() ?? []) {
+      if (session.header?.origin === 'side' && !sides.has(session.id)) sides.set(session.id, session)
+    }
+    const sideEntries = [...sides.values()]
+    for (let start = 0; start < sideEntries.length; start += 8) {
+      await Promise.all(sideEntries.slice(start, start + 8).map(async entry => {
+        const state = await readSide(entry.id, entry)
+        lineage[entry.id] = { ...classifyLineage(entry.header), empty: state ? !state.used : null }
+      }))
+    }
     let emptyStore = null
     try { emptyStore = await emptyIndex.entries() } catch (e) { emptyStore = null }
     const agents = ctx.get('agents')
     const nowTs = Date.now()
     for (const entry of entries) {
+      if (entry.header?.origin === 'side') continue
       const id = String(entry.id)
       const size = entry && Number.isFinite(entry.sizeBytes) ? entry.sizeBytes : null
       const hints = hintsById.get(id) || null
@@ -2101,6 +2202,14 @@ export function apply(ctx) {
     const payload = {
       titles: Object.fromEntries(authorityTitleCache),
       trashedSessionIds: store.items.map((item) => String(item.sessionId)),
+      trashedCountByWorkspace: w.resolveBySession ? (() => {
+        const counts = Object.create(null)
+        for (const item of store.items) {
+          const id = w.resolveBySession(item.sessionId)?.id
+          if (id) counts[id] = (counts[id] || 0) + 1
+        }
+        return counts
+      })() : undefined,
       // issue #16：回收站按 cwd 的条数。折叠分组下上游把 group.sessions 收回成
       // 空数组，client 拿不到成员 id，只能用「组内会话总数 − 本组回收站条数」
       // 还原展开按钮该显示的数字；有了这份统计，那次扣减才是准确的而非估算。
@@ -2347,14 +2456,14 @@ export function apply(ctx) {
     }
     const childrenSet = new Set()
     const subagentSet = new Set()
-    const sideSet = new Set()
+    const sideSet = new Map()
     try {
       if (typeof sp.list === 'function') {
         for (const entry of await persistence.listEntries()) {
           const h = entry.header
           if (String(h.parentSession) !== String(sid)) continue
           if (h.origin === 'subagent') subagentSet.add(h.id)
-          else if (h.origin === 'side') sideSet.add(h.id)
+          else if (h.origin === 'side') sideSet.set(h.id, entry)
           else childrenSet.add(h.id)
         }
       }
@@ -2364,12 +2473,20 @@ export function apply(ctx) {
         sessions.list().forEach((s) => {
           if (String(s.header.parentSession) !== String(sid)) return
           if (s.header.origin === 'subagent') subagentSet.add(s.id)
-          else if (s.header.origin === 'side') sideSet.add(s.id)
+          else if (s.header.origin === 'side') sideSet.set(s.id, sideSet.get(s.id))
           else childrenSet.add(s.id)
         })
       } catch (e) { /* best-effort */ }
     }
-    if (sideSet.size) lineage.sidechats = [...sideSet]
+    if (sideSet.size) {
+      const trash = await readTrashStore()
+      const hidden = new Set([...trash.purgedSessionIds, ...trash.items.map(item => item.sessionId)])
+      const used = []
+      for (const [id, entry] of sideSet) {
+        if (!hidden.has(id) && (await readSide(id, entry))?.used) used.push(id)
+      }
+      if (used.length) lineage.sidechats = used
+    }
     if (meta?.origin === 'side') lineage.origin = 'side'
     lineage.children = [...childrenSet]
     lineage.subagents = [...subagentSet]
@@ -2492,9 +2609,14 @@ export function apply(ctx) {
     const trash = await readTrashStore()
     const hidden = new Set([...(trash.purgedSessionIds ?? []), ...(trash.items ?? []).map(item => item.sessionId)])
     const visible = new Map()
-    const collect = (header, session, sizeBytes = null) => {
+    const sideRows = new Map()
+    const collect = (header, session, sizeBytes = null, entry) => {
       if (!header || !header.id || header.origin === 'subagent' || hidden.has(header.id)) return
       const id = String(header.id)
+      if (header.origin === 'side') {
+        if (header.parentSession === sid) sideRows.set(id, entry ?? sideRows.get(id) ?? { header })
+        return
+      }
       const prev = visible.get(id)
       const effectiveSize = Number.isFinite(sizeBytes) ? sizeBytes : (prev?.sizeBytes ?? null)
       const fingerprint = Number.isFinite(effectiveSize) ? `sz:${effectiveSize}` : (prev?.fingerprint ?? null)
@@ -2505,7 +2627,7 @@ export function apply(ctx) {
         fingerprint,
       })
     }
-    for (const entry of await persistence.listEntries()) collect(entry.header, null, entry.sizeBytes)
+    for (const entry of await persistence.listEntries()) collect(entry.header, null, entry.sizeBytes, entry)
     for (const session of live?.list?.() ?? []) collect(session.header, session, null)
 
     // Build undirected adjacency across the fork family (including virtual nodes
@@ -2543,9 +2665,9 @@ export function apply(ctx) {
     }
     if (!visible.has(sid)) return { points: [], unanchored: [] }
     const nativeForks = [...visible.values()].filter(({ header }) => header.isSeeded === true && !header.parentSession)
-    if (rows.length <= 1 && !nativeForks.length) return { points: [], unanchored: [] }
+    if (rows.length <= 1 && !nativeForks.length && !sideRows.size) return { points: [], unanchored: [] }
 
-    const workspaces = new Map(w.list().map(entity => [entity.path, entity.id]))
+    const workspaces = workspaceLookup(w)
     const readFull = async (id) => {
       const liveSession = live?.get?.(id)
       if (liveSession && typeof liveSession.snapshotEvents === 'function') {
@@ -2615,7 +2737,7 @@ export function apply(ctx) {
       })
       : []
 
-    if (rows.length <= 1 && !candidates.length) {
+    if (rows.length <= 1 && !candidates.length && !sideRows.size) {
       return { points: [], unanchored: [] }
     }
 
@@ -2625,7 +2747,7 @@ export function apply(ctx) {
       return Math.max(max, last)
     }, ownMaxCut)
 
-    const source = rows.length > 1 || maxCandidateCut <= 0
+    const source = sideRows.size || rows.length > 1 || maxCandidateCut <= 0
       ? await readFull(sid)
       : await readPrefix(sid, maxCandidateCut + 1)
     const sourceEvents = source?.events ?? []
@@ -2646,8 +2768,18 @@ export function apply(ctx) {
         id,
         title,
         cwd,
-        workspaceId: workspaces.get(cwd) ?? null,
+        workspaceId: workspaces(id, cwd)?.id ?? null,
       }
+    }
+
+    const sides = []
+    const sideMessageIds = new Set()
+    for (const [id, entry] of sideRows) {
+      const state = await readSide(id, entry)
+      if (!state?.used) continue
+      const child = { ...describe(id, entry.header), origin: 'side', parentSession: sid }
+      sides.push({ cut: state.cut, child })
+      if (state.messageId) sideMessageIds.add(state.messageId)
     }
 
     const familySessions = []
@@ -2660,10 +2792,9 @@ export function apply(ctx) {
         const base = {
           id,
           parentSession,
-          ...(header.origin === 'side' && { origin: 'side' }),
           title,
           cwd,
-          workspaceId: workspaces.get(cwd) ?? null,
+          workspaceId: workspaces(id, cwd)?.id ?? null,
           createdAt: Number.isFinite(header.createdAt) ? header.createdAt : null,
         }
         if (id === sid) {
@@ -2711,6 +2842,12 @@ export function apply(ctx) {
           // Include ancestor fork cuts when candidate diverged before its own primary cut (chained forks A -> B -> C).
           const divergedBeforePrimary = cut !== null && count < cut
           if (divergedBeforePrimary) {
+            // “另存为独立会话” copies the side's seed. Its intermediate
+            // marker is not evidence of an ordinary branch on the main chat.
+            if (sideMessageIds.size && candEvents.some(event =>
+              (event?.type === 'user/message' && sideMessageIds.has(event.data?.id)) ||
+              (event?.type === 'assistant/message' && sideMessageIds.has(event.data?.message?.id))
+            )) return null
             for (const ancestorCut of allCuts) {
               if (ancestorCut < cut && firstMessage <= ancestorCut && ancestorCut <= count) cuts.add(ancestorCut)
             }
@@ -2742,7 +2879,10 @@ export function apply(ctx) {
         }
       }
     }
-    return mergeBranchPoints(explicit, groupBranchPoints(sourceEvents, matched))
+    const result = mergeBranchPoints(explicit, groupBranchPoints(sourceEvents, matched))
+    if (!sideRows.size) return result
+    const grouped = groupSidePoints(sourceEvents, sides)
+    return { ...result, sidePoints: grouped.points, sideUnanchored: grouped.unanchored }
   }
 
   const forkFamilyTreeInflight = new Map()
@@ -2800,11 +2940,20 @@ export function apply(ctx) {
     const query = ctx.get('sessionQuery')
     const trash = await readTrashStore()
     const hidden = new Set([...(trash.purgedSessionIds ?? []), ...(trash.items ?? []).map(item => item.sessionId)])
+    const archived = new Set((await archivedState().catch(() => ({ archivedSessionIds: [] }))).archivedSessionIds ?? [])
     const visible = new Map()
+    const sideRows = new Map()
     const fullLogReads = new Map()
-    const collect = (header, session, sizeBytes = null) => {
+    const collect = (header, session, sizeBytes = null, entry = null) => {
       if (!header || !header.id || header.origin === 'subagent' || hidden.has(header.id)) return
       const id = String(header.id)
+      if (header.origin === 'side') {
+        if (!archived.has(id)) {
+          const prev = sideRows.get(id)
+          sideRows.set(id, { header, session: session || prev?.session || null, entry: entry || prev?.entry || null })
+        }
+        return
+      }
       const prev = visible.get(id)
       const effectiveSize = Number.isFinite(sizeBytes) ? sizeBytes : (prev?.sizeBytes ?? null)
       const fingerprint = Number.isFinite(effectiveSize) ? `sz:${effectiveSize}` : (prev?.fingerprint ?? null)
@@ -2815,9 +2964,16 @@ export function apply(ctx) {
         fingerprint,
       })
     }
-    for (const entry of await persistence.listEntries()) collect(entry.header, null, entry.sizeBytes)
+    for (const entry of await persistence.listEntries()) collect(entry.header, null, entry.sizeBytes, entry)
     for (const session of live?.list?.() ?? []) collect(session.header, session, null)
 
+    // Side sessions are never tree nodes. A request from the side pane opens
+    // the source family, while keeping the requested id out of the shared cache.
+    const seenSides = new Set()
+    while (sideRows.has(sid) && !seenSides.has(sid)) {
+      seenSides.add(sid)
+      sid = sideRows.get(sid).header.parentSession
+    }
     if (!visible.has(sid)) return buildForkFamilyTree([], sid)
 
     // 1. Collect explicit parentSession connected component.
@@ -2908,7 +3064,7 @@ export function apply(ctx) {
       }
     }
 
-    const workspaces = new Map(w.list().map(entity => [entity.path, entity.id]))
+    const workspaces = workspaceLookup(w)
     const persistedTitles = await titleIndex.entries().catch(() => ({}))
     const memberIds = [...familyIds].filter((id) => visible.has(id))
 
@@ -2949,7 +3105,16 @@ export function apply(ctx) {
     }
 
     const sortedMemberKey = memberIds.slice().sort().join(',')
-    const compositeFp = memberIds.slice().sort().map(memberFpOf).join('\n')
+    const sideMembers = [...sideRows].filter(([, row]) =>
+      familyIds.has(row.header.parentSession) && !archived.has(row.header.parentSession))
+    const sideFp = sideMembers.map(([id, row]) => {
+      const session = row.session || live?.get?.(id)
+      const revision = session?.snapshotEvents
+        ? `live:${session.snapshotEvents().length}:${session.inheritedEventCount ?? 0}`
+        : (row.entry?.revision ?? row.entry?.sizeBytes ?? '')
+      return `${id}|${row.header.parentSession}|${revision}|${row.header.title ?? ''}`
+    }).sort().join('\n')
+    const compositeFp = memberIds.slice().sort().map(memberFpOf).join('\n') + '\nSIDE\n' + sideFp
     const cachedTree = lruGet(forkFamilyTreeCache, sortedMemberKey)
     if (cachedTree && cachedTree.compositeFp === compositeFp) {
       return patchTreeCurrentSession(cachedTree.tree, sid)
@@ -3043,10 +3208,9 @@ export function apply(ctx) {
           id,
           title,
           cwd,
-          workspaceId: workspaces.get(cwd) ?? null,
+          workspaceId: workspaces(id, cwd)?.id ?? null,
           createdAt: Number.isFinite(header.createdAt) ? header.createdAt : null,
           parentSession,
-          ...(header.origin === 'side' && { origin: 'side' }),
           inheritedEventCount: summary.inheritedEventCount,
           isRunning: liveRunningSet.has(id),
           turns: summary.turns,
@@ -3057,6 +3221,31 @@ export function apply(ctx) {
     }
 
     const tree = buildForkFamilyTree(familySessions, sid)
+    const treeIds = new Set()
+    const collectTreeIds = node => {
+      if (!node) return
+      if (!node.virtual) treeIds.add(node.id)
+      for (const child of node.children ?? []) collectTreeIds(child)
+    }
+    collectTreeIds(tree.root)
+    const sourceTurns = new Map(familySessions.map(s => [s.id, s.turns]))
+    const sideChats = []
+    for (const [id, row] of sideMembers) {
+      const parentSession = row.header.parentSession
+      if (!treeIds.has(parentSession)) continue
+      const state = await readSide(id, row.entry ?? { header: row.header })
+      if (!state?.used) continue
+      const [sideLog, sourceLog] = await Promise.all([
+        readFull(id).catch(() => null), readFull(parentSession).catch(() => null),
+      ])
+      const turns = sideOwnTurns(sideLog?.events, state.cut)
+      const sourceTurn = resolveSideSourceTurn(sourceLog?.events, state.cut, sourceTurns.get(parentSession))
+      if (!turns.length || !sourceTurn) continue
+      const title = sideLog.events.findLast(e => e?.type === 'session/title' && e.seq >= state.cut)?.data?.title
+        ?? projectionTitleOf(live, id) ?? authorityTitleCache.get(id) ?? persistedTitles?.[id]?.title ?? row.header.title ?? ''
+      sideChats.push({ id, title, origin: 'side', parentSession, sourceTurn, turns })
+    }
+    tree.sideChats = sideChats
     lruSet(forkFamilyTreeCache, sortedMemberKey, { compositeFp, tree }, FORK_TREE_CACHE_MAX)
     return tree
   }
@@ -3074,7 +3263,7 @@ export function apply(ctx) {
     const disposers = []
 
     const indexLiveSessionFork = (session) => {
-      if (!session || !session.header || !session.header.id || session.header.origin === 'subagent') return
+      if (!session || !session.header || !session.header.id || session.header.origin === 'subagent' || session.header.origin === 'side') return
       if (typeof session.snapshotEvents !== 'function') return
       const id = String(session.header.id)
       const identity = extractForkIdentity(session.snapshotEvents(), {
@@ -3248,8 +3437,7 @@ export function apply(ctx) {
           const tombstones = trashStore.purgedSessionIds.map(String).filter((id) => !present.has(id))
           const hidden = new Set([...trashStore.items.map((item) => String(item.sessionId)), ...tombstones])
           const idStrs = ids.map(String).filter((id) => !hidden.has(id) && (materialized.has(id) || (live && live.get(id))))
-          wsByPath = {}
-          try { for (const ent of w.list()) wsByPath[ent.path] = ent } catch (e) { wsByPath = {} }
+          lookupWorkspace = workspaceLookup(w)
           // issue #8：归档列表也复用「缓存直读 + 后台预热」的统一管线。
           // 旧实现逐条 resolveOne(id)（无 header、无指纹）——冷启动对每条归档
           // 会话整本解码，且连进程内缓存都永远命中不了。
@@ -3770,6 +3958,7 @@ export function apply(ctx) {
           const imported = await importSessionTransfer({
             archive: body.archive,
             workspacePath: body.workspacePath,
+            workspaceId: body.workspaceId,
             workspaceRegistry: w,
             sessionPersistence: sp,
             permissionDefaults: { preset, sandbox: spec?.sandbox, approval: spec?.approval },
@@ -4018,7 +4207,31 @@ export function apply(ctx) {
           if (req.method !== 'POST') return json(res, { error: '请使用 POST 请求' }, 405)
           const body = await readJsonBody(req)
           const sid = requireSessionId(body?.sessionId)
-          const live = ctx.get('sessions')?.get(sid)
+          const sessions = ctx.get('sessions')
+          const live = sessions?.get(sid)
+          if (body.action === 'location') {
+            const none = { parentSession: null, sourceTurn: null }
+            const trash = await readTrashStore()
+            const archived = await archivedState()
+            const hidden = new Set([...(trash.purgedSessionIds ?? []), ...(trash.items ?? []).map(x => x.sessionId), ...(archived.archivedSessionIds ?? [])])
+            if (hidden.has(sid)) return json(res, none)
+            let entry = live ? null : await persistence.statSession(sid).catch(() => null)
+            // Some handle-era versions return a stat snapshot without a
+            // header. The list snapshot still carries the session header.
+            if (!live && (!entry?.header?.origin || !entry.header.parentSession)) {
+              entry = (await persistence.listEntries()).find(x => x.id === sid) ?? null
+            }
+            const header = live?.header ?? entry?.header
+            const parentSession = header?.origin === 'side' ? header.parentSession : null
+            if (!isSafeSessionId(parentSession) || hidden.has(parentSession)) return json(res, none)
+            const state = await readSide(sid, entry)
+            if (!state) return json(res, none)
+            const parentLive = sessions?.get(parentSession)
+            const source = parentLive?.snapshotEvents ? { events: parentLive.snapshotEvents() }
+              : await (ctx.get('sessionQuery')?.readSession?.(parentSession) ?? persistence.readSession(parentSession)).catch(() => null)
+            const sourceTurn = resolveSideSourceTurn(source?.events, state.cut)
+            return json(res, sourceTurn ? { parentSession, sourceTurn } : none)
+          }
           const log = live ? null : await sq.readSession(sid)
           const header = live?.header ?? log?.session
           if (header?.origin !== 'side') return json(res, { error: '请选择侧边对话' }, 400)
@@ -4079,7 +4292,7 @@ export function apply(ctx) {
           const target = body && typeof body.targetPath === 'string' ? body.targetPath : null
           if (!sid) return json(res, { ok: false, error: 'missing sessionId' }, 400)
           if (!target) return json(res, { ok: false, error: 'missing targetPath' }, 400)
-          const moved = await moveNow(sid, target, { stopRunning: body.stopRunning === true })
+          const moved = await moveNow(sid, target, { scope: body.targetWorkspaceId != null ? { targetWorkspaceId: body.targetWorkspaceId } : undefined, stopRunning: body.stopRunning === true })
           // Reindex the host's in-memory sessionPath index so the sidebar
           // reflects the new grouping immediately (no DSH restart needed).
           // Do this before replying: drag/drop and menu clients treat a 2xx
@@ -4115,7 +4328,7 @@ export function apply(ctx) {
           let targetWorkspaceId = null
           for (const sid of ids) {
             try {
-              const r = await moveNow(sid, target, { stopRunning: body.stopRunning === true })
+              const r = await moveNow(sid, target, { scope: body.targetWorkspaceId != null ? { targetWorkspaceId: body.targetWorkspaceId } : undefined, stopRunning: body.stopRunning === true })
               moved++
               if (r.already) already++
               if (r.releasedLiveAgent) releasedSessionIds.push(sid)
@@ -4420,9 +4633,9 @@ export function apply(ctx) {
   }, 'dsh-sessions-manager: routes')
 
   return {
-    async moveSession(sid, target, { expectedCwd, stopRunning, callerId, transaction }) {
-      const result = await moveNow(sid, target.path, {
-        scope: { expectedCwd, targetWorkspaceId: target.id },
+    async moveSession(sid, target, { expectedCwd, sourceProjectId, stopRunning, callerId, transaction }) {
+      const result = await moveNow(sid, mainDirectory(w, target), {
+        scope: { expectedCwd, sourceProjectId, targetWorkspaceId: target.id },
         stopRunning,
         callerId,
         transaction,
@@ -4433,9 +4646,9 @@ export function apply(ctx) {
     async restoreMoveMembership(sid, cwd, projectId) {
       const { header } = await sp.stat(sid) ?? {}
       if (header?.cwd !== cwd) throw new Error('Cannot reconcile the session with its project.')
-      const target = (projectId ? w.get(projectId) : null) ?? w.list().find(workspace => workspace.path === cwd)
+      const target = projectId ? w.get(projectId) : (w.resolveBySession ? null : byDirectory(w, cwd))
       if (target) {
-        if (target.path !== cwd) throw new Error('Cannot reconcile the session with its project.')
+        if (!target.defaultEnvironmentId && mainDirectory(w, target) !== cwd) throw new Error('Cannot reconcile the session with its project.')
         await assignWorkspace(sid, header, target)
       } else if (projectId) {
         throw new Error('Cannot reconcile the session with its project.')

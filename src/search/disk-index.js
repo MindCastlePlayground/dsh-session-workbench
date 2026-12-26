@@ -121,6 +121,28 @@ function parseSignatureMeta(raw) {
   }
 }
 
+function compatibleContentVersion(raw, header, record, liveKey, options, targetVersion) {
+  if (typeof raw !== 'string' || !Number.isSafeInteger(targetVersion)) return null
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed) || parsed[0] !== SIGNATURE_VERSION) return null
+    const version = parsed.slice(3).find(part => Array.isArray(part) && part[0] === 'contentVersion')?.[1]
+    if (!Number.isSafeInteger(version) || version <= 0 || version >= targetVersion) return null
+    // Only a persisted size stamp can establish that a cold-start record is unchanged.
+    const stamp = persistedStamp(record)
+    if (stamp?.[0] !== 'sz' || stamp[1] === null) return null
+    const expected = sessionSignature(header, record, liveKey, version, options)
+    if (raw === expected) return version
+    // Content version 1 shipped with the first three stable header fields only.
+    if (version === 1 && Array.isArray(parsed[1]) && parsed[1].length === 3 && expected) {
+      const legacy = JSON.parse(expected)
+      legacy[1] = legacy[1].slice(0, 3)
+      if (raw === JSON.stringify(legacy)) return version
+    }
+  } catch { /* An unknown signature must be rebuilt normally. */ }
+  return null
+}
+
 function canMigrateLegacyRecord(oldMeta, record) {
   if (!oldMeta || oldMeta.version >= SIGNATURE_VERSION || oldMeta.version < 1) return false
   // If old signature clearly stored sizeBytes (no revision) and sizeBytes changed,
@@ -149,7 +171,7 @@ function makeStage(extra = {}) {
   return { status: 'idle', active: false, done: 0, total: 0, completedAt: 0, ...extra }
 }
 
-export function createDiskIndex({ filename, catalog, read, readStage, readLive, reportError, contentVersion = 0 }) {
+export function createDiskIndex({ filename, catalog, read, readStage, readLive, reportError, contentVersion = 0, canReuseContent }) {
   let building = null
   let coreBuilding = null
   let revision = 0
@@ -392,16 +414,18 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
 
       let unreadable = 0
       let full = null
+      let deletionChanged = false
 
       // Update deletion flags even when the capacity prevents adding new content.
       transaction(db, () => {
         db.exec('CREATE TEMP TABLE known_sessions (id TEXT PRIMARY KEY, deleted INTEGER NOT NULL)')
         const addKnown = db.prepare('INSERT INTO known_sessions VALUES (?,?)')
         for (const record of records) addKnown.run(record.header.id, Number(record.deleted === true))
-        db.exec([
+        const updateDeleted = db.prepare([
           'UPDATE sessions SET deleted=COALESCE((SELECT k.deleted FROM known_sessions k WHERE k.id=sessions.id),1)',
           'WHERE deleted<>COALESCE((SELECT k.deleted FROM known_sessions k WHERE k.id=sessions.id),1)',
-        ].join(' '))
+        ].join(' ')).run()
+        deletionChanged = updateDeleted.changes > 0
         db.exec("INSERT OR IGNORE INTO metadata VALUES ('revision',0),('unreadable',0),('limited_capacity',0)")
       })
       readable = true
@@ -597,6 +621,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
       if (!toolsOnly) {
         const minStage = isStaged ? STAGE_CORE : STAGE_TOOLS
         const coreTargets = []
+        const reusable = []
         for (const record of activeRecords) {
           const { header } = record
           const events = readLive(header.id)
@@ -618,10 +643,41 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
             }
           }
           if (!force && sigMatches && liveMatches && prev.stage >= minStage) continue
+          if (!force && !full && typeof canReuseContent === 'function'
+            && prev && prev.stage >= minStage && prev.stage <= STAGE_TOOLS
+            && (!liveStamps.has(header.id) || liveStamps.get(header.id) === liveKey)) {
+            const fromVersion = compatibleContentVersion(prev.signature, header, record, liveKey, buildOptions, contentVersion)
+            if (fromVersion !== null) {
+              let entry
+              try {
+                const row = getPayload.get(header.id)
+                if (row) entry = JSON.parse(row.payload)
+              } catch { /* Rebuild unreadable payloads normally. */ }
+              if (entry && canReuseContent({ fromVersion, toVersion: contentVersion, record, entry }) === true) {
+                reusable.push({ id: header.id, signature, stage: prev.stage, liveKey })
+                continue
+              }
+            }
+          }
           coreTargets.push({ record, events, signature, prev, liveKey })
         }
 
         let coreChanged = false
+        if (reusable.length > 0) {
+          const update = db.prepare('UPDATE sessions SET signature=? WHERE id=?')
+          for (let offset = 0; offset < reusable.length; offset += BATCH_SIZE * 4) {
+            const batch = reusable.slice(offset, offset + BATCH_SIZE * 4)
+            transaction(db, () => {
+              for (const item of batch) update.run(item.signature, item.id)
+            })
+            for (const item of batch) {
+              previous.set(item.id, { signature: item.signature, stage: item.stage })
+              if (item.liveKey !== null) liveStamps.set(item.id, item.liveKey)
+            }
+            await new Promise(resolve => setImmediate(resolve))
+          }
+          coreChanged = true
+        }
         if (coreTargets.length > 0) {
           progress = { active: true, done: 0, total: coreTargets.length, stage: 'core' }
           stages.core = { status: 'running', active: true, done: 0, total: coreTargets.length, completedAt: stages.core.completedAt }
@@ -663,7 +719,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
           }
         }
 
-        if (coreChanged || revision === 0 || full) {
+        if (coreChanged || deletionChanged || revision === 0 || full) {
           bumpMetadata(unreadable, full)
         }
         coreReady = true

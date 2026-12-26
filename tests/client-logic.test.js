@@ -3,6 +3,19 @@ import { test } from 'node:test'
 import { analyzeMoveSource, filterMoveWorkspaces, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, splitSessionIdPrefix, summarizeBatchMoveResult } from '../src/manager/client/logic.js'
 import { aliveSessionCount, applyTagFilter, ascBranchTime, authoritativeTitleForFirstPaint, branchTimeKey, canDropOnWorkspace, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, FORK_FAMILY_PALETTE, matchPointToActionSlot, matchWorkspaceFilter, moveNoticeText, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, planSidebarForkFamilies, remainingRows, resolveBranchPointAnchor, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, tagDeleteConfirm, titleBackfillDecision, TOAST_MAX_MS, TOAST_MIN_MS, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from '../src/manager/client/logic.js'
 
+test('workspace ID filters and move targets distinguish workspaces sharing a directory', () => {
+  const a = { workspaceId: 'a', workspacePath: '/shared', hasWorkspace: true }
+  const b = { workspaceId: 'b', path: '/shared' }
+  assert.equal(matchWorkspaceFilter(a, 'workspace:a'), true)
+  assert.equal(matchWorkspaceFilter(a, 'workspace:b'), false)
+  assert.equal(matchWorkspaceFilter(a, '/shared'), true)
+  assert.equal(canDropOnWorkspace(a, b), true)
+  assert.equal(canDropOnWorkspace(a, { ...b, workspaceId: 'a' }), false)
+  const source = analyzeMoveSource([a])
+  assert.equal(isMoveDestinationBlocked('/shared', source, 'a'), true)
+  assert.equal(isMoveDestinationBlocked('/shared', source, 'b'), false)
+})
+
 test('blocks the current workspace only when all selected sessions are already there', () => {
   const a = { workspacePath: '/source/' }
   const b = { workspacePath: '/destination' }

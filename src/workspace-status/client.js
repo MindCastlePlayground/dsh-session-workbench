@@ -1,9 +1,11 @@
 // Adapted from Stijnus/dsh-workspace-status v0.3.2 (c3ca1a0). See LICENSE.
+import { getSideUsage, subscribeSideUsage } from '../sidechat/visibility.js'
 import { openSidechat } from '../sidechat/navigation.js'
 import React from 'react'
 import { createPortal } from 'react-dom'
 import { measureClientPerf } from '../perf/client.js'
-import { projectActivity } from './activity.js'
+import { projectActivity, syncLiveTimestamps } from './activity.js'
+import { publishActivity } from './snapshot.js'
 import { getActiveDraftMap, getDraftSortMode, subscribeDraftSortMode, subscribeDraftState } from '../input-history/client.jsx'
 import {
   BASE_WORKBENCH_CSS,
@@ -34,172 +36,29 @@ function isFresh(updatedAt, now) {
   return now - updatedAt <= LIMITS.FINISHED_WINDOW_MS
 }
 
-/** Drop one Session from the watch (archived or gone). */
-function forget(watch, sessionId) {
-  watch.running.delete(sessionId)
-  watch.stoppedAt.delete(sessionId)
+// The fallback dots, accessible summary and portaled badges use the same
+// family counts. A background-only family still counts as active.
+function workspaceMarks(projected, now) {
+  const waiting = []
+  const running = []
+  const done = []
+  for (const [key, entry] of projected.counts) {
+    if (entry.waiting) waiting.push(key)
+    else if (entry.running) running.push(key)
+    else if (entry.unread && isFresh(projected.dimensions.get(key)?.latestDone, now)) done.push(key)
+  }
+  return { waiting, running, done }
 }
 
-/** Whether any direct subagent child of one Session is currently running. */
-function runsChild(sessionId, children, sessions, statuses) {
-  const kids = children.get(sessionId)
-  if (kids === undefined) return false
-  for (const childId of kids) {
-    const status = statuses?.get?.(childId)
-    const running = status?.running === undefined
-      ? sessions[childId]?.running === true
-      : status.running === true
-    if (running) return true
-  }
-  return false
-}
-
-/** Direct subagent children per parent Session id. */
-function childMap(sessions) {
-  const children = new Map()
-  for (const sessionId of Object.keys(sessions)) {
-    const row = sessions[sessionId]
-    if (row?.origin !== 'subagent' || typeof row.parentId !== 'string') continue
-    const list = children.get(row.parentId)
-    if (list === undefined) children.set(row.parentId, [sessionId])
-    else list.push(sessionId)
-  }
-  return children
-}
-
-/**
- * Legacy activity derivation kept for waiting-priority and recent-finished tracking.
- * @returns marked group keys by state, counts, display titles, and per-group tallies.
- */
-function deriveActivity(items, byId, statuses, archivedSessionIds, now, watch) {
-  const sessions = byId !== null && typeof byId === 'object' ? byId : {}
-  const archived = new Set(Array.isArray(archivedSessionIds) ? archivedSessionIds : [])
-  const statusMap = statuses !== null && typeof statuses?.get === 'function' ? statuses : undefined
-
-  const workspaceOf = new Map()
-  const titles = new Map()
-  for (const workspace of Array.isArray(items) ? items : []) {
-    if (workspace === null || typeof workspace !== 'object') continue
-    const key = typeof workspace.workspaceId === 'string' ? workspace.workspaceId : ''
-    titles.set(key, typeof workspace.title === 'string' ? workspace.title : '')
-    for (const sessionId of Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []) {
-      workspaceOf.set(sessionId, key)
-    }
-  }
-
-  const children = childMap(sessions)
-  const groups = new Map()
-  const tally = (key) => {
-    let group = groups.get(key)
-    if (group === undefined) {
-      group = { key, title: titles.get(key) ?? '', waiting: 0, running: 0, done: 0 }
-      groups.set(key, group)
-    }
-    return group
-  }
-
-  for (const sessionId of Object.keys(sessions).sort()) {
-    const row = sessions[sessionId]
-    if (row === null || row === undefined) continue
-    if (row.origin === 'subagent' || row.origin === 'side') continue
-    if (archived.has(sessionId)) {
-      forget(watch, sessionId)
-      continue
-    }
-
-    const status = statusMap?.get?.(sessionId)
-    const running = status?.running === true
-      || (status?.running === undefined && row.running === true)
-      || runsChild(sessionId, children, sessions, statusMap)
-    const waiting = status?.pendingInteraction !== undefined && status?.pendingInteraction !== null
-
-    if (running) {
-      watch.running.add(sessionId)
-      watch.stoppedAt.delete(sessionId)
-    } else if (watch.running.delete(sessionId) && status?.completionUnread === true) {
-      watch.stoppedAt.set(sessionId, now)
-    }
-
-    const recent = isFresh(row.updatedAt, now)
-      || (watch.stoppedAt.get(sessionId) !== undefined
-        && now - watch.stoppedAt.get(sessionId) <= LIMITS.FINISHED_WINDOW_MS)
-    const key = workspaceOf.has(sessionId) ? workspaceOf.get(sessionId) : ''
-
-    if (waiting) {
-      tally(key).waiting += 1
-    } else if (running) {
-      tally(key).running += 1
-    } else if (status?.completionUnread === true && recent) {
-      tally(key).done += 1
-    }
-  }
-
-  for (const sessionId of watch.running) {
-    if (sessions[sessionId] === undefined) watch.running.delete(sessionId)
-  }
-  for (const [sessionId, stoppedAt] of watch.stoppedAt) {
-    if (sessions[sessionId] === undefined || now - stoppedAt > LIMITS.FINISHED_WINDOW_MS) {
-      watch.stoppedAt.delete(sessionId)
-    }
-  }
-
-  const waitingKeys = []
-  const runningKeys = []
-  const doneKeys = []
-  const names = new Map()
-  const totals = { waiting: 0, running: 0, done: 0 }
-  let marked = 0
-  for (const group of groups.values()) {
-    const total = group.waiting + group.running + group.done
-    if (total === 0) continue
-    if (group.waiting > 0) waitingKeys.push(group.key)
-    else if (group.running > 0) runningKeys.push(group.key)
-    else doneKeys.push(group.key)
-    totals.waiting += group.waiting
-    totals.running += group.running
-    totals.done += group.done
-    marked += total
-    names.set(group.key, group.title)
-  }
-  waitingKeys.sort()
-  runningKeys.sort()
-  doneKeys.sort()
-
-  return { waiting: waitingKeys, running: runningKeys, done: doneKeys, totals, marked, names, byGroup: groups }
-}
-
-/** Accessible aggregate summary aligned with projectActivity + waiting/recent indicators. */
-function describe(legacyActivity, projected, totals, titleMap) {
+function describe(projected, totals, titleMap) {
   const separator = getMessage('activity.listSeparator')
   const clauses = []
-  if (totals.waiting > 0) clauses.push(getMessage('activity.waiting', { n: totals.waiting }))
-  if (totals.running > 0) clauses.push(getMessage('activity.running', { n: totals.running }))
-  if (totals.unread > 0) clauses.push(getMessage('activity.unread', { n: totals.unread }))
-  else if (legacyActivity.totals.done > 0) clauses.push(getMessage('activity.done', { n: legacyActivity.totals.done }))
-
-  const waitKeys = []
-  const runKeys = []
-  const unreadKeys = []
-  for (const [key, entry] of projected.counts) {
-    if ((entry?.waiting ?? 0) > 0) waitKeys.push(key)
-    else if ((entry?.running ?? 0) > 0) runKeys.push(key)
-    else if ((entry?.unread ?? 0) > 0) unreadKeys.push(key)
+  for (const kind of ['waiting', 'running', 'unread', 'failed']) {
+    if (totals[kind]) clauses.push(getMessage('activity.' + kind, { n: totals[kind] }))
   }
-  runKeys.sort()
-  unreadKeys.sort()
-
-  const orderedKeys = []
-  const seen = new Set()
-  for (const key of [...waitKeys, ...runKeys, ...unreadKeys, ...legacyActivity.done]) {
-    if (seen.has(key)) continue
-    seen.add(key)
-    orderedKeys.push(key)
-  }
-
-  const names = orderedKeys.map((key) => {
-    const title = titleMap.get(key) ?? legacyActivity.names.get(key)
-    return title !== undefined && title !== '' ? title : getMessage('activity.unnamed')
-  })
+  const keys = new Set([...projected.counts.keys()])
+  for (const [key, extra] of projected.workspaceExtras) if (extra.failed) keys.add(key)
+  const names = [...keys].map(key => titleMap.get(key) || getMessage('activity.unnamed'))
   const listed = names.slice(0, LIMITS.MAX_NAMES)
   const rest = names.length - listed.length
   if (rest > 0) listed.push(getMessage('activity.more', { n: rest }))
@@ -237,55 +96,6 @@ function findDirectChild(parent, attrName) {
     if (child.hasAttribute && child.hasAttribute(attrName)) return child
   }
   return null
-}
-
-function syncLiveTimestamps(liveMap, sessions, statuses, archivedIds) {
-  const now = Date.now()
-  const archived = new Set(Array.isArray(archivedIds) ? archivedIds : [])
-  const statusMap = statuses instanceof Map ? statuses : EMPTY_STATUSES
-  const safeSessions = sessions && typeof sessions === 'object' ? sessions : EMPTY_SESSIONS
-
-  for (const id of liveMap.keys()) {
-    if (!safeSessions[id] || archived.has(id)) liveMap.delete(id)
-  }
-
-  for (const [id, session] of Object.entries(safeSessions)) {
-    if (!session || archived.has(id)) continue
-    const status = statusMap.get(id)
-    const running = status?.running ?? session.running === true
-    const pending = status?.pendingInteraction
-    const pendingKey = pending == null
-      ? null
-      : (pending.key || pending.callId || pending.kind || 'pending')
-
-    let entry = liveMap.get(id)
-    if (!entry) {
-      liveMap.set(id, {
-        running,
-        pendingKey,
-        userObservedAt: 0,
-        finishedObservedAt: 0,
-        pendingObservedAt: pendingKey !== null ? now : 0,
-      })
-      continue
-    }
-
-    if (pendingKey !== null && pendingKey !== entry.pendingKey) {
-      entry.pendingObservedAt = now
-    } else if (pendingKey === null) {
-      entry.pendingObservedAt = 0
-    }
-    entry.pendingKey = pendingKey
-
-    if (!entry.running && running) {
-      entry.userObservedAt = now
-    } else if (entry.running && !running && pendingKey === null) {
-      entry.finishedObservedAt = now
-    }
-    entry.running = running
-  }
-
-  return liveMap
 }
 
 function isManagedNode(node) {
@@ -348,11 +158,13 @@ export function WorkspaceStatus({
   useSessionStatus,
   usePanelInfo,
   openSession,
+  jobsState,
 }) {
   const isWide = wide !== false
   const items = useStandard(useWorkspaces, state => state?.items, EMPTY_ITEMS)
   const archived = useStandard(useWorkspaces, state => state?.archivedSessionIds, EMPTY_ITEMS)
   const sessions = useStandard(useSessions, state => state?.byId, EMPTY_SESSIONS)
+  const projections = useStandard(useSessions, state => state?.projectionsBySession, EMPTY_SESSIONS)
   const statuses = useStandard(useSessionStatus, state => state, EMPTY_STATUSES)
   const activePanelId = useStandard(usePanelInfo, info => info?.activePanelId ?? null, null)
   const panelActive = activePanelId !== null
@@ -376,9 +188,23 @@ export function WorkspaceStatus({
     return map
   }, [items])
 
-  const watch = React.useRef(undefined)
-  if (watch.current === undefined) watch.current = { running: new Set(), stoppedAt: new Map() }
-
+  const [clockNow, setClockNow] = React.useState(() => Date.now())
+  const [liveJobs, setLiveJobs] = React.useState(EMPTY_MAP)
+  React.useEffect(() => {
+    if (!jobsState?.subscribe || !jobsState?.getSnapshot) return
+    // Reuse rosters the host is already watching. Other sessions use the
+    // persisted job events, without opening a stream per historical session.
+    const sync = () => {
+      const counts = new Map()
+      for (const [owner, rows] of Object.entries(jobsState.getSnapshot()?.rows ?? {})) {
+        const own = rows.filter(job => job.owner === owner)
+        if (own.length) counts.set(owner, own.filter(job => job.status === 'running' || job.status === 'stopping').length)
+      }
+      setLiveJobs(prev => counts.size === prev.size && [...counts].every(([id, n]) => prev.get(id) === n) ? prev : counts)
+    }
+    sync()
+    return jobsState.subscribe(sync)
+  }, [jobsState])
   const liveTimestampsRef = React.useRef(undefined)
   if (liveTimestampsRef.current === undefined) liveTimestampsRef.current = new Map()
 
@@ -387,13 +213,17 @@ export function WorkspaceStatus({
     const bump = () => setDraftTick((n) => n + 1)
     const u1 = subscribeDraftState(bump)
     const u2 = subscribeDraftSortMode(bump)
-    return () => { u1(); u2() }
+    const u3 = subscribeSideUsage(bump)
+    return () => { u1(); u2(); u3() }
   }, [])
 
   const projected = React.useMemo(() => {
     const liveMap = syncLiveTimestamps(liveTimestampsRef.current, sessions, statuses, archived)
     const result = typeof projectActivity === 'function'
       ? projectActivity(items, sessions, statuses, archived, liveMap, {
+        projections,
+        sideUsage: getSideUsage(),
+        bgJobsMap: liveJobs,
         draftMap: getActiveDraftMap(),
         draftSortMode: getDraftSortMode(),
       })
@@ -401,14 +231,12 @@ export function WorkspaceStatus({
     return {
       counts: result?.counts instanceof Map ? result.counts : EMPTY_MAP,
       workspaceExtras: result?.workspaceExtras ?? EMPTY_MAP,
+      dimensions: result?.dimensions ?? EMPTY_MAP,
       rows: Array.isArray(result?.rows) ? result.rows : EMPTY_ITEMS,
     }
-  }, [items, sessions, statuses, archived, draftTick])
-
-  const legacyActivity = React.useMemo(
-    () => deriveActivity(items, sessions, statuses, archived, Date.now(), watch.current),
-    [items, sessions, statuses, archived],
-  )
+  }, [items, sessions, projections, statuses, archived, draftTick, liveJobs])
+  React.useEffect(() => publishActivity(projected.rows, getActiveDraftMap()), [projected.rows, draftTick])
+  const marks = React.useMemo(() => workspaceMarks(projected, clockNow), [projected, clockNow])
 
   const totals = React.useMemo(() => {
     let running = 0
@@ -419,13 +247,15 @@ export function WorkspaceStatus({
       running += entry?.running ?? 0
       unread += entry?.unread ?? 0
     }
-    return { running, unread, waiting }
-  }, [projected.counts])
+    let failed = 0
+    for (const entry of projected.workspaceExtras.values()) failed += entry.failed
+    return { running, unread, waiting, failed }
+  }, [projected.counts, projected.workspaceExtras])
 
   const [mode, setMode] = React.useState(VIEW_MODE.WORKSPACES)
+  const [activityView, setActivityView] = React.useState('grouped')
   const [visibleLimit, setVisibleLimit] = React.useState(LIMITS.INITIAL_PAGE_SIZE)
   const [readCollapsed, setReadCollapsed] = React.useState(readInitialCollapsed)
-  const [clockNow, setClockNow] = React.useState(() => Date.now())
   const [anchors, setAnchors] = React.useState(() => ({
     switcherHost: null,
     messagesHost: null,
@@ -495,9 +325,9 @@ export function WorkspaceStatus({
     })
   }, [])
 
-  // Keep relative timestamps accurate only while the Messages list is visible.
+  // Expire recent completion highlights even in the workspace view.
   React.useEffect(() => {
-    if (!isWide || mode !== VIEW_MODE.MESSAGES || typeof document === 'undefined') return undefined
+    if (!isWide || (mode !== VIEW_MODE.MESSAGES && !marks.done.length) || typeof document === 'undefined') return undefined
     setClockNow(Date.now())
     const tick = () => {
       if (!document.hidden) setClockNow(Date.now())
@@ -508,7 +338,7 @@ export function WorkspaceStatus({
       clearInterval(timer)
       document.removeEventListener('visibilitychange', tick)
     }
-  }, [isWide, mode])
+  }, [isWide, mode, marks.done.length])
 
   // Track active tab scroll position continuously while settled in that tab.
   React.useEffect(() => {
@@ -690,7 +520,7 @@ export function WorkspaceStatus({
     }
   }, [isWide])
 
-  const hasActivity = legacyActivity.marked > 0 || totals.waiting > 0 || totals.running > 0 || totals.unread > 0
+  const hasActivity = totals.failed > 0 || totals.waiting > 0 || totals.running > 0 || totals.unread > 0
   const canPortal = typeof createPortal === 'function'
 
   return React.createElement(
@@ -699,12 +529,12 @@ export function WorkspaceStatus({
     React.createElement(
       'style',
       { 'data-plugin-css': SLOT_CONFIG.STYLE_ID },
-      BASE_WORKBENCH_CSS + rowFallbackCss(legacyActivity),
+      BASE_WORKBENCH_CSS + rowFallbackCss(marks),
     ),
     hasActivity && React.createElement(
       'span',
       { className: CLS.SR },
-      describe(legacyActivity, projected, totals, titleMap),
+      describe(projected, totals, titleMap),
     ),
     canPortal && isWide && anchors.switcherHost && createPortal(
       React.createElement(ViewSwitcher, {
@@ -721,6 +551,12 @@ export function WorkspaceStatus({
     canPortal && isWide && mode === VIEW_MODE.MESSAGES && anchors.messagesHost && createPortal(
       React.createElement(MessagesView, {
         rows: projected.rows,
+        activityView,
+        onActivityView: value => {
+          setActivityView(value)
+          setVisibleLimit(LIMITS.INITIAL_PAGE_SIZE)
+          if (listContainerRef.current) listContainerRef.current.scrollTop = 0
+        },
         sessions,
         statuses,
         currentId,
@@ -738,18 +574,19 @@ export function WorkspaceStatus({
     canPortal && isWide && mode === VIEW_MODE.WORKSPACES && anchors.workspaceRows.map((entry) => {
       const counts = projected.counts.get(entry.key)
       const extras = projected.workspaceExtras?.get(entry.key)
-      const legacyGroup = legacyActivity.byGroup.get(entry.key)
+      const dimensions = projected.dimensions.get(entry.key)
       const bgWaiting = extras?.bgWaiting ?? 0
       const running = extras ? extras.selfRunning : (counts?.running ?? 0)
       const unread = counts?.unread ?? 0
       const waiting = counts?.waiting ?? 0
       const failed = extras?.failed ?? 0
-      const recentDone = (legacyGroup?.done ?? 0) > 0
-      if (running <= 0 && bgWaiting <= 0 && unread <= 0 && waiting <= 0 && failed <= 0 && !recentDone) return null
+      const recentDone = isFresh(dimensions?.latestDone, clockNow)
+      if (running <= 0 && bgWaiting <= 0 && unread <= 0 && waiting <= 0 && failed <= 0 && !recentDone && !dimensions?.drafts) return null
       return createPortal(
         React.createElement(WorkspaceRowTail, {
           running,
           bgWaiting,
+          dimensions,
           unread,
           waiting,
           failed,
@@ -771,6 +608,7 @@ export function apply(ctx) {
         order: SLOT_CONFIG.ORDER,
         inject: () => ({
           openSession: sessionId => openNativeSession(ctx, sessionId),
+          jobsState: ctx.get?.('jobs')?.state,
         }),
       },
       WorkspaceStatus,

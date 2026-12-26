@@ -67,6 +67,8 @@ const FIELD_ALIASES = new Map([
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const MAX_TERMS = 12
+const QUOTES = new Map([['"', '"'], ["'", "'"], ['“', '”'], ['‘', '’'], ['「', '」'], ['『', '』']])
+const PIPE = /[|｜]/
 
 /**
  * Tokenize raw query string into raw tokens preserving quotes, `-` prefix,
@@ -77,18 +79,21 @@ function tokenize(raw) {
   const tokens = []
   let i = 0
   const len = input.length
+  let negateNext = false
 
   while (i < len) {
     while (i < len && /\s/.test(input[i])) i += 1
     if (i >= len) break
 
-    if (input[i] === '|') {
+    if (PIPE.test(input[i])) {
       tokens.push({ type: 'or' })
+      negateNext = false
       i += 1
       continue
     }
 
-    let negated = false
+    let negated = negateNext
+    negateNext = false
     if (input[i] === '-' && i + 1 < len && !/\s/.test(input[i + 1])) {
       negated = true
       i += 1
@@ -96,34 +101,37 @@ function tokenize(raw) {
 
     // Check for field qualifier: `identifier:` followed by value or quote
     let field = null
-    let colonPos = -1
-    if (input[i] !== '"' && input[i] !== "'") {
+    if (!QUOTES.has(input[i])) {
       let j = i
-      while (j < len && !/[\s:"'|]/.test(input[j])) j += 1
-      if (j > i && j < len && input[j] === ':' && j + 1 < len && !/\s/.test(input[j + 1])) {
+      while (j < len && !/[\s:："'“”‘’「」『』|｜]/.test(input[j])) j += 1
+      if (j > i && j < len && /[:：]/.test(input[j])) {
         const key = input.slice(i, j).toLowerCase()
         const mapped = FIELD_ALIASES.get(key)
         if (mapped) {
-          field = mapped
-          colonPos = j
-          i = j + 1
+          let start = j + 1
+          while (start < len && /\s/.test(input[start])) start += 1
+          if (start < len && !PIPE.test(input[start])) {
+            field = mapped
+            i = start
+          }
         }
       }
     }
 
     let phrase = false
     let value = ''
-    if (i < len && (input[i] === '"' || input[i] === "'")) {
+    if (i < len && QUOTES.has(input[i])) {
       const quote = input[i]
+      const close = QUOTES.get(quote)
       phrase = true
       i += 1
       const start = i
-      while (i < len && input[i] !== quote) i += 1
+      while (i < len && input[i] !== close) i += 1
       value = input.slice(start, i)
-      if (i < len && input[i] === quote) i += 1
+      if (i < len && input[i] === close) i += 1
     } else {
       const start = i
-      while (i < len && !/[\s|]/.test(input[i])) i += 1
+      while (i < len && !/[\s|｜]/.test(input[i])) i += 1
       value = input.slice(start, i)
     }
 
@@ -132,10 +140,17 @@ function tokenize(raw) {
       tokens.push({ type: 'or' })
       continue
     }
+    if (!negated && !phrase && field === null && value === 'AND') {
+      tokens.push({ type: 'and' })
+      continue
+    }
+    if (!negated && !phrase && field === null && value === 'NOT') {
+      negateNext = true
+      continue
+    }
 
     const normalized = value.trim().toLowerCase()
     if (normalized === '') {
-      if (colonPos >= 0 && !negated) continue
       continue
     }
     tokens.push({ type: 'term', negated, field, text: normalized, phrase })
@@ -190,6 +205,10 @@ export function parseSearchQuery(rawQuery) {
   let termCount = 0
 
   for (const tok of tokens) {
+    if (tok.type === 'and') {
+      hasSyntax = true
+      continue
+    }
     if (tok.type === 'or') {
       hasSyntax = true
       if (current.positives.length > 0 || current.negatives.length > 0) {
@@ -273,20 +292,23 @@ export function extractHighlightWords(rawQuery) {
  *     (or the clause has only negative terms, in which case non-empty text matches if none hit).
  *   - None of the clause's negative terms applicable to this field appear in `text`.
  */
-export function matchesTextForField(text, parsed, field) {
+export function matchesTextForField(text, parsed, field, { unqualifiedFields, partial = false } = {}) {
   if (!text || !parsed || parsed.clauses.length === 0) return false
   const lower = String(text).toLowerCase()
+  const unqualified = !unqualifiedFields || unqualifiedFields.includes(field)
   for (const clause of parsed.clauses) {
-    const applicablePos = clause.positives.filter((t) => t.field === null || t.field === field)
+    const applicablePos = clause.positives.filter((t) => (t.field === null && unqualified) || t.field === field)
     // If the clause has positive terms restricted to OTHER fields only, this field does not match them.
     if (clause.positives.length > 0 && applicablePos.length === 0) continue
-    let ok = true
-    for (const term of applicablePos) {
-      if (lower.indexOf(term.text) < 0) { ok = false; break }
-    }
+    // A session can satisfy unqualified and explicitly qualified terms in
+    // different rows. Show each contributing row after the session matched.
+    const groups = partial
+      ? [applicablePos.filter(t => t.field === null), applicablePos.filter(t => t.field === field)].filter(g => g.length)
+      : [applicablePos]
+    let ok = clause.positives.length === 0 || groups.some(group => group.every(term => lower.includes(term.text)))
     if (!ok) continue
     for (const neg of clause.negatives) {
-      if ((neg.field === null || neg.field === field) && lower.indexOf(neg.text) >= 0) {
+      if (((neg.field === null && unqualified) || neg.field === field) && lower.indexOf(neg.text) >= 0) {
         ok = false
         break
       }
@@ -294,6 +316,44 @@ export function matchesTextForField(text, parsed, field) {
     if (ok) return true
   }
   return false
+}
+
+/**
+ * Return the OR branches satisfied by a session's searchable fields.
+ * Each field may contain one string or an array of individual message values.
+ * Unqualified terms must occur together in one value. Explicit terms for the
+ * same field also share a value, while different fields can match separately.
+ */
+export function matchingSearchClauses(fields, parsed, { unqualifiedFields, unqualifiedValues, localExclusions = false } = {}) {
+  if (!parsed?.clauses?.length) return []
+  const values = Object.entries(fields ?? {}).map(([field, value]) => [
+    field,
+    (Array.isArray(value) ? value : [value])
+      .filter(value => typeof value === 'string' && value !== '')
+      .map(value => value.toLowerCase()),
+  ])
+  const defaults = unqualifiedFields ? new Set(unqualifiedFields) : null
+  const applies = (termField, name) => termField === null ? !defaults || defaults.has(name) : termField === name
+  const textsFor = (termField, name, texts) => termField === null && Object.hasOwn(unqualifiedValues ?? {}, name)
+    ? unqualifiedValues[name].map(text => text.toLowerCase()) : texts
+  return parsed.clauses.filter(clause => {
+    const groups = new Map()
+    for (const term of clause.positives) {
+      const field = term.field ?? null
+      if (!groups.has(field)) groups.set(field, [])
+      groups.get(field).push(term.text)
+    }
+    for (const [field, words] of groups) {
+      if (!values.some(([name, texts]) =>
+        applies(field, name) && textsFor(field, name, texts).some(text => words.every(word => text.includes(word))))) return false
+    }
+    for (const term of clause.negatives) {
+      if (localExclusions && !term.field) continue
+      if (values.some(([field, texts]) =>
+        applies(term.field, field) && textsFor(term.field, field, texts).some(text => text.includes(term.text)))) return false
+    }
+    return true
+  })
 }
 
 /**

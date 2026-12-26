@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { detectCapabilities, requireCapability } from '../src/manager/compat/capabilities.js'
+import { purgeSessionArtifacts } from '../src/manager/handle-era-ops.js'
 
 const legacyWorkspace = () => ({
   archiveSession() {}, headers: new Map(), sessionPaths: new Map(), replaceHeaderIndex() {},
@@ -83,4 +84,52 @@ test('requireCapability returns a stable conflict error', () => {
     assert.equal(error.code, 'DSM_CAPABILITY_UNAVAILABLE')
     return true
   })
+})
+
+test('0.4 native deletion controls purge even when a private root exists', async () => {
+  const service = {
+    root: '/sessions', open() {}, stat() {},
+    capabilities: () => ({ delete: false }),
+    async reserveDeletion() { throw new Error('must not reserve') },
+  }
+  const disabled = detectCapabilities({ persistence: service, workspaceRegistry: legacyWorkspace() })
+  assert.equal(disabled.actions.physicalPurge.available, false)
+  assert.throws(() => requireCapability(disabled, 'purge'), { code: 'DSM_CAPABILITY_UNAVAILABLE' })
+  await assert.rejects(purgeSessionArtifacts(service, 's', {}), { code: 'DSM_CAPABILITY_UNAVAILABLE' })
+  service.capabilities = () => ({ delete: true })
+  delete service.reserveDeletion
+  assert.equal(detectCapabilities({ persistence: service }).actions.physicalPurge.available, false)
+  service.reserveDeletion = async () => ({ async delete() {}, async release() {} })
+  assert.equal(detectCapabilities({ persistence: service }).actions.physicalPurge.available, true)
+})
+
+test('native deletion reports an owned session and releases reservations on delete failure', async () => {
+  const busy = Object.assign(new Error('already owned'), { name: 'SessionAlreadyOwnedError' })
+  const service = { capabilities: () => ({ delete: true }), async reserveDeletion() { throw busy } }
+  await assert.rejects(purgeSessionArtifacts(service, 's', {}), error => {
+    assert.equal(error.code, 'DSM_SESSION_BUSY')
+    assert.equal(error.status, 409)
+    assert.match(error.message, /DSH.*关闭会话.*重试删除/)
+    return true
+  })
+  let released = 0
+  service.reserveDeletion = async () => ({
+    async delete() { throw new Error('delete failed') },
+    async release() { released++ },
+  })
+  await assert.rejects(purgeSessionArtifacts(service, 's', {}), /delete failed/)
+  assert.equal(released, 1)
+})
+
+test('native deletion checks storage after releasing reservation', async () => {
+  const calls = []
+  const service = {
+    capabilities: () => ({ delete: true }),
+    async reserveDeletion() {
+      return { async delete() { calls.push('delete') }, async release() { calls.push('release') } }
+    },
+    async stat() { calls.push('stat'); return { header: { id: 's' } } },
+  }
+  await assert.rejects(purgeSessionArtifacts(service, 's', {}), { code: 'DSM_PURGE_INCOMPLETE' })
+  assert.deepEqual(calls, ['delete', 'release', 'stat'])
 })

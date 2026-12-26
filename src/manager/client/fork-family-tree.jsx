@@ -16,6 +16,7 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { activeSidechatId, requestSidechat } from '../../sidechat/navigation.js'
 
 const VIEW_SLOT_NAME = 'conversation.view'
 const VIEW_SLOT_ID = 'dswb-fork-family-tree'
@@ -39,6 +40,7 @@ const BRANCH_PALETTE = [
 // Single-slot short-lived warm cache (cleared automatically after UNLOAD_DELAY_MS).
 let warmCache = null // { sessionId, data, expandedIds, memberIds }
 const WARM_FAMILY_LRU_MAX = 5
+const treePositions = new Map()
 const warmFamilyLru = new Map() // rootId -> { data, memberIds, expandedIds }
 let warmTeardownTimer = null
 let activeStyleUsers = 0
@@ -189,6 +191,14 @@ const FORK_TREE_CSS = `
 .dswb-fft-fork-turn{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;font-weight:700;color:var(--fft-text)}
 .dswb-fft-fork-pill{display:inline-flex;align-items:center;gap:3px;font-size:10px;font-weight:600;padding:1px 6px;border-radius:999px;background:color-mix(in srgb,var(--fft-stroke) 20%,var(--dsw-alias-bg-layer-1,#161b26));box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--fft-border);color:var(--fft-text);font-variant-numeric:tabular-nums;line-height:1.3}
 @media (hover:hover){.dswb-fft-fork-pill:hover{background:color-mix(in srgb,var(--fft-stroke) 30%,var(--dsw-alias-bg-layer-1,#161b26))}}
+.dswb-fft-origin{color:var(--dsw-alias-label-link,#4785dc);font-size:11px;font-weight:500;white-space:nowrap}
+.dswb-fft-side{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex:none;font:inherit;font-size:11px;font-weight:500;line-height:1.35;cursor:pointer;border:0;border-radius:6px;padding:2px 6px;color:var(--dsw-alias-label-link,#4785dc);background:color-mix(in srgb,currentColor 10%,transparent)}
+.dswb-fft-side:hover,.dswb-fft-side[aria-expanded=true]{background:color-mix(in srgb,currentColor 19%,transparent)}
+.dswb-fft-side:focus-visible{outline:2px solid currentColor;outline-offset:1px}
+.dswb-fft-tb-left .dswb-fft-side{height:28px;padding:0 9px;font-size:12px}
+.dswb-fft-menu-origin{display:flex;align-items:center;gap:7px;font-size:12px;padding:7px 10px 3px;font-weight:500;color:var(--dsw-alias-label-secondary,#8190a5)}
+.dswb-fft-menu-origin span:first-child{flex:none;font-variant-numeric:tabular-nums}
+.dswb-fft-menu-origin:not(:first-child){border-top:1px solid var(--dsw-alias-border-l1,#8883);margin-top:4px}
 .dswb-fft-fork-prev{font-size:11px;line-height:1.3;color:var(--dsw-alias-label-primary,inherit);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}
 .dswb-fft-fork-group{position:absolute;border-radius:12px;border:1px dashed color-mix(in srgb,var(--fft-stroke) 32%,transparent);background:color-mix(in srgb,var(--fft-stroke) 4%,transparent);pointer-events:none;box-sizing:border-box}
 .dswb-fft-fork-group-lbl{position:absolute;top:-9px;left:12px;padding:0 6px;border-radius:4px;background:var(--dsw-alias-bg-base,#111520);color:var(--fft-text);font-size:10px;font-weight:600;letter-spacing:.01em;font-variant-numeric:tabular-nums}
@@ -303,7 +313,7 @@ const FORK_TREE_CSS = `
  * Segment a branch's own turns into individual fork/turn nodes and collapsible
  * stacked-card runs whenever >= `foldThreshold` consecutive turns have no fork.
  */
-export function segmentBranchTurns(sessionId, ownTurns, forkTurnsSet, foldThreshold = FOLD_THRESHOLD) {
+export function segmentBranchTurns(sessionId, ownTurns, forkTurnsSet, foldThreshold = FOLD_THRESHOLD, sideTurns = null) {
   const turns = Array.isArray(ownTurns) ? ownTurns : []
   const segments = []
   let run = []
@@ -331,6 +341,9 @@ export function segmentBranchTurns(sessionId, ownTurns, forkTurnsSet, foldThresh
     if (forkTurnsSet.has(t.turn)) {
       flushRun()
       segments.push({ kind: 'fork', id: `${sessionId}:fork-${t.turn}`, turn: t })
+    } else if (sideTurns?.has(t.turn)) {
+      flushRun()
+      segments.push({ kind: 'turn', id: sessionId + ':t' + t.turn, turn: t })
     } else {
       run.push(t)
     }
@@ -375,7 +388,7 @@ const LAYOUT = {
  * - Single-turn multi-branch siblings (fanout >= 2) share one vertical metro-rail
  *   trunk framed in a subtle group lane with `#1/#2/...` badges and collapsible toggle.
  */
-export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = null) {
+export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = null, sidesBySession = new Map()) {
   if (!root) return { width: 640, height: 240, items: [], edges: [], groups: [], foldIds: [], currentPos: null }
 
   const expanded = expandedIds instanceof Set ? expandedIds : new Set()
@@ -402,7 +415,8 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
     }
 
     const forkTurnsSet = new Set(childrenByTurn.keys())
-    const segments = segmentBranchTurns(node.id, node.ownTurns, forkTurnsSet)
+    const sideTurns = sidesBySession.get(node.id)
+    const segments = segmentBranchTurns(node.id, node.ownTurns, forkTurnsSet, FOLD_THRESHOLD, sideTurns)
     for (const seg of segments) {
       if (seg.kind === 'fold') foldIds.push(seg.id)
     }
@@ -518,6 +532,7 @@ export function computeHorizontalLayout(root, expandedIds, collapsedForkIds = nu
         }
       }
 
+      if (seg.turn && sidesBySession.get(node.id)?.get(seg.turn.turn)?.length) segW += 58
       const edgeOnCurrentPath = Boolean(node.isCurrent || (containsCurrent && currentForkSegIndex >= 0 && segIdx <= currentForkSegIndex))
 
       // Horizontal connector from previous item to this segment
@@ -781,13 +796,14 @@ function CheckIcon({ size = 14 }) {
 }
 
 function TurnJumpMenu({ menu, onClose, openSession, onRename, onAutoRename, busyKind }) {
-  const { node, turns = [], allowRename = false, anchor, x, y } = menu
+  const { node, turns = [], allowRename = false, anchor, x, y, sides } = menu
+  const rows = sides ? sides.flatMap(side => side.turns.map(turn => ({ side, turn }))) : turns.map(turn => ({ node, turn }))
   const ref = useRef(null)
   const [page, setPage] = useState(0)
   const pageSize = 8
-  const pages = Math.ceil(turns.length / pageSize)
+  const pages = Math.ceil(rows.length / pageSize)
   const hasTurns = turns.length > 0
-  const single = turns.length === 1
+  const single = !sides && turns.length === 1
   const isBusy = Boolean(busyKind)
   const showHeader = allowRename || turns.length > 1
 
@@ -838,10 +854,10 @@ function TurnJumpMenu({ menu, onClose, openSession, onRename, onAutoRename, busy
     <div
       className="dswb-fft-menu"
       role="menu"
-      aria-label={allowRename ? '分支操作与轮次跳转' : '跳转到轮次'}
+      aria-label={sides ? '侧聊轮次' : allowRename ? '分支操作与轮次跳转' : '跳转到轮次'}
       ref={ref}
       style={{
-        width: turns.length > 1 ? 284 : (allowRename ? undefined : 'max-content'),
+        width: sides ? 320 : turns.length > 1 ? 284 : (allowRename ? undefined : 'max-content'),
         minWidth: allowRename && turns.length <= 1 ? 204 : undefined,
         maxWidth: allowRename && turns.length <= 1 ? 'min(284px, calc(100vw - 16px))' : undefined,
       }}
@@ -889,10 +905,17 @@ function TurnJumpMenu({ menu, onClose, openSession, onRename, onAutoRename, busy
           {!single && <div className="dswb-fft-menu-sub">跳转到轮次</div>}
         </>
       )}
-      {turns.slice(page * pageSize, (page + 1) * pageSize).map(t => (
-        <button key={t.turn} type="button" role="menuitem" tabIndex={-1} title={t.preview}
-          aria-label={`跳转到第 ${t.turn} 轮`}
-          onClick={() => { onClose(); openSession(node, t) }}>
+      {rows.slice(page * pageSize, (page + 1) * pageSize).map(({ turn: t, side }, index) => (
+        <React.Fragment key={(side?.id ?? node.id) + ':' + t.turn}>
+        {side && (!index || rows[page * pageSize + index - 1].side !== side) && (
+          <div className="dswb-fft-menu-origin">
+            <span>来源 T{side.sourceTurn.turn}</span>
+            <span className="dswb-fft-menu-text">{side.title && side.title !== '侧边对话' ? side.title : side.sourceTurn.preview || '侧聊'}</span>
+          </div>
+        )}
+        <button type="button" role="menuitem" tabIndex={-1} title={t.preview}
+          aria-label={side ? '侧聊第 ' + t.turn + ' 轮 · ' + t.preview : '跳转到第 ' + t.turn + ' 轮'}
+          onClick={() => { onClose(); openSession(side ?? node, t) }}>
           {single ? (
             <>
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -907,6 +930,7 @@ function TurnJumpMenu({ menu, onClose, openSession, onRename, onAutoRename, busy
             </>
           )}
         </button>
+        </React.Fragment>
       ))}
       {pages > 1 && (
         <div className="dswb-fft-menu-pages">
@@ -1269,20 +1293,19 @@ export function watchTreeTurns(source, refresh) {
   })
 }
 
-function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSource }) {
+function ForkFamilyTreeCanvas({ sessionId, getSideId, openSession, liveRunningIds, eventSource }) {
   const [initialWarm] = useState(() => lookupWarmFamily(sessionId))
+  const [position] = useState(() => treePositions.get(sessionId))
   const [data, setData] = useState(() => (initialWarm ? initialWarm.data : null))
   const [loading, setLoading] = useState(() => !initialWarm)
   const [error, setError] = useState(null)
-  const [expandedIds, setExpandedIds] = useState(() => (
-    initialWarm && initialWarm.expandedIds
-      ? new Set(initialWarm.expandedIds)
-      : new Set()
-  ))
-  const [collapsedForkIds, setCollapsedForkIds] = useState(() => new Set())
+  const [expandedIds, setExpandedIds] = useState(() => new Set(position?.expandedIds ?? initialWarm?.expandedIds))
+  const [collapsedForkIds, setCollapsedForkIds] = useState(() => new Set(position?.collapsedForkIds))
   const [selected, setSelected] = useState(null)
-  const [pages, setPages] = useState({})
-  const [zoom, setZoom] = useState(1)
+  const [sideFocus, setSideFocus] = useState(null)
+  const focusRequest = useRef(null)
+  const [pages, setPages] = useState(() => position?.pages ?? {})
+  const [zoom, setZoom] = useState(() => position?.zoom ?? 1)
   const [menu, setMenu] = useState(null)
   const [editPopover, setEditPopover] = useState(null) // { x, y, node, turn }
   const [renameForm, setRenameForm] = useState(null)
@@ -1298,6 +1321,23 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
 
   const viewportRef = useRef(null)
   const dragRef = useRef(null)
+  const restored = useRef(false)
+  const currentPosition = useRef(null)
+  currentPosition.current = { expandedIds, collapsedForkIds, pages, zoom }
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    return () => {
+      treePositions.delete(sessionId)
+      treePositions.set(sessionId, { ...currentPosition.current, left: viewport.scrollLeft, top: viewport.scrollTop })
+      if (treePositions.size > WARM_FAMILY_LRU_MAX) treePositions.delete(treePositions.keys().next().value)
+    }
+  }, [sessionId, Boolean(data)])
+  useLayoutEffect(() => {
+    if (!data || !position || !viewportRef.current || restored.current) return
+    restored.current = true
+    viewportRef.current.scrollTo(position.left, position.top)
+  }, [data, position])
 
   useEffect(() => {
     mountedRef.current = true
@@ -1305,6 +1345,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
     acquireStyleTag()
     return () => {
       mountedRef.current = false
+      focusRequest.current?.abort()
       if (noticeTimerRef.current) {
         clearTimeout(noticeTimerRef.current)
         noticeTimerRef.current = null
@@ -1522,9 +1563,28 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
     previousRunning.current = runningKey
   }, [runningKey, scheduleRefresh])
 
+  const sidesBySession = useMemo(() => {
+    const sessions = new Map()
+    for (const side of data?.sideChats ?? []) {
+      if (!side.turns.length || !side.sourceTurn) continue
+      const id = side.parentSession
+      if (!sessions.has(id)) sessions.set(id, new Map())
+      const turns = sessions.get(id)
+      const n = side.sourceTurn.turn
+      if (!turns.has(n)) turns.set(n, [])
+      turns.get(n).push(side)
+    }
+    // An unsent side has a source but no turns. Reveal just the source card.
+    if (sideFocus) {
+      if (!sessions.has(sessionId)) sessions.set(sessionId, new Map())
+      const turns = sessions.get(sessionId)
+      if (!turns.has(sideFocus.turn)) turns.set(sideFocus.turn, [])
+    }
+    return sessions
+  }, [data, sessionId, sideFocus])
   const layout = useMemo(
-    () => computeHorizontalLayout(data?.root || null, expandedIds, collapsedForkIds),
-    [data, expandedIds, collapsedForkIds],
+    () => computeHorizontalLayout(data?.root || null, expandedIds, collapsedForkIds, sidesBySession),
+    [data, expandedIds, collapsedForkIds, sidesBySession],
   )
 
   const openEditPopover = useCallback((ev, node, turn) => {
@@ -1560,12 +1620,33 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
     }
   }, [openSession])
 
+  const renderSideLink = (sides, turn) => {
+    if (!sides?.length) return null
+    const label = (turn ? '第 ' + turn.turn + ' 轮的' : '分支树中的') + ' ' + sides.length + ' 个侧聊'
+    return <button type="button" className="dswb-fft-side" title={label} aria-label={label} aria-haspopup="menu"
+      aria-expanded={menu?.sides === sides} onDoubleClick={event => event.stopPropagation()} onClick={event => {
+        event.stopPropagation()
+        const anchor = event.currentTarget
+        const rect = anchor.getBoundingClientRect()
+        setMenu({ sides, anchor, x: rect.left, y: rect.bottom + 4 })
+      }}>
+      <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4">
+        <path d="M3.5 2.5h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-6L3 14v-2.5A2 2 0 0 1 1.5 9.5v-5a2 2 0 0 1 2-2ZM5 6h6M5 8.5h4" />
+      </svg>
+      {sides.length} 侧聊
+    </button>
+  }
+
   const renderTurnBadges = (node, turn) => {
     const autoInfo = formatAutoGroupInfo(turn)
     const edit = turn?.editHistory
-    if (!autoInfo && !edit) return null
+    const sides = sidesBySession.get(node.id)?.get(turn.turn)
+    const blankOrigin = sideFocus?.turn === turn.turn && sessionId === node.id && !sides?.length
+    if (!autoInfo && !edit && !sides?.length && !blankOrigin) return null
     return (
       <span className="dswb-fft-turn-badges">
+        {blankOrigin && <span className="dswb-fft-origin">侧聊来源</span>}
+        {renderSideLink(sides, turn)}
         {autoInfo && (
           <span
             className="dswb-fft-goal-pill"
@@ -1610,13 +1691,58 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
   const expandAll = useCallback(() => setExpandedIds(new Set(layout.foldIds)), [layout.foldIds])
   const collapseAll = useCallback(() => setExpandedIds(new Set()), [])
 
-  const focusCurrent = useCallback(() => {
+  const focusCurrent = async () => {
+    focusRequest.current?.abort()
+    const request = new AbortController()
+    focusRequest.current = request
+    const sideId = getSideId()
+    setNotice(null)
+    if (!sideId) {
+      setSideFocus(null)
+      setSelected(prev => prev?.sideOrigin ? null : prev)
+      const vp = viewportRef.current
+      if (!vp || !layout.currentPos) return
+      vp.scrollTo({
+        left: Math.max(0, layout.currentPos.x * zoom - vp.clientWidth * 0.28),
+        top: Math.max(0, layout.currentPos.y * zoom - vp.clientHeight * 0.42),
+        behavior: 'smooth',
+      })
+      return
+    }
+    try {
+      const location = data?.sideChats?.find(side => side.id === sideId)
+        ?? await requestSidechat(sideId, { action: 'location' }, request.signal)
+      if (request.signal.aborted || getSideId() !== sideId) return
+      if (location.parentSession !== sessionId || !location.sourceTurn) {
+        showNotice('error', '未找到这条侧聊的来源轮次')
+        return
+      }
+      // Reveal a collapsed ancestor only when it hides the current branch.
+      if (!layout.currentPos) setCollapsedForkIds(new Set())
+      setSideFocus({ ...location.sourceTurn, request })
+    } catch (err) {
+      if (!request.signal.aborted) showNotice('error', err.message || '无法读取侧聊来源')
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (!sideFocus || focusRequest.current !== sideFocus.request || !data) return
+    focusRequest.current = null
+    const item = layout.items.find(i => i.node.id === sessionId && i.seg?.turn?.turn === sideFocus.turn)
+    const target = item ?? layout.items.find(i => i.kind === 'branch' && i.node.id === sessionId)
     const vp = viewportRef.current
-    if (!vp || !layout.currentPos) return
-    const targetLeft = Math.max(0, layout.currentPos.x * zoom - vp.clientWidth * 0.28)
-    const targetTop = Math.max(0, layout.currentPos.y * zoom - vp.clientHeight * 0.42)
-    vp.scrollTo({ left: targetLeft, top: targetTop, behavior: 'smooth' })
-  }, [layout.currentPos, zoom])
+    if (!target || !vp) {
+      showNotice('error', '当前分支树中没有这条侧聊的来源')
+      return
+    }
+    setSelected({ kind: 'turn', id: item?.id ?? sessionId + ':origin-' + sideFocus.turn,
+      turn: item?.seg.turn ?? sideFocus, node: target.node, fanout: item?.fanout, sideOrigin: true })
+    vp.scrollTo({
+      left: Math.max(0, (target.x + target.w / 2) * zoom - vp.clientWidth / 2),
+      top: Math.max(0, (target.y + target.h / 2) * zoom - vp.clientHeight / 2),
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    })
+  }, [sideFocus, data, layout, sessionId, showNotice, zoom])
 
   const fitCanvas = useCallback(() => {
     const vp = viewportRef.current
@@ -1659,11 +1785,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
             {stats.branchPointCount} 处分叉{stats.maxFanout > 1 ? `（最大 ${stats.maxFanout} 支）` : ''}
           </span>
           <span className="dswb-fft-stat">共 {stats.totalTurns} 轮</span>
-          {stats.sessionCount <= 1 && !loading && !error && (
-            <span style={{ fontSize: 11, color: 'var(--dsw-alias-label-tertiary,#8b95a7)' }}>
-              当前会话暂无 Fork 分支，以下为本会话轮次时间线
-            </span>
-          )}
+          {renderSideLink(data?.sideChats)}
         </div>
         <div className="dswb-fft-tb-right">
           {layout.foldIds.length > 0 && (
@@ -1856,7 +1978,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
                 const isSel = selected?.kind === 'branch' && selected.id === item.node.id
                 const opKind = pendingOps[item.node.id]
                 const metaParts = [
-                  item.node.forkTurn ? `自 T${item.node.forkTurn}` : item.node.origin === 'side' ? '来源轮次未知' : '根会话',
+                  item.node.forkTurn ? `自 T${item.node.forkTurn}` : '根会话',
                   `+${item.node.ownTurns.length} 轮`,
                   `共 ${item.node.totalTurnCount} 轮`,
                 ]
@@ -1874,7 +1996,6 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
                       }}
                     >
                       <span className="dswb-fft-branch-top">
-                        {item.node.origin === 'side' && <span className="dswb-fft-branch-idx">侧聊</span>}
                         {item.siblingCount > 1 && (
                           <span className="dswb-fft-branch-idx">#{item.siblingIndex}</span>
                         )}
@@ -2143,7 +2264,7 @@ function ForkFamilyTreeCanvas({ sessionId, openSession, liveRunningIds, eventSou
           ) : selected?.kind === 'turn' ? (
             <>
               <strong>
-                {selected.node.title} · T{selected.turn.turn}
+                {selected.sideOrigin ? '侧聊来源 · ' : ''}{selected.node.title} · T{selected.turn.turn}
                 {formatAutoGroupInfo(selected.turn) ? `（${formatAutoGroupInfo(selected.turn).title}）` : ''}
                 {selected.turn.editHistory ? `（✎ ${selected.turn.editHistory.totalVersions} 个编辑版本）` : ''}
                 {selected.fanout ? `（${selected.fanout} 分支分叉点）` : ''}：
@@ -2230,7 +2351,7 @@ function collectLiveRunningIds(byId, statusMap) {
     const st = statusMap instanceof Map ? statusMap.get(id) : undefined
     const isRun = st?.running ?? session.running === true
     if (!isRun) continue
-    if (session.origin === 'subagent' && session.parentId) {
+    if ((session.origin === 'subagent' || session.origin === 'side') && session.parentId) {
       const root = resolveRoot(session)
       if (root) next.add(root)
     } else {
@@ -2284,7 +2405,11 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
       } catch { /* ignore */ }
       return ''
     }
-    const sid = resolveSid()
+    const selectedId = resolveSid()
+    const summary = sessionsById?.[selectedId]
+    const isSide = summary?.origin === 'side'
+    const sid = isSide ? summary.parentId : selectedId
+    const getSideId = () => isSide ? selectedId : activeSidechatId(ctx.get('sidebarRight'))
     const eventSource = ctx.get?.('sessions')?.binding?.(sid)?.eventSource
 
     useEffect(() => {
@@ -2293,7 +2418,7 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
 
     const openSession = (node, turn) => {
       if (node.virtual) return
-      const isCurrentTarget = sid && String(node.id) === sid
+      const isCurrentTarget = selectedId && String(node.id) === selectedId
       if (isCurrentTarget) {
         if (turn) deps.openBranch(node, turn)
         switchToChatTab(hostRef.current, props.openView)
@@ -2308,7 +2433,7 @@ function createForkFamilyTreeShell(ctx, deps = {}) {
     // overhead while hidden AND avoids the 0px height deadlock before styles mount.
     return (
       <div ref={hostRef} className="dswb-fft-host" style={{ width: '100%', height: '100%', minHeight: 240 }}>
-        {sid ? <ForkFamilyTreeCanvas key={sid} sessionId={sid} openSession={openSession} liveRunningIds={liveRunningIds} eventSource={eventSource} /> : null}
+        {sid ? <ForkFamilyTreeCanvas key={sid} sessionId={sid} getSideId={getSideId} openSession={openSession} liveRunningIds={liveRunningIds} eventSource={eventSource} /> : null}
       </div>
     )
   }

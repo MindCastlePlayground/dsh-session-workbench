@@ -1,8 +1,5 @@
 import { TIMESTAMPS_PROJECTION_KEY } from './timestamps-projection.js'
 
-/**
- * Pure activity projection for the sidebar workspace indicators and Messages inbox.
- */
 export const MESSAGE_GROUP = Object.freeze({
   DRAFTING: 'drafting',
   RUNNING: 'running',
@@ -10,65 +7,23 @@ export const MESSAGE_GROUP = Object.freeze({
   FINISHED: 'finished',
 })
 
-const TIER = Object.freeze({
-  DRAFTING: -1,
-  RUNNING: 0,
-  WAITING: 1,
-  FINISHED_UNREAD: 2,
-  FINISHED_READ: 3,
-})
-
-function pickTime(...candidates) {
-  for (const value of candidates) {
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value
-  }
-  return 0
+function time(...values) {
+  return values.find(value => Number.isFinite(value) && value > 0) ?? 0
 }
 
-function resolveStatusMap(statuses) {
-  return statuses instanceof Map ? statuses : new Map()
+function count(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : 0
 }
 
-function resolveRootParentId(session, byId) {
-  let cur = session.parentId
-  const seen = new Set([session.id])
-  while (cur && !seen.has(cur)) {
-    seen.add(cur)
-    const parent = byId[cur]
-    if (!parent || parent.origin !== 'subagent' || !parent.parentId) return cur
-    cur = parent.parentId
+function rootFor(id, session, byId, archived) {
+  const seen = new Set([id])
+  while (session?.origin === 'subagent') {
+    id = session.parentId
+    if (!id || seen.has(id) || archived.has(id)) return null
+    seen.add(id)
+    session = byId[id]
   }
-  return session.parentId
-}
-
-function collectSubagentStates(byId, statusMap, archived, isRunning, liveMap) {
-  const activeParents = new Map() // rootId -> running subagent count
-  const waitingParentAt = new Map() // rootId -> latest pending request timestamp
-  const waitingParentInteraction = new Map() // rootId -> pendingInteraction object
-  for (const session of Object.values(byId)) {
-    if (!session || session.origin !== 'subagent' || !session.parentId || archived.has(session.id)) continue
-    const rootId = resolveRootParentId(session, byId)
-    if (!rootId) continue
-    if (isRunning(session.id, session)) {
-      activeParents.set(rootId, (activeParents.get(rootId) ?? 0) + 1)
-    }
-    const status = statusMap.get(session.id)
-    if (status?.pendingInteraction != null) {
-      const timestamps = session.projectionValues?.[TIMESTAMPS_PROJECTION_KEY]
-      const liveEntry = liveMap?.get?.(session.id)
-      const requestAt = pickTime(
-        timestamps?.pendingRequestAt,
-        liveEntry?.pendingObservedAt,
-        session.updatedAt,
-      )
-      const prev = waitingParentAt.get(rootId) ?? 0
-      if (requestAt >= prev) {
-        waitingParentAt.set(rootId, requestAt)
-        waitingParentInteraction.set(rootId, status.pendingInteraction)
-      }
-    }
-  }
-  return { activeParents, waitingParentAt, waitingParentInteraction }
+  return session ? id : null
 }
 
 function resolveGroup(running, waiting) {
@@ -77,162 +32,219 @@ function resolveGroup(running, waiting) {
   return MESSAGE_GROUP.FINISHED
 }
 
-function resolveSortAt(group, session, timestamps, liveEntry, waitingParentAtValue) {
-  const listMeta = session.projectionValues?.sessionListMetadata
-  const updatedAt = pickTime(session.updatedAt)
-  const rawUserAt = pickTime(timestamps?.lastUserAt, listMeta?.lastPromptAt)
-  const rawFinishedAt = pickTime(
-    timestamps?.lastFinishedAt,
-    session.lastReplyAt,
-    session.lastFinishedAt,
-  )
-  const rawPendingAt = pickTime(waitingParentAtValue, timestamps?.pendingRequestAt)
-
-  if (group === MESSAGE_GROUP.WAITING) {
-    return pickTime(rawPendingAt, liveEntry?.pendingObservedAt, rawUserAt, updatedAt)
-  }
-
-  if (group === MESSAGE_GROUP.RUNNING) {
-    const liveUserAt = pickTime(liveEntry?.userObservedAt)
-    const userAt = liveUserAt > rawUserAt && rawUserAt < rawFinishedAt
-      ? liveUserAt
-      : rawUserAt
-    return pickTime(userAt, updatedAt)
-  }
-
-  const liveFinishedAt = pickTime(liveEntry?.finishedObservedAt)
-  const finishedAt = rawFinishedAt > 0
-    ? (liveFinishedAt > rawFinishedAt && liveFinishedAt >= rawUserAt && rawFinishedAt < rawUserAt
-      ? liveFinishedAt
-      : rawFinishedAt)
-    : liveFinishedAt
-  return pickTime(finishedAt, updatedAt)
-}
-
 export function rowPriorityTier(row) {
-  if (!row) return TIER.FINISHED_READ
-  const group = row.group ?? resolveGroup(Boolean(row.running), Boolean(row.waiting))
-  if (group === MESSAGE_GROUP.DRAFTING) return TIER.DRAFTING
-  if (group === MESSAGE_GROUP.RUNNING) return TIER.RUNNING
-  if (group === MESSAGE_GROUP.WAITING) return TIER.WAITING
-  return (row.unread || row.failed) ? TIER.FINISHED_UNREAD : TIER.FINISHED_READ
+  if (!row) return 3
+  const group = row.group ?? resolveGroup(row.running, row.waiting)
+  if (group === MESSAGE_GROUP.DRAFTING) return -1
+  if (group === MESSAGE_GROUP.RUNNING) return 0
+  if (group === MESSAGE_GROUP.WAITING) return 1
+  return row.unread || row.failed ? 2 : 3
 }
 
-export function projectActivity(items, byId, statuses, archivedIds, liveTimestamps, draftOptions = null) {
+// Only observe transitions. Opening a window with pending requests or drafts
+// must not manufacture a new start, finish or edit time.
+export function syncLiveTimestamps(live, sessions, statuses, archivedIds, now = Date.now()) {
+  const archived = new Set(archivedIds ?? [])
+  for (const id of live.keys()) if (!sessions[id] || archived.has(id)) live.delete(id)
+  for (const [id, session] of Object.entries(sessions)) {
+    if (!session || archived.has(id)) continue
+    const status = statuses?.get?.(id)
+    const running = status?.running ?? session.running === true
+    const pending = status?.pendingInteraction
+    const pendingKey = pending == null ? null : pending.key ?? pending.callId ?? pending.kind ?? pending
+    const prev = live.get(id)
+    if (prev && prev.running === running && prev.pendingKey === pendingKey) continue
+    live.set(id, {
+      running, pendingKey,
+      previousFinish: running && !prev?.running
+        ? time(session.projectionValues?.[TIMESTAMPS_PROJECTION_KEY]?.lastFinishedAt, session.lastReplyAt, session.lastFinishedAt)
+        : prev?.previousFinish ?? 0,
+      userObservedAt: prev && running && !prev.running ? now : prev?.userObservedAt ?? 0,
+      finishedObservedAt: running ? 0 : prev?.running && !pending ? now : prev?.finishedObservedAt ?? 0,
+      pendingObservedAt: !pending ? 0 : prev && pendingKey !== prev.pendingKey ? now : prev?.pendingObservedAt ?? 0,
+    })
+  }
+  return live
+}
+
+// Use lifecycle events before file/list timestamps. Title edits, read flags and
+// other metadata writes must not move a finished answer to the top.
+function sessionState(id, session, status, live, jobs) {
+  const ts = session.projectionValues?.[TIMESTAMPS_PROJECTION_KEY] ?? {}
+  const updatedAt = time(session.updatedAt, session.createdAt)
+  const userAt = time(ts.lastUserAt, session.projectionValues?.sessionListMetadata?.lastPromptAt, session.lastPromptAt)
+  const finished = time(ts.lastFinishedAt, session.lastReplyAt, session.lastFinishedAt)
+  const started = time(ts.lastStartedAt > finished ? ts.lastStartedAt : 0, userAt, ts.lastStartedAt)
+  const running = status?.running ?? session.running === true
+  const pending = status?.pendingInteraction ?? null
+  const pendingAt = pending ? time(ts.pendingRequestAt, live?.pendingObservedAt, started, updatedAt) : 0
+  const startedAt = time(started <= finished ? live?.userObservedAt : 0, started, updatedAt)
+  const finishedAt = time(finished <= live?.previousFinish ? live?.finishedObservedAt : 0, finished, live?.finishedObservedAt)
+  const jobCount = count(jobs?.get?.(id) ?? ts.activeBgJobs ?? session.backgroundJobCount)
+  const jobAt = time(ts.lastJobAt, jobCount ? updatedAt : 0)
+  const turnFailed = !running && !pending && (status?.completionFailed === true || ts.lastTurnFailed === true)
+  const jobFailed = ts.lastJobFailed === true
+  const activityAt = Math.max(running ? startedAt : finishedAt, pendingAt, jobAt) || time(started, updatedAt)
+  const failedAt = Math.max(turnFailed ? finishedAt || updatedAt : 0, jobFailed ? jobAt || updatedAt : 0)
+  return {
+    updatedAt, running, pending, pendingAt, startedAt, finishedAt, userAt, activityAt,
+    jobCount, jobAt, turnFailed, jobFailed, failedAt,
+    errorText: (turnFailed && ts.lastErrorText) || (jobFailed && ts.lastJobError) || null,
+  }
+}
+
+function collectSubagents(byId, states, archived) {
+  const children = new Map()
+  for (const [id, state] of states) {
+    if (byId[id].origin !== 'subagent') continue
+    const owner = rootFor(id, byId[id], byId, archived)
+    if (!owner) continue
+    const child = children.get(owner) ?? { running: 0, jobs: 0, pendingAt: 0, activeAt: 0, finishedAt: 0, failedAt: 0, failed: 0 }
+    if (state.running && !state.pending) {
+      child.running++
+      child.activeAt = Math.max(child.activeAt, state.startedAt)
+      child.agentAt = Math.max(child.agentAt ?? 0, state.startedAt)
+    }
+    child.jobs += state.jobCount
+    child.jobAt = Math.max(child.jobAt ?? 0, state.jobAt)
+    if (state.jobCount) child.activeAt = Math.max(child.activeAt, state.jobAt)
+    if (state.pending && (!child.pending || state.pendingAt >= child.pendingAt)) {
+      child.pending = state.pending
+      child.pendingAt = state.pendingAt
+    }
+    child.finishedAt = Math.max(child.finishedAt, state.finishedAt, state.jobCount ? 0 : state.jobAt)
+    // Don't carry a previous delegation error across a new parent turn.
+    const parentStart = time(byId[owner]?.projectionValues?.[TIMESTAMPS_PROJECTION_KEY]?.lastStartedAt, states.get(owner)?.userAt)
+    if ((state.turnFailed || state.jobFailed) && state.failedAt >= parentStart) {
+      child.failed++
+      if (state.failedAt >= child.failedAt) {
+        child.failedAt = state.failedAt
+        child.errorText = state.errorText
+      }
+    }
+    children.set(owner, child)
+  }
+  return children
+}
+
+// Filter dimensions overlap. A single session can be editing, executing a
+// foreground turn and running jobs at the same time.
+export const activityViews = [
+  ['grouped', '按状态分组', 'Grouped'],
+  ['recent', '最近活动', 'Recent'],
+  ['draft', '最近编辑', 'Drafts', row => row.hasDraft, 'lastInputAt'],
+  ['running', '前台运行中', 'Foreground', row => row.selfRunning && !row.waitingSelf, 'startedAt'],
+  ['jobs', '后台任务', 'Background tasks', row => row.bgJobCount > 0, 'jobAt'],
+  ['agents', '子代理', 'Subagents', row => row.subagentRunningCount > 0 || row.subagentPendingInteraction, 'subagentAt'],
+  ['waiting', '待处理', 'Waiting', row => row.waiting, 'pendingAt'],
+  ['failed', '出错', 'Failed', row => row.failed, 'failedAt'],
+  ['unread', '未读', 'Unread', row => row.unread, 'finishedAt'],
+]
+
+export function activityViewRows(rows, view) {
+  if (view === 'grouped') return rows
+  const [, , , matches, field = 'recentAt'] = activityViews.find(([id]) => id === view) ?? []
+  return rows.filter(row => !matches || matches(row))
+    .map(row => ({ ...row, sortAt: view === 'draft' ? row.lastInputAt : row[field] || row.activityAt || row.updatedAt || 0 }))
+    .sort((a, b) => b.sortAt - a.sortAt || a.id.localeCompare(b.id))
+}
+
+export function projectActivity(items, byId, statuses, archivedIds, liveTimestamps, options = {}) {
   const counts = new Map()
   const workspaceExtras = new Map()
   const rows = []
-  if (!byId || typeof byId !== 'object') return { counts, workspaceExtras, rows }
-
-  const archived = new Set(Array.isArray(archivedIds) ? archivedIds : [])
-  const statusMap = resolveStatusMap(statuses)
-  const liveMap = liveTimestamps instanceof Map ? liveTimestamps : undefined
-  const draftMap = draftOptions && draftOptions.draftMap instanceof Map ? draftOptions.draftMap : null
-  const draftSortMode = draftOptions && draftOptions.draftSortMode === 'pinned' ? 'pinned' : 'recency'
-  const isRunning = (id, session) => statusMap.get(id)?.running ?? session.running === true
-  const { activeParents, waitingParentAt, waitingParentInteraction } = collectSubagentStates(
-    byId,
-    statusMap,
-    archived,
-    isRunning,
-    liveMap,
-  )
-  const bgJobsMap = draftOptions && draftOptions.bgJobsMap instanceof Map ? draftOptions.bgJobsMap : null
-
+  const dimensions = new Map()
+  const result = { counts, workspaceExtras, dimensions, rows }
+  if (!byId || typeof byId !== 'object') return result
+  const archived = new Set(archivedIds ?? [])
   const workspaceOf = new Map()
-  const families = new Map()
-  for (const ws of Array.isArray(items) ? items : []) {
-    if (!ws || typeof ws !== 'object') continue
-    for (const id of ws.sessionIds ?? []) workspaceOf.set(id, ws)
+  for (const ws of items ?? []) {
+    for (const id of ws?.sessionIds ?? []) workspaceOf.set(id, ws)
   }
-
+  const states = new Map()
   for (const [id, session] of Object.entries(byId)) {
-    if (!session || session.origin === 'subagent' || archived.has(id)) continue
+    if (!session || archived.has(id)) continue
+    states.set(id, sessionState(id, session, statuses?.get?.(id), liveTimestamps?.get?.(id), options?.bgJobsMap))
+  }
+  const children = collectSubagents(byId, states, archived)
+  const families = new Map()
+
+  for (const [id, state] of states) {
+    const session = byId[id]
+    if (session.origin === 'subagent') continue
     const side = session.origin === 'side'
-    const owner = side && byId[session.parentId] && !archived.has(session.parentId) ? session.parentId : id
+    const owner = side && states.has(session.parentId) ? session.parentId : id
     const workspace = workspaceOf.get(owner) ?? workspaceOf.get(id)
-    const status = statusMap.get(id)
-    const timestamps = session.projectionValues?.[TIMESTAMPS_PROJECTION_KEY]
-    const selfRunning = isRunning(id, session)
-    const subagentRunningCount = activeParents.get(id) ?? 0
-    const bgJobCount = Math.max(
-      Number.isSafeInteger(bgJobsMap?.get?.(id)) ? bgJobsMap.get(id) : 0,
-      Number.isSafeInteger(timestamps?.activeBgJobs) ? timestamps.activeBgJobs : 0,
-      Number.isSafeInteger(session.backgroundJobCount) ? session.backgroundJobCount : 0,
-    )
+    const child = children.get(id)
+    const selfRunning = state.running
+    const subagentRunningCount = child?.running ?? 0
+    const bgJobCount = state.jobCount + (child?.jobs ?? 0)
     const running = selfRunning || subagentRunningCount > 0 || bgJobCount > 0
-    const waitingSelf = status?.pendingInteraction != null
-    const waitingSubagent = !waitingSelf && waitingParentAt.has(id)
-    const waiting = waitingSelf || waitingSubagent
-    const backgroundWaiting = !selfRunning && !waiting && (subagentRunningCount > 0 || bgJobCount > 0)
-    // DSH uses the same reminder for unread completions and explicit unread marks.
-    const unread = !side && status?.completionUnread === true
-    // Detect failures from both DSH's live unread flag AND our durable projection
-    // so reverse-proxy SSE errors and already-viewed failures stay visible.
-    const failed = !running && (status?.completionFailed === true || timestamps?.lastTurnFailed === true)
-    const errorText = failed && typeof timestamps?.lastErrorText === 'string' ? timestamps.lastErrorText : null
-
-    if (running || waiting || unread || failed) {
-      const family = families.get(owner) ?? { key: workspace?.workspaceId ?? '' }
-      family.running ||= running
-      family.waiting ||= waiting
-      family.unread ||= unread
-      family.selfRunning ||= selfRunning
-      family.backgroundWaiting ||= backgroundWaiting
-      family.failed ||= failed
-      families.set(owner, family)
+    const waitingSubagent = Boolean(child?.pending && (!state.pending || child.pendingAt > state.pendingAt))
+    const waiting = Boolean(state.pending || child?.pending)
+    if (side && !running && !waiting) {
+      const usedSides = options?.projections?.[session.parentId]?.values?.sideConversations
+      const known = options?.sideUsage?.get(id)
+      if (Array.isArray(usedSides) ? !usedSides.includes(id) && known !== true : known === false) continue
     }
+    const backgroundWaiting = !selfRunning && !waiting && running
+    const unread = !side && statuses?.get?.(id)?.completionUnread === true
+    const failed = state.turnFailed || state.jobFailed || Boolean(child?.failed)
+    const failedAt = Math.max(state.failedAt, child?.failedAt ?? 0)
+    const draft = options?.draftMap?.get(id)
+    const hasDraft = Boolean(draft?.hasDraft)
+    const lastInputAt = hasDraft ? time(draft.lastInputAt) : 0
+    const pendingAt = Math.max(state.pendingAt, child?.pendingAt ?? 0)
+    const activeAt = Math.max(selfRunning ? state.startedAt : 0, state.jobCount ? state.jobAt : 0, child?.activeAt ?? 0)
+    const activityAt = Math.max(state.activityAt, child?.activeAt ?? 0, child?.finishedAt ?? 0, pendingAt, child?.failedAt ?? 0)
+    const recentAt = Math.max(activityAt, lastInputAt)
+    const group = hasDraft && options?.draftSortMode === 'pinned' && !running && !waiting
+      ? MESSAGE_GROUP.DRAFTING : resolveGroup(running, waiting)
+    const sortAt = group === MESSAGE_GROUP.DRAFTING ? lastInputAt || activityAt
+      : waiting ? pendingAt || activityAt : running ? activeAt || activityAt : recentAt
 
-    if (session.blank) continue
-    const draft = draftMap ? draftMap.get(id) : null
-    const hasDraft = Boolean(draft && draft.hasDraft)
-    const lastInputAt = hasDraft ? pickTime(draft.lastInputAt) : 0
-    const baseGroup = resolveGroup(running, waiting)
-    const group = (hasDraft && draftSortMode === 'pinned') ? MESSAGE_GROUP.DRAFTING : baseGroup
-    const liveEntry = liveMap?.get?.(id)
-    let sortAt = resolveSortAt(baseGroup, session, timestamps, liveEntry, waitingParentAt.get(id))
-    let updatedAt = pickTime(session.updatedAt)
-    if (hasDraft && lastInputAt > 0) {
-      if (draftSortMode === 'pinned') {
-        sortAt = lastInputAt
-      } else {
-        sortAt = Math.max(sortAt, lastInputAt)
-        updatedAt = Math.max(updatedAt, lastInputAt)
-      }
-    }
-
+    const family = families.get(owner) ?? { key: workspace?.workspaceId ?? '', latestDone: 0 }
+    family.running ||= running
+    family.waiting ||= waiting
+    family.unread ||= unread
+    family.selfRunning ||= selfRunning
+    family.backgroundWaiting ||= backgroundWaiting
+    family.failed ||= failed
+    family.jobs ||= bgJobCount > 0
+    family.agents ||= subagentRunningCount > 0
+    family.draft ||= hasDraft
+    if (unread && !failed && !waiting && !running) family.latestDone = Math.max(family.latestDone, state.finishedAt || state.updatedAt)
+    families.set(owner, family)
+    if (session.blank && !hasDraft && !running && !waiting && !failed) continue
     rows.push({
       id,
       ...(side && { origin: 'side', parentSession: session.parentId }),
       title: session.displayTitle || session.title || id,
       workspaceTitle: workspace?.title ?? '',
-      updatedAt,
-      sortAt,
-      group,
-      running,
-      selfRunning,
-      backgroundWaiting,
-      subagentRunningCount,
-      bgJobCount,
-      unread,
-      waiting,
-      waitingSubagent,
-      subagentPendingInteraction: waitingSubagent ? waitingParentInteraction.get(id) ?? null : null,
-      hasDraft,
-      lastInputAt,
-      failed,
-      errorText,
+      // Existing sidebar consumers use updatedAt for mixed draft ordering.
+      updatedAt: options?.draftSortMode === 'pinned' ? state.updatedAt : Math.max(state.updatedAt, lastInputAt),
+      activityAt, recentAt, sortAt,
+      userAt: state.userAt, finishedAt: state.finishedAt, pendingAt,
+      startedAt: selfRunning ? state.startedAt : 0, jobAt: Math.max(state.jobAt, child?.jobAt ?? 0),
+      subagentAt: Math.max(child?.agentAt ?? 0, child?.pendingAt ?? 0) || child?.finishedAt || 0,
+      group, running, selfRunning, backgroundWaiting, subagentRunningCount, bgJobCount,
+      unread, waiting, waitingSubagent, waitingSelf: Boolean(state.pending),
+      pendingInteraction: state.pending, subagentPendingInteraction: child?.pending ?? null,
+      hasDraft, lastInputAt, editing: Boolean(hasDraft && draft.editing),
+      failed, failedAt, turnFailed: state.turnFailed, jobFailed: state.jobFailed,
+      subagentFailedCount: child?.failed ?? 0,
+      errorText: (child?.failedAt > state.failedAt && child.errorText) || state.errorText || child?.errorText || null,
     })
   }
 
-  // Side chats stay individually actionable. Workspace badges count each family once.
-  for (const { key, running, waiting, unread, selfRunning, backgroundWaiting, failed } of families.values()) {
+  for (const family of families.values()) {
+    const { key, running, waiting, unread, selfRunning, backgroundWaiting, failed } = family
     if (running || waiting || unread) {
-      const count = counts.get(key) ?? { running: 0, unread: 0, waiting: 0 }
-      count.running += Number(running && !waiting)
-      count.unread += Number(unread)
-      count.waiting += Number(waiting)
-      counts.set(key, count)
+      const group = counts.get(key) ?? { running: 0, unread: 0, waiting: 0 }
+      group.running += Number(running && !waiting)
+      group.unread += Number(unread)
+      group.waiting += Number(waiting)
+      counts.set(key, group)
     }
     if (selfRunning || backgroundWaiting || failed) {
       const extra = workspaceExtras.get(key) ?? { selfRunning: 0, bgWaiting: 0, failed: 0 }
@@ -241,14 +253,13 @@ export function projectActivity(items, byId, statuses, archivedIds, liveTimestam
       extra.failed += Number(failed)
       workspaceExtras.set(key, extra)
     }
+    const detail = dimensions.get(key) ?? { jobs: 0, agents: 0, drafts: 0, latestDone: 0 }
+    detail.jobs += Number(family.jobs)
+    detail.agents += Number(family.agents)
+    detail.drafts += Number(family.draft)
+    detail.latestDone = Math.max(detail.latestDone, family.latestDone)
+    dimensions.set(key, detail)
   }
-
-  rows.sort((a, b) => (
-    rowPriorityTier(a) - rowPriorityTier(b)
-    || b.sortAt - a.sortAt
-    || b.updatedAt - a.updatedAt
-    || a.id.localeCompare(b.id)
-  ))
-
-  return { counts, workspaceExtras, rows }
+  rows.sort((a, b) => rowPriorityTier(a) - rowPriorityTier(b) || b.sortAt - a.sortAt || a.id.localeCompare(b.id))
+  return result
 }

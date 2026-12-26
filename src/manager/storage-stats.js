@@ -51,7 +51,7 @@ export function aggregateStorage(items, options = {}) {
     counted++
     const id = String(item.sessionId)
     const path = item.workspacePath ? String(item.workspacePath) : null
-    const key = path || UNGROUPED_KEY
+    const key = item.workspaceId || path || UNGROUPED_KEY
 
     let bucket = buckets.get(key)
     if (!bucket) {

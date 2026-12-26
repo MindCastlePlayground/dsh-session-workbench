@@ -1,5 +1,5 @@
 export const TIMESTAMPS_PROJECTION_KEY = 'dswbTimestamps'
-export const TIMESTAMPS_STATE_VERSION = 2
+export const TIMESTAMPS_STATE_VERSION = 3
 
 export class SessionEventType {
   static USER_MESSAGE = 'user/message'
@@ -18,6 +18,9 @@ export class SessionEventType {
   static PTC_RESULT = 'tool/ptc-dispatch'
   static JOB_STARTED = 'job/started'
   static JOB_CREATED = 'job/created'
+  static JOB_REGISTERED = 'job/registered'
+  static JOB_SETTLED = 'job/settled'
+  static END_SEED = 'session/end-seed'
   static JOB_COMPLETED = 'job/completed'
   static JOB_FAILED = 'job/failed'
   static JOB_KILLED = 'job/killed'
@@ -78,6 +81,22 @@ function extractErrorTextFromPayload(err) {
   return ''
 }
 
+function shortErrorText(value) {
+  const normalized = value
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\b(Bearer)\s+[A-Za-z0-9._~+/-]+=*/gi, '$1 [redacted]')
+    .replace(/\b(api[_-]?key|access[_-]?token|password)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .replace(/\s+/g, ' ').trim()
+  return normalized ? (normalized.length > 120 ? `${normalized.slice(0, 119)}…` : normalized) : null
+}
+
+function jobIdOf(data) {
+  const id = typeof data?.jobId === 'string' ? data.jobId : data?.id
+  return typeof id === 'string' && id ? id : null
+}
+
 function detectTurnEndFailure(data) {
   if (!isPlainObject(data)) return { failed: false, errorText: null }
   const reasonObj = isPlainObject(data.reason) ? data.reason : null
@@ -100,20 +119,23 @@ function detectTurnEndFailure(data) {
     || extractErrorTextFromPayload(reasonObj)
     || (typeof data.reason === 'string' ? data.reason.trim() : '')
     || (typeof data.message === 'string' ? data.message.trim() : '')
-  const normalized = raw.replace(/\s+/g, ' ').trim()
   return {
     failed: true,
-    errorText: normalized ? (normalized.length > 120 ? `${normalized.slice(0, 119)}…` : normalized) : null,
+    errorText: shortErrorText(raw),
   }
 }
 
 function sameView(left, right) {
   return left.lastUserAt === right.lastUserAt
+    && left.lastStartedAt === right.lastStartedAt
     && left.lastFinishedAt === right.lastFinishedAt
     && left.pendingRequestAt === right.pendingRequestAt
     && left.lastTurnFailed === right.lastTurnFailed
     && left.lastErrorText === right.lastErrorText
     && left.activeBgJobs === right.activeBgJobs
+    && left.lastJobAt === right.lastJobAt
+    && left.lastJobFailed === right.lastJobFailed
+    && left.lastJobError === right.lastJobError
 }
 
 function upsertRequest(requests, id, at, continued) {
@@ -146,11 +168,15 @@ function parseView(raw) {
   }
   return {
     lastUserAt: finiteTime(raw.lastUserAt),
+    lastStartedAt: finiteTime(raw.lastStartedAt),
     lastFinishedAt: finiteTime(raw.lastFinishedAt),
     pendingRequestAt: finiteTime(raw.pendingRequestAt),
     lastTurnFailed: raw.lastTurnFailed === true,
     lastErrorText: typeof raw.lastErrorText === 'string' && raw.lastErrorText ? raw.lastErrorText : null,
     activeBgJobs: Number.isSafeInteger(raw.activeBgJobs) && raw.activeBgJobs >= 0 ? raw.activeBgJobs : 0,
+    lastJobAt: finiteTime(raw.lastJobAt),
+    lastJobFailed: raw.lastJobFailed === true,
+    lastJobError: raw.lastJobFailed === true && typeof raw.lastJobError === 'string' ? shortErrorText(raw.lastJobError) : null,
   }
 }
 
@@ -181,11 +207,15 @@ export function initTimestampState() {
   return {
     view: {
       lastUserAt: null,
+      lastStartedAt: null,
       lastFinishedAt: null,
       pendingRequestAt: null,
       lastTurnFailed: false,
       lastErrorText: null,
       activeBgJobs: 0,
+      lastJobAt: null,
+      lastJobFailed: false,
+      lastJobError: null,
     },
     requests: [],
     bgJobs: [],
@@ -198,7 +228,11 @@ export function applyTimestampEvent(state, event) {
   if (!event || typeof event.type !== 'string') return state
   const eventAt = finiteTime(event.time)
   let nextUserAt = state.view.lastUserAt
+  let nextStartedAt = state.view.lastStartedAt ?? null
   let nextFinishedAt = state.view.lastFinishedAt
+  let nextJobAt = state.view.lastJobAt ?? null
+  let nextJobFailed = state.view.lastJobFailed === true
+  let nextJobError = state.view.lastJobError ?? null
   let nextTurnFailed = state.view.lastTurnFailed === true
   let nextErrorText = state.view.lastErrorText ?? null
   let nextRequests = state.requests
@@ -208,7 +242,7 @@ export function applyTimestampEvent(state, event) {
   switch (event.type) {
     case SessionEventType.USER_MESSAGE: {
       const source = event.data?.source
-      if (source?.kind === SourceKind.USER && eventAt !== null) {
+      if (source?.kind === SourceKind.USER && (event.surfaceOp === undefined || event.surfaceOp === 'append') && eventAt !== null) {
         nextUserAt = eventAt
         nextTurnFailed = false
         nextErrorText = null
@@ -218,19 +252,19 @@ export function applyTimestampEvent(state, event) {
       }
       break
     }
-    case SessionEventType.ASSISTANT_MESSAGE: {
-      if (eventAt !== null) nextFinishedAt = eventAt
-      break
-    }
     case SessionEventType.TURN_START: {
+      if (eventAt !== null) nextStartedAt = eventAt
       nextRequests = clearTurnScopedRequests(nextRequests)
       nextTurnFailed = false
       nextErrorText = null
       nextTurnSawError = false
+      nextJobFailed = false
+      nextJobError = null
       break
     }
     case SessionEventType.TURN_END: {
-      if (eventAt !== null) nextFinishedAt = eventAt
+      // Forked closers are synthetic and do not represent a new completion.
+      if (eventAt !== null && event.data?.reason?.kind !== 'forked') nextFinishedAt = eventAt
       nextRequests = clearTurnScopedRequests(nextRequests)
       const detected = detectTurnEndFailure(event.data)
       if (detected.failed) {
@@ -250,29 +284,46 @@ export function applyTimestampEvent(state, event) {
       nextTurnSawError = true
       const raw = extractErrorTextFromPayload(event.data?.error)
         || extractErrorTextFromPayload(event.data)
-      const normalized = raw.replace(/\s+/g, ' ').trim()
-      if (normalized) {
-        nextErrorText = normalized.length > 120 ? `${normalized.slice(0, 119)}…` : normalized
-      }
+      nextErrorText = shortErrorText(raw) ?? nextErrorText
       if (eventAt !== null) nextFinishedAt = eventAt
       break
     }
     case SessionEventType.JOB_STARTED:
-    case SessionEventType.JOB_CREATED: {
-      const jobId = typeof event.data?.jobId === 'string' ? event.data.jobId : (typeof event.data?.id === 'string' ? event.data.id : null)
+    case SessionEventType.JOB_CREATED:
+    case SessionEventType.JOB_REGISTERED: {
+      const jobId = jobIdOf(event.data)
       if (jobId && !nextBgJobs.includes(jobId)) {
         nextBgJobs = [...nextBgJobs, jobId]
+        nextJobAt = finiteTime(event.data?.startedAt) ?? eventAt ?? nextJobAt
       }
       break
     }
     case SessionEventType.JOB_COMPLETED:
     case SessionEventType.JOB_FAILED:
     case SessionEventType.JOB_KILLED:
-    case SessionEventType.JOB_EXITED: {
-      const jobId = typeof event.data?.jobId === 'string' ? event.data.jobId : (typeof event.data?.id === 'string' ? event.data.id : null)
+    case SessionEventType.JOB_EXITED:
+    case SessionEventType.JOB_SETTLED: {
+      const jobId = jobIdOf(event.data)
       if (jobId && nextBgJobs.includes(jobId)) {
         nextBgJobs = nextBgJobs.filter((id) => id !== jobId)
+        nextJobAt = finiteTime(event.data?.finishedAt) ?? eventAt ?? nextJobAt
+        nextJobFailed = event.type === SessionEventType.JOB_FAILED
+          || (event.type === SessionEventType.JOB_SETTLED && event.data?.status === 'failed')
+        nextJobError = nextJobFailed ? shortErrorText(extractErrorTextFromPayload(event.data?.detail ?? event.data?.error)) : null
       }
+      break
+    }
+    case SessionEventType.END_SEED: {
+      if (event.data?.inherited !== true) return state
+      // A fork copies history, but owns none of the parent's live jobs or requests.
+      if (nextRequests.length) nextRequests = []
+      if (nextBgJobs.length) nextBgJobs = []
+      nextJobAt = null
+      nextTurnFailed = false
+      nextErrorText = null
+      nextTurnSawError = false
+      nextJobFailed = false
+      nextJobError = null
       break
     }
     case SessionEventType.APPROVAL_ASKED: {
@@ -348,11 +399,15 @@ export function applyTimestampEvent(state, event) {
   const nextPendingAt = nextRequests.length > 0 ? nextRequests[nextRequests.length - 1].at : null
   const candidateView = {
     lastUserAt: nextUserAt,
+    lastStartedAt: nextStartedAt,
     lastFinishedAt: nextFinishedAt,
     pendingRequestAt: nextPendingAt,
     lastTurnFailed: nextTurnFailed,
     lastErrorText: nextErrorText,
     activeBgJobs: nextBgJobs.length,
+    lastJobAt: nextJobAt,
+    lastJobFailed: nextJobFailed,
+    lastJobError: nextJobError,
   }
   const viewChanged = !sameView(state.view, candidateView)
   if (!viewChanged && nextRequests === state.requests && nextBgJobs === state.bgJobs && nextTurnSawError === (state.turnSawError === true)) return state

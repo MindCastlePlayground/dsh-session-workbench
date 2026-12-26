@@ -11,13 +11,16 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { aliveSessionCount, analyzeMoveSource, applyTagFilter, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, planSidebarForkFamilies, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
+import { activityBadges, activityTimeTitle, formatAbsoluteTime, formatRelativeTime } from '../../workspace-status/messages-view.js'
+import { getActivityRows, subscribeActivity } from '../../workspace-status/snapshot.js'
+import { SAVED_SORTS, panelActivityTime, aliveSessionCount, analyzeMoveSource, applyTagFilter, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, planSidebarForkFamilies, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
 import { installBranchPointsIntegration } from './branch-points.jsx'
 import { FilterSelect, ImportFile, PanelIcon, PanelTools, SessionPreferences, SessionViews, TrashContents } from './panel-controls.jsx'
 import { installForkFamilyTreeIntegration } from './fork-family-tree.jsx'
 import { installHeaderActionsIntegration } from './header-actions.jsx'
 import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.js'
 import { flushClientPerfReport, measureClientPerf } from '../../perf/client.js'
+import { updateSideUsage } from '../../sidechat/visibility.js'
 import { openSidechat } from '../../sidechat/navigation.js'
 import { openSessionImageExport, SessionImageExportController } from '../../session-export/client.jsx'
 import { DRAFT_SORT_MODES, getActiveDraftMap, getDraftSortMode, isManualWorkspaceSortMode, setDraftSortMode, subscribeDraftSortMode, subscribeDraftState } from '../../input-history/client.jsx'
@@ -163,6 +166,7 @@ body[data-ds-dark-theme] .archv .dsm-import:not([aria-expanded="true"]){backgrou
 .archv-archived,.archv-active{flex:none}
 .archv-status-dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--dsw-alias-label-tertiary)}
 .archv-active .archv-status-dot{background:var(--dsw-alias-state-success-primary)}
+.dsm-activity-tags{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:4px}
 .archv-date{font-size:11.5px;color:var(--dsm-muted);margin-left:auto;white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
 .dsm-branch-chip,.dsm-empty-chip,.dsm-tagchip{display:inline-block;flex:none;max-width:min(9em,100%);padding:0 6px;border-radius:var(--dsm-radius-tag);background:var(--dsm-tint);color:var(--dsm-link);font-size:11px;font-weight:500;line-height:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dsm-branch-chip{color:color-mix(in srgb,#129b87 74%,var(--dsm-ink));background:color-mix(in srgb,currentColor 10%,transparent)}
@@ -823,12 +827,12 @@ function MoveDestinationSheet({
   const trimmedNewPath = String(newPath || '').trim()
   const activeDestPath = mode === 'existing' ? (selectedWs ? selectedWs.path : '') : trimmedNewPath
   const destinationSelected = !!activeDestPath
-  const destinationBlocked = destinationSelected && isMoveDestinationBlocked(activeDestPath, sourceInfo)
+  const destinationBlocked = destinationSelected && isMoveDestinationBlocked(activeDestPath, sourceInfo, selectedWs?.workspaceId)
   const destinationLabel = mode === 'existing'
     ? (selectedWs ? (selectedWs.title || pathName(selectedWs.path) || selectedWs.workspaceId) : '')
     : (pathTail(trimmedNewPath) || trimmedNewPath)
   const selectedOverlapCount = destinationSelected && !destinationBlocked
-    ? (sourceInfo.countByPath.get(normalizeWorkspacePath(activeDestPath)) || 0)
+    ? (selectedWs && sourceInfo.countById.size ? sourceInfo.countById.get(selectedWs.workspaceId) || 0 : sourceInfo.countByPath.get(normalizeWorkspacePath(activeDestPath)) || 0)
     : 0
   const canSubmit = !submitting && sourceInfo.total > 0 && destinationSelected && !destinationBlocked
 
@@ -840,19 +844,19 @@ function MoveDestinationSheet({
         return { label: '当前工作区', val: `工作区已删 · ${pathName(rawPath) || '?'}`, path: rawPath }
       }
       if (rawPath) {
-        const matched = wsList.find((w) => sameWorkspacePath(w.path, rawPath))
+        const matched = wsList.find((w) => it.workspaceId ? it.workspaceId === w.workspaceId : sameWorkspacePath(w.path, rawPath))
         const name = (matched && matched.title) || it.workspaceTitle || pathName(rawPath) || rawPath
         return { label: '当前工作区', val: `${name}（已禁选）`, path: rawPath }
       }
       return { label: '当前工作区', val: '未分组', path: '' }
     }
     if (sourceInfo.blockedPath) {
-      const matched = wsList.find((w) => sameWorkspacePath(w.path, sourceInfo.blockedPath))
+      const matched = wsList.find((w) => isMoveDestinationBlocked(w.path, sourceInfo, w.workspaceId))
       const name = (matched && matched.title) || pathName(sourceInfo.blockedPath) || sourceInfo.blockedPath
       return { label: `已选 ${sourceInfo.total} 个`, val: `全部位于「${name}」（已禁选该目标）`, path: sourceInfo.blockedPath }
     }
     const parts = []
-    if (sourceInfo.distinctPaths.length > 0) parts.push(`来自 ${sourceInfo.distinctPaths.length} 个工作区`)
+    if (sourceInfo.distinctPaths.length > 0) parts.push(`来自 ${sourceInfo.countById.size || sourceInfo.distinctPaths.length} 个工作区`)
     if (sourceInfo.ungroupedCount > 0) parts.push(`${sourceInfo.ungroupedCount} 个未分组`)
     return {
       label: `已选 ${sourceInfo.total} 个`,
@@ -1021,8 +1025,10 @@ function MoveDestinationSheet({
           ) : (
             <div ref={listRef} className="mv-ws-list" role="listbox" aria-label="可选目标工作区" onKeyDown={onListKeyDown}>
               {filteredWorkspaces.map((w) => {
-                const blocked = isMoveDestinationBlocked(w.path, sourceInfo)
-                const overlap = sourceInfo.countByPath.get(normalizeWorkspacePath(w.path)) || 0
+                const blocked = isMoveDestinationBlocked(w.path, sourceInfo, w.workspaceId)
+                const overlap = sourceInfo.countById.size
+                  ? sourceInfo.countById.get(w.workspaceId) || 0
+                  : sourceInfo.countByPath.get(normalizeWorkspacePath(w.path)) || 0
                 const selected = !blocked && String(selectedWsId || '') === String(w.workspaceId)
                 const label = w.title || pathName(w.path) || w.workspaceId
                 return (
@@ -1192,7 +1198,9 @@ function SessionPanel({ workspacesSvc, close }) {
   const toolTrigger = useRef(null)
   const [query, setQuery] = useState('')
   const [workspaceFilter, setWorkspaceFilter] = useState(() => initialPrefs.workspaceFilter || 'all')
-  const [sortBy, setSortBy] = useState(() => ['newest', 'oldest', 'title'].includes(initialPrefs.sortBy) ? initialPrefs.sortBy : 'newest')
+  const [activityRows, setActivityRows] = useState(getActivityRows)
+  useEffect(() => subscribeActivity(setActivityRows), [])
+  const [sortBy, setSortBy] = useState(() => SAVED_SORTS.includes(initialPrefs.sortBy) ? initialPrefs.sortBy : 'newest')
   const [selected, setSelected] = useState({})
   const [delTarget, setDelTarget] = useState(null)
   // issue #18 第 4 条：删除父会话默认连带回收它的子代理（生命周期绑定），
@@ -1302,7 +1310,8 @@ function SessionPanel({ workspacesSvc, close }) {
   const [openDetails, setOpenDetails] = useState(null)
   const [detailsLoading, setDetailsLoading] = useState(null)
   const [exportBusy, setExportBusy] = useState(null)
-  const [importPath, setImportPath] = useState('')
+  const [importId, setImportId] = useState('')
+  const importWorkspace = workspaces.find(w => w.workspaceId === importId)
   const [importBusy, setImportBusy] = useState(false)
   const [importError, setImportError] = useState('')
   const [imported, setImported] = useState(null)
@@ -1841,13 +1850,13 @@ function SessionPanel({ workspacesSvc, close }) {
   const importSession = async (event) => {
     event.preventDefault()
     const file = event.currentTarget.elements.archive.files[0]
-    if (!file || !importPath || importBusy) return
+    if (!file || !importWorkspace || importBusy) return
     setImportBusy(true)
     setImportError('')
     try {
       if (file.size > 128 * 1024 * 1024) throw new Error('会话文件超过 128 MiB')
       const archive = JSON.parse(await file.text())
-      const result = await postJSON('/archived-sessions/import-session', { archive, workspacePath: importPath })
+      const result = await postJSON('/archived-sessions/import-session', { archive, workspacePath: importWorkspace.path, workspaceId: importWorkspace.workspaceId })
       setImported(result.sessionId)
       dsmRefreshClientWorkspaces()
       try {
@@ -1943,30 +1952,34 @@ function SessionPanel({ workspacesSvc, close }) {
   }, [lineage])
   // 列表管线仍要拿到子代理行（折叠判定要用它们挂到父会话下），所以保留一份
   // 未过滤的集合；只有「计数 / 顶层行 / 全选」用 topOnly。
+  const managed = useMemo(() => (sessions || []).filter(item => {
+    const info = lineage[item.sessionId]
+    return info?.origin !== 'side' || info.empty !== true
+  }), [sessions, lineage])
   const { archivedAll, activeAll, starredAll, emptyAll } = useMemo(() => ({
-    archivedAll: sessions ? sessions.filter((x) => x.archived) : [],
-    activeAll: sessions ? sessions.filter((x) => !x.archived) : [],
-    starredAll: starredOf(sessions),
+    archivedAll: managed.filter((x) => x.archived),
+    activeAll: managed.filter((x) => !x.archived),
+    starredAll: starredOf(managed),
     // issue #6 之三：空白会话单分一类。空白判定来自宿主血缘快照（sizeBytes 阈值
     // 实测校准），与侧栏「空白」标记同源——两处永远不会各说各话。
     emptyAll: sessions ? sessions.filter((x) => { const li = lineage[String(x.sessionId)]; return !!(li && li.empty) }) : [],
-  }), [sessions, lineage])
+  }), [sessions, lineage, managed])
   // 血缘分组开着时，计数只算「能作为一行被操作的会话」。平铺模式保持原样
   // （用户显式选择与 DSH 原生一致的平铺视图）。
   const topOnly = useCallback((arr) => (groupByLineage ? arr.filter((x) => !isSubagentItem(x)) : arr), [groupByLineage, isSubagentItem])
   const sessionsById = useMemo(() => new Map((sessions || []).map((x) => [String(x.sessionId), x])), [sessions])
-  const sideList = useMemo(() => (sessions || []).filter(it => lineage[it.sessionId]?.origin === 'side'), [sessions, lineage])
+  const sideList = useMemo(() => managed.filter(it => lineage[it.sessionId]?.origin === 'side'), [managed, lineage])
   const archivedList = useMemo(() => topOnly(archivedAll), [topOnly, archivedAll])
   const activeList = useMemo(() => topOnly(activeAll), [topOnly, activeAll])
   const starredList = useMemo(() => topOnly(starredAll), [topOnly, starredAll])
   const emptyList = useMemo(() => topOnly(emptyAll), [topOnly, emptyAll])
   // 「全部」计数：血缘分组下同样只算能作为一行的会话（子代理在父行徽标里）。
-  const totalTopCount = useMemo(() => topOnly(sessions || []).length, [topOnly, sessions])
+  const totalTopCount = useMemo(() => topOnly(managed).length, [topOnly, managed])
   const list = useMemo(() => {
     if (filter === 'trash') return []
     // 注意用 *All（含子代理）：列表管线要靠它们把子代理挂到父会话下；排除子代理
     // 发生在折叠之后的顶层行与计数（见 isSubagentItem / topOnly）。
-    const base = filter === 'side' ? sideList : filter === 'archived' ? archivedAll : filter === 'active' ? activeAll : filter === 'starred' ? starredAll : filter === 'empty' ? emptyAll : sessions || []
+    const base = filter === 'side' ? sideList : filter === 'archived' ? archivedAll : filter === 'active' ? activeAll : filter === 'starred' ? starredAll : filter === 'empty' ? emptyAll : managed
     // T4 标签筛选（单选，v1 不追多选 AND——理由见 logic.applyTagFilter）：在
     // 搜索/工作区之前先按标签收敛；''/未就绪时谓词原样返回，行为与旧版一致。
     const tagPassed = applyTagFilter(base, tagsReady ? tagFilter : '')
@@ -1978,16 +1991,25 @@ function SessionPanel({ workspacesSvc, close }) {
       if (!needle) return true
       // v3.6.2 #6：占位标题的会话按「有效标题」（列表值 → 侧栏权威回落）匹配，
       // 预热补齐但面板未刷新时也能按关键词搜到。
-      const sourceId = filter === 'side' ? lineage[item.sessionId]?.parentSession : null
+      const sourceId = lineage[item.sessionId]?.origin === 'side' ? lineage[item.sessionId].parentSession : null
       const source = sourceId && sessionsById.get(sourceId)
       return [effectiveTitleOf(item, dsmAuthoritativeTitles), item.sessionId, item.workspaceTitle, item.workspacePath, sourceId, source && effectiveTitleOf(source, dsmAuthoritativeTitles)].some((value) => String(value || '').toLocaleLowerCase().includes(needle))
     })
     return [...filtered].sort((a, b) => {
+      if (sortBy === 'recent' || sortBy === 'edited') {
+        const diff = panelActivityTime(b, activityRows.get(b.sessionId), sortBy) - panelActivityTime(a, activityRows.get(a.sessionId), sortBy)
+        if (diff) return diff
+        if (sortBy === 'edited') {
+          const drafts = Number(Boolean(activityRows.get(b.sessionId)?.hasDraft)) - Number(Boolean(activityRows.get(a.sessionId)?.hasDraft))
+          if (drafts) return drafts
+        }
+        return (b.createdAt || 0) - (a.createdAt || 0) || a.sessionId.localeCompare(b.sessionId)
+      }
       if (sortBy === 'oldest') return Number(a.createdAt || 0) - Number(b.createdAt || 0)
       if (sortBy === 'title') return effectiveTitleOf(a, dsmAuthoritativeTitles).localeCompare(effectiveTitleOf(b, dsmAuthoritativeTitles), 'zh-CN')
       return Number(b.createdAt || 0) - Number(a.createdAt || 0)
     })
-  }, [sessions, sessionsById, lineage, sideList, archivedAll, activeAll, starredAll, emptyAll, filter, query, workspaceFilter, sortBy, tagFilter, tagsReady])
+  }, [activityRows, managed, sessionsById, lineage, sideList, archivedAll, activeAll, starredAll, emptyAll, filter, query, workspaceFilter, sortBy, tagFilter, tagsReady])
   // 「回收站」是独立视图，不共用会话列表。
   const showSessionList = sessions !== null && filter !== 'trash'
 
@@ -2474,7 +2496,7 @@ function SessionPanel({ workspacesSvc, close }) {
     const selectedObj = moveMode === 'existing' ? wsObj(targetWs) : null
     const targetPath = moveMode === 'new' ? newPath.trim() : (selectedObj ? selectedObj.path : '')
     if (!targetPath) { setMoveInlineError('请先选择目标工作区或输入新的目标目录路径'); setMoveInlineAction(null); return }
-    if (isMoveDestinationBlocked(targetPath, analyzeMoveSource([it]))) {
+    if (isMoveDestinationBlocked(targetPath, analyzeMoveSource([it]), selectedObj?.workspaceId)) {
       setMoveInlineError('目标与当前工作区相同，请选择其他工作区')
       setMoveInlineAction(null)
       return
@@ -2490,7 +2512,7 @@ function SessionPanel({ workspacesSvc, close }) {
     setMoveInlineAction(null)
     postActiveAware('/archived-sessions/move', {
       sessionId: it.sessionId,
-      targetPath,
+      targetPath, targetWorkspaceId: selectedObj?.workspaceId,
       ...(stopRunning ? { stopRunning: true } : {}),
     })
       .then((r) => {
@@ -2510,6 +2532,7 @@ function SessionPanel({ workspacesSvc, close }) {
         setSessions((s) => s && s.map((x) => (x.sessionId === it.sessionId
           ? {
               ...x,
+              workspaceId: r.workspaceId ?? selectedObj?.workspaceId,
               workspacePath: r.workspacePath || targetPath,
               workspaceTitle: r.workspaceTitle || targetLabel,
               hasWorkspace: true,
@@ -2571,7 +2594,7 @@ function SessionPanel({ workspacesSvc, close }) {
     const targetPath = moveMode === 'new' ? newPath.trim() : (selectedObj ? selectedObj.path : '')
     if (!targetPath) { setMoveInlineError('请先选择目标工作区或输入新的目标目录路径'); setMoveInlineAction(null); return }
     const batchItems = ids.map((id) => sessionsById.get(String(id))).filter(Boolean)
-    if (isMoveDestinationBlocked(targetPath, analyzeMoveSource(batchItems))) {
+    if (isMoveDestinationBlocked(targetPath, analyzeMoveSource(batchItems), selectedObj?.workspaceId)) {
       setMoveInlineError('所选会话已全部位于该工作区，请改选其他目标')
       setMoveInlineAction(null)
       return
@@ -2588,7 +2611,7 @@ function SessionPanel({ workspacesSvc, close }) {
     setRetry(null)
     postActiveAware('/archived-sessions/move-many', {
       sessionIds: ids,
-      targetPath,
+      targetPath, targetWorkspaceId: selectedObj?.workspaceId,
       ...(stopRunning ? { stopRunning: true } : {}),
     })
       .then((r) => {
@@ -2822,7 +2845,8 @@ function SessionPanel({ workspacesSvc, close }) {
     if (next === 'import') {
       setImportError('')
       setImported(null)
-      setImportPath(workspaces.find(w => w.path === workspaceFilter)?.path || (workspaces.length === 1 ? workspaces[0].path : ''))
+      const matching = workspaces.filter(w => 'workspace:' + w.workspaceId === workspaceFilter || w.path === workspaceFilter)
+      setImportId(matching.length === 1 ? matching[0].workspaceId : workspaces.length === 1 ? workspaces[0].workspaceId : '')
     }
     if (next === 'tags') setRenamingTagId(null)
     if (next === 'storage' && (!storage || storageDirty.current) && !storageBusy) loadStorage()
@@ -2939,7 +2963,7 @@ function SessionPanel({ workspacesSvc, close }) {
               </div>
               {imported ? (
                 <div className="mv-foot">
-                  <span role="status" className="mv-foot-sel">{workspaces.find(w => w.path === importPath)?.title || importPath}</span>
+                  <span role="status" className="mv-foot-sel">{importWorkspace?.title || importWorkspace?.path || ''}</span>
                   <button type="button" className="archv-btn archv-go" disabled={importBusy} onClick={async () => {
                     if (await dsmOpenSessionById(imported) === 'ok') close?.()
                     else setImportError('会话已导入，请从工作区打开。')
@@ -2950,13 +2974,13 @@ function SessionPanel({ workspacesSvc, close }) {
                   <div className="dtl-note">仅导入可信的工作台 JSON。新会话会保留压缩前后的记录。</div>
                   <ImportFile disabled={importBusy} onChange={() => setImportError('')} />
                   <label className="mv-field">目标工作区
-                    <select required disabled={importBusy} value={importPath} onChange={e => setImportPath(e.target.value)}>
+                    <select required disabled={importBusy} value={importId} onChange={e => setImportId(e.target.value)}>
                       <option value="">{workspaces.length ? '选择工作区' : '请先创建工作区'}</option>
-                      {workspaces.map(w => <option key={w.workspaceId} value={w.path}>{w.title} · {w.path}</option>)}
+                      {workspaces.map(w => <option key={w.workspaceId} value={w.workspaceId}>{w.title} · {w.path}</option>)}
                     </select>
                   </label>
                   <div className="mv-foot-acts">
-                    <button type="submit" className="archv-btn archv-go" disabled={importBusy || !importPath}>{importBusy ? '正在导入…' : '导入为新会话'}</button>
+                    <button type="submit" className="archv-btn archv-go" disabled={importBusy || !importWorkspace}>{importBusy ? '正在导入…' : '导入为新会话'}</button>
                   </div>
                 </>
               )}
@@ -3259,11 +3283,11 @@ function SessionPanel({ workspacesSvc, close }) {
                     完全没有路径 = 未分组；有路径但已不在注册表 = 工作区已删。 */}
                 <option value={WS_UNGROUPED}>未分组</option>
                 <option value={WS_GONE}>工作区已删</option>
-                {workspaces.map((w) => <option key={w.workspaceId} value={w.path}>{w.title}</option>)}
+                {workspaces.map((w) => <option key={w.workspaceId} value={'workspace:' + w.workspaceId}>{w.title}</option>)}
                 {/* 已存筛选可能指向已删除的工作区：补一个兜底 option，select 永不显示空白。
                     两个哨兵不是路径，不能走这条兜底（否则会渲染成「已删工作区 · ?」）。 */}
-                {workspaceFilter !== 'all' && workspaceFilter !== WS_UNGROUPED && workspaceFilter !== WS_GONE && !workspaces.some((w) => w.path === workspaceFilter) && (
-                  <option value={workspaceFilter}>已删工作区 · {pathName(workspaceFilter) || '?'}</option>
+                {workspaceFilter !== 'all' && workspaceFilter !== WS_UNGROUPED && workspaceFilter !== WS_GONE && !workspaces.some(w => 'workspace:' + w.workspaceId === workspaceFilter) && (
+                  <option value={workspaceFilter}>{workspaces.some(w => w.path === workspaceFilter) ? '目录' : '已删工作区'} · {pathName(workspaceFilter) || '?'}</option>
                 )}
               </FilterSelect>
               <FilterSelect id="dsm-tag-filter" label="标签" icon="tags" value={tagFilter} disabled={!tagsReady}
@@ -3274,6 +3298,7 @@ function SessionPanel({ workspacesSvc, close }) {
               </FilterSelect>
               <FilterSelect id="dsm-sort" label="排序" icon="sort" value={sortBy}
                 onChange={e => { setSortBy(e.target.value); setAppliedSavedId('') }}>
+                <option value="recent">最近活动</option><option value="edited">最近编辑</option>
                 <option value="newest">最新创建</option><option value="oldest">最早创建</option><option value="title">标题 A–Z</option>
               </FilterSelect>
               <FilterSelect id="dsm-group" label="分组" icon="group" value={groupByLineage ? 'lineage' : 'flat'}
@@ -3440,7 +3465,12 @@ function SessionPanel({ workspacesSvc, close }) {
                 const sourceId = filter === 'side' && groupByLineage && lineage[it.sessionId]?.parentSession
                 const source = sourceId && sessionsById.get(sourceId)
                 const startGroup = sourceId && (!index || lineage[topList[index - 1].sessionId]?.parentSession !== sourceId)
-                const date = fmtDate(it.createdAt)
+                const activity = activityRows.get(it.sessionId)
+                const badges = activity ? activityBadges(activity) : []
+                const at = panelActivityTime(it, activity, sortBy)
+                const date = fmtDate(at || it.createdAt)
+                const timeLabel = sortBy === 'recent' ? '活动' : sortBy === 'edited' && at ? '编辑' : '创建'
+                const timeTitle = [activityTimeTitle(activity), it.createdAt ? '创建 ' + formatAbsoluteTime(it.createdAt) : ''].filter(Boolean).join('\n')
                 const title = effectiveTitleOf(it, dsmAuthoritativeTitles)
                 const copied = copiedId === it.sessionId
                 const isSel = !!selected[it.sessionId]
@@ -3496,8 +3526,11 @@ function SessionPanel({ workspacesSvc, close }) {
                               ? <span className="archv-wtag archv-archived"><span className="archv-status-dot" aria-hidden="true" />已归档</span>
                               : <span className="archv-wtag archv-active"><span className="archv-status-dot" aria-hidden="true" />未归档</span>}
                             {workspaceTag(it)}
-                            {date && <span className="archv-date" title={date}>{date.replace(currentYear, '')}</span>}
+                            {date && <span className="archv-date" title={timeTitle || date}>{(sortBy === 'recent' || sortBy === 'edited') && timeLabel + ' '}{date.replace(currentYear, '')}</span>}
                           </div>
+                          {badges.length > 0 && <div className="dsm-activity-tags" title={activity.errorText || timeTitle}>
+                            {badges.map(badge => <span key={badge.text} className={'dswb-tag ' + badge.cls}>{badge.text}</span>)}
+                          </div>}
                         </div>
                         {rowMenu(it)}
                       </div>
@@ -3866,9 +3899,13 @@ const SIDEBAR_AUG_CSS = `
 .dsm-row-fork-family.dsm-fork-conn-top::before{top:-1px;border-top-left-radius:0;border-top-right-radius:0}
 .dsm-row-fork-family.dsm-fork-conn-bottom::before{bottom:-1px;border-bottom-left-radius:0;border-bottom-right-radius:0}
 .dsm-row-flash{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px;border-radius:8px;transition:outline-color .6s ease}
-.dsm-draft-ico{display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:auto;padding:0 2px;color:var(--dsw-alias-label-secondary);opacity:.88;pointer-events:none}
+.dsm-draft-ico{gap:2px;font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+[role="treeitem"]:has([data-dsm-draft-ico]) [class*="_rowResting"] [class*="_timestamp"]{display:none}
+.dsm-draft-ico{display:inline-flex;align-items:center;justify-content:center;flex:none;margin-left:auto;padding:0 2px;color:var(--dsw-alias-label-secondary);opacity:.88}
 [role="treeitem"]:hover .dsm-draft-ico{opacity:1;color:var(--dsw-alias-label-primary)}
 [data-dsm-draft-flex="1"]{display:flex!important;flex-direction:column!important}
+[data-dsm-draft-flex="1"]>[data-dsm-draft-order]{order:var(--dsm-draft-order)}
+[data-dsm-draft-flex="1"]>[data-row-key^="overflow:"]{order:2147483647}
 /* 徽标/标签统一显隐（对齐「子代理折叠」的节奏）：默认一律隐藏，维持 DSH
    原生行外观；行被选中（dsm-row-active，paint 按 activeId 刷新）、鼠标悬
    停、键盘聚焦或已展开子代理列表（dsm-row-open）时才出现。display 切换
@@ -3941,6 +3978,7 @@ let dsmTrashIds = null
 // issue #16：回收站按 cwd 的条数（host 随 sidebar-state 下发）。折叠分组下
 // 上游把 group.sessions 收回成空数组，展开计数只能靠它来扣掉插件会隐藏的行。
 let dsmTrashCountByCwd = null
+let dsmTrashCountByWorkspace = null
 let dsmServerPurgedIds = new Set()
 let dsmAuthoritativeTitles = new Map()
 let dsmTrashTick = 0
@@ -3959,6 +3997,7 @@ function dsmLiveSessionsById() {
 }
 function dsmIsLiveNonEmptySummary(summary) {
   if (!summary || typeof summary !== 'object') return false
+  if (summary.origin === 'side') return summary.running === true
   if (summary.blank === false) return true
   if (summary.running === true) return true
   if (summary.lastPromptAt != null) return true
@@ -3967,6 +4006,7 @@ function dsmIsLiveNonEmptySummary(summary) {
 }
 function dsmIsEffectivelyEmpty(id, info, liveById) {
   if (!info || !info.empty) return false
+  if (info.origin !== 'side' && getActiveDraftMap().get(id)?.hasDraft) return false
   const live = liveById && liveById[id]
   if (dsmIsLiveNonEmptySummary(live)) {
     info.empty = false
@@ -3986,6 +4026,7 @@ function dsmHydrateSessionMeta(items) {
     const id = String(it.sessionId)
     const prev = dsmSessionMetaCache.get(id)
     dsmSessionMetaCache.set(id, {
+      workspaceId: it.workspaceId ?? null,
       workspacePath: typeof it.workspacePath === 'string' ? it.workspacePath : null,
       workspaceTitle: typeof it.workspaceTitle === 'string' ? it.workspaceTitle : null,
       archived: Boolean(it.archived),
@@ -4033,7 +4074,7 @@ function dsmForkChildrenSigFor(parentId) {
   if (!pid) return ''
   const kids = []
   for (const [id, info] of dsmLineage.entries()) {
-    if (!info || info.origin === 'subagent' || String(info.parentSession || '') !== pid) continue
+    if (!info || info.origin === 'subagent' || (info.origin === 'side' && info.empty !== false) || String(info.parentSession || '') !== pid) continue
     kids.push(id)
   }
   kids.sort()
@@ -4230,13 +4271,13 @@ function dsmRebindRelocatedSession(sessionId, opts) {
 }
 
 // 侧栏统一立即移动入口（菜单 / 拖拽共用）：无重启文案、无排队成功；仅 DSM_SESSION_RUNNING 提供「停止并移动」。
-async function dsmRunSidebarMove({ sessionId, targetPath, targetLabel, stopRunning = false, onSuccess }) {
+async function dsmRunSidebarMove({ sessionId, targetPath, targetWorkspaceId, targetLabel, stopRunning = false, onSuccess }) {
   const sid = String(sessionId || '')
   const wasActive = dsmActiveSessionId() === sid
   try {
     const result = await postActiveAware('/archived-sessions/move', {
       sessionId: sid,
-      targetPath,
+      targetPath, targetWorkspaceId,
       ...(stopRunning ? { stopRunning: true } : {}),
     })
     const destLabel = (result && result.workspaceTitle) || targetLabel || pathTail(targetPath) || '目标工作区'
@@ -4264,7 +4305,7 @@ async function dsmRunSidebarMove({ sessionId, targetPath, targetLabel, stopRunni
         busyLabel: '停止并移动中…',
         onAction: () => dsmRunSidebarMove({
           sessionId: sid,
-          targetPath,
+          targetPath, targetWorkspaceId,
           targetLabel,
           stopRunning: true,
           onSuccess,
@@ -4380,6 +4421,7 @@ async function dsmLoadTrashIds() {
     dsmTrashIds = new Set(((r && r.trashedSessionIds) || []).map(String))
     // issue #16：折叠分组的展开计数要用「组内总数 − 本组回收站条数」，
     // 这份按 cwd 的统计由 host 计算后随同一响应下发（老 host 没有该字段 → null）。
+    dsmTrashCountByWorkspace = r?.trashedCountByWorkspace ?? null
     dsmTrashCountByCwd = r && r.trashedCountByCwd && typeof r.trashedCountByCwd === 'object'
       ? new Map(Object.entries(r.trashedCountByCwd).map(([k, v]) => [String(k), Number(v) || 0]))
       : null
@@ -4394,6 +4436,7 @@ async function dsmLoadTrashIds() {
     for (const [id, info] of Object.entries((r && r.lineage) || {})) {
       if (info && typeof info === 'object') dsmLineage.set(String(id), info)
     }
+    updateSideUsage(dsmLineage)
     dsmNotifyForkLineageWatchers()
     // v3.6.2：预热完成的瞬间广播一次（面板挂自动补刷新；侧栏靠节拍恢复 32s）。
     // T1：旧 host 无 refinePending 字段 → !!undefined===false，节拍/广播语义
@@ -4466,7 +4509,12 @@ const SIDEBAR_ADAPTER_MAX_MISSES = 200
 // 只按自己的 data-dsm-* 标记删除，绝不碰 DSH 自己的节点。
 function dsmTeardownSidebarAug() {
   if (typeof document === 'undefined') return
-  const selectors = ['[data-dsm-dot]', '[data-dsm-kids]', '[data-dsm-subs]', '[data-dsm-tag]', '[data-dsm-forks]', '[data-dsm-fork-tree]']
+  document.querySelectorAll('[data-dsm-draft-flex]').forEach(el => el.removeAttribute('data-dsm-draft-flex'))
+  document.querySelectorAll('[data-dsm-draft-order]').forEach(el => {
+    el.style.removeProperty('--dsm-draft-order')
+    el.removeAttribute('data-dsm-draft-order')
+  })
+  const selectors = ['[data-dsm-draft-ico]', '[data-dsm-dot]', '[data-dsm-kids]', '[data-dsm-subs]', '[data-dsm-tag]', '[data-dsm-forks]', '[data-dsm-fork-tree]']
   for (const sel of selectors) {
     try { document.querySelectorAll(sel).forEach((el) => el.remove()) } catch (e) { /* best-effort */ }
   }
@@ -4801,7 +4849,7 @@ function installSidebarSessionMenuAug(ctx) {
       if (!items.length) { sub.innerHTML = '<div class="dsm-sub-empty">（暂无可用工作区）</div>'; placeSub(); return }
       sub.innerHTML = ''
       items.forEach((w) => {
-        const isCur = !!curPath && sameWorkspacePath(w.path, curPath)
+        const isCur = cur?.workspaceId ? cur.workspaceId === w.workspaceId : !!curPath && sameWorkspacePath(w.path, curPath)
         const b = document.createElement('button')
         b.type = 'button'
         b.className = 'dsm-sub-item'
@@ -4828,14 +4876,14 @@ function installSidebarSessionMenuAug(ctx) {
           const label = w.title || pathName(w.path) || '目标工作区'
           dsmRunSidebarMove({
             sessionId: info.id,
-            targetPath: w.path,
+            targetPath: w.path, targetWorkspaceId: w.workspaceId,
             targetLabel: label,
             onSuccess: (r) => {
               if (!(r && r.already)) {
                 const prev = dsmSessionMetaCache.get(String(info.id)) || {}
                 dsmSessionMetaCache.set(String(info.id), {
                   ...prev,
-                  workspacePath: (r && r.workspacePath) || w.path,
+                  workspaceId: w.workspaceId, workspacePath: (r && r.workspacePath) || w.path,
                   workspaceTitle: (r && r.workspaceTitle) || label,
                 })
               }
@@ -4967,6 +5015,7 @@ function installSidebarSessionMenuAug(ctx) {
         if (!snap.workspaces.length) { warmMenuSnapshot(); return disabled() }
         // 过期但非空：先用手上这份（工作区很少变），后台刷新供下一次使用。
         if (Date.now() - snap.at >= MENU_SNAPSHOT_TTL) warmMenuSnapshot()
+        const cur = dsmSessionMetaCache.get(String(id))
         const curPath = snap.sessionPath.get(id) || null
         return [{
           id: 'move',
@@ -4974,9 +5023,9 @@ function installSidebarSessionMenuAug(ctx) {
           afterContent: true,
           children: snap.workspaces.map((w) => {
             const name = w.title || pathName(w.path) || w.workspaceId
-            const isCur = !!curPath && sameWorkspacePath(w.path, curPath)
+            const isCur = cur?.workspaceId ? cur.workspaceId === w.workspaceId : !!curPath && sameWorkspacePath(w.path, curPath)
             return {
-              id: 'ws:' + String(w.path),
+              id: 'ws:' + String(w.workspaceId ?? w.path),
               label: isCur ? name + '（当前）' : name,
               disabled: isCur,
               failureLabel: '移动失败',
@@ -4986,7 +5035,7 @@ function installSidebarSessionMenuAug(ctx) {
                 try {
                   await dsmRunSidebarMove({
                     sessionId: id,
-                    targetPath: w.path,
+                    targetPath: w.path, targetWorkspaceId: w.workspaceId,
                     targetLabel: name,
                     onSuccess: (r) => {
                       menuSnapshot = { ...menuSnapshot, at: 0 }
@@ -4994,7 +5043,7 @@ function installSidebarSessionMenuAug(ctx) {
                         const prev = dsmSessionMetaCache.get(id) || {}
                         dsmSessionMetaCache.set(id, {
                           ...prev,
-                          workspacePath: (r && r.workspacePath) || w.path,
+                          workspaceId: w.workspaceId, workspacePath: (r && r.workspacePath) || w.path,
                           workspaceTitle: (r && r.workspaceTitle) || name,
                         })
                       }
@@ -5386,11 +5435,6 @@ function installSidebarStatusDots() {
       }
       return hiddenIds
     }
-    const activeDrafts = getActiveDraftMap()
-    const draftMode = getDraftSortMode()
-    const manualSort = isManualWorkspaceSortMode()
-    const draftSortContainers = new Map()
-    const DRAFT_SVG = '<svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M11.2 2.4a1.45 1.45 0 0 1 2.05 2.05L6.1 11.6l-2.75.7.7-2.75 7.15-7.15Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M9.8 3.8l2.05 2.05M8.8 13.4h4.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>'
     rows.forEach((row) => {
       try {
         // 容器必须是无 role 的普通元素（顶层分组）。子分组容器 role="group"
@@ -5561,7 +5605,9 @@ function installSidebarStatusDots() {
         // 已渲染可见数按 0 计。
         if (collapsed) {
           const wsCwd = group && typeof group.cwd === 'string' ? group.cwd : null
-          const trashInGroup = wsCwd != null && dsmTrashCountByCwd ? (dsmTrashCountByCwd.get(wsCwd) || 0) : null
+          const trashInGroup = group?.workspaceId && dsmTrashCountByWorkspace
+            ? (dsmTrashCountByWorkspace[group.workspaceId] || 0)
+            : wsCwd != null && dsmTrashCountByCwd ? (dsmTrashCountByCwd.get(wsCwd) || 0) : null
           const visibleTotal = collapsedVisibleTotal(groupCount, trashInGroup)
           if (visibleTotal == null) {
             // 老 host / 拿不到 cwd：不猜数字，保持上游原文案。
@@ -5806,35 +5852,47 @@ function installSidebarStatusDots() {
       } else {
         clearForkVisual(row)
       }
-      // 输入中草稿铅笔图标（如截图）+ 非手动排序下的置顶/时间排序收集
+      // 手动排序仅提示草稿状态，保留用户指定的位置。
       const draftInfo = activeDrafts && activeDrafts.get(id)
       const hasDraft = Boolean(draftInfo && draftInfo.hasDraft)
+      const activity = getActivityRows().get(id)
       const existingDraftIco = row.querySelector('[data-dsm-draft-ico]')
       if (hasDraft) {
         if (!existingDraftIco) {
           const ico = document.createElement('span')
           ico.dataset.dsmDraftIco = '1'
           ico.className = 'dsm-draft-ico'
-          ico.title = '输入中（有未发送草稿）'
-          ico.innerHTML = DRAFT_SVG
+          ico.innerHTML = DRAFT_SVG + '<span></span>'
           row.appendChild(ico)
         }
+        const ico = existingDraftIco ?? row.querySelector('[data-dsm-draft-ico]')
+        const label = draftInfo.editing ? '编辑中' : '未发送草稿'
+        const edited = formatRelativeTime(draftInfo.lastInputAt, Date.now())
+        const hint = [label, activityTimeTitle(activity) || formatAbsoluteTime(draftInfo.lastInputAt)].filter(Boolean).join('\n')
+        if (ico.title !== hint) ico.title = hint
+        const short = draftInfo.editing ? '编辑中' : edited || '草稿'
+        const text = ico.querySelector('span')
+        if (text && text.textContent !== short) text.textContent = short
       } else if (existingDraftIco) {
         existingDraftIco.remove()
       }
       // 收集本行所属的列表容器用于草稿排序（使用 CSS order 不破坏 React DOM 顺序）
-      const rowItemEl = (row.parentElement && row.parentElement.tagName === 'DIV' && row.parentElement.children.length === 1 && row.parentElement.parentElement)
-        ? row.parentElement
-        : row
+      // rc.4 wraps each Session in a span. Expanded agents are siblings of
+      // the row inside that wrapper and must move with it.
+      const wrapper = row.parentElement
+      const rowItemEl = wrapper?.matches('span,div') && !wrapper.hasAttribute('role')
+        && wrapper.firstElementChild === row && !wrapper.matches('[class*="_groupSection"]')
+        && (!row.nextElementSibling || row.nextElementSibling.hasAttribute('data-dsm-subs'))
+        ? wrapper : row
       const listContainer = rowItemEl && rowItemEl.parentElement
       if (listContainer && listContainer !== document.body) {
         if (!draftSortContainers.has(listContainer)) draftSortContainers.set(listContainer, [])
         draftSortContainers.get(listContainer).push({
           el: rowItemEl,
-          id,
+          pinned: Boolean(row.querySelector('[class*="_pinIndicator"]')),
           hasDraft,
           lastInputAt: hasDraft ? (draftInfo.lastInputAt || 0) : 0,
-          updatedAt: Number(liveById && liveById[id] && liveById[id].updatedAt) || 0,
+          updatedAt: activity?.activityAt || Number(liveById?.[id]?.updatedAt) || 0,
         })
       }
       if (!isEmpty && !isSub) {
@@ -5942,39 +6000,36 @@ function installSidebarStatusDots() {
       }
     })
     // 应用项目视图草稿排序：手动排序模式下仅显示图标、不改变排序；
-    // 模式 1（recency）以 max(updatedAt, lastInputAt) 降序；模式 2（pinned）草稿置顶并按 lastInputAt 降序。
-    for (const [container, items] of draftSortContainers.entries()) {
-      const anyDraft = !manualSort && items.some((it) => it.hasDraft)
-      if (!anyDraft) {
-        if (container.hasAttribute('data-dsm-draft-flex')) container.removeAttribute('data-dsm-draft-flex')
-        for (const it of items) {
-          if (it.el.style.order !== '') it.el.style.order = ''
+    // 模式 1（recency）按会话活动与编辑时间中的较新者降序；模式 2（pinned）草稿置顶并按 lastInputAt 降序。
+    const sortedContainers = new Set()
+    const orderedItems = new Set()
+    for (const [container, items] of draftSortContainers) {
+      if (manualSort || !items.some(it => it.hasDraft)) continue
+      sortedContainers.add(container)
+      if (!container.hasAttribute('data-dsm-draft-flex')) container.setAttribute('data-dsm-draft-flex', '1')
+      items.sort((a, b) => {
+        if (a.pinned !== b.pinned) return Number(b.pinned) - Number(a.pinned)
+        if (draftMode === DRAFT_SORT_MODES.PINNED_GROUP) {
+          return Number(b.hasDraft) - Number(a.hasDraft) || b.lastInputAt - a.lastInputAt
         }
-        continue
-      }
-      if (container.getAttribute('data-dsm-draft-flex') !== '1') {
-        container.setAttribute('data-dsm-draft-flex', '1')
-      }
-      if (draftMode === DRAFT_SORT_MODES.PINNED_GROUP) {
-        const draftRanked = items
-          .filter((it) => it.hasDraft)
-          .sort((a, b) => (b.lastInputAt - a.lastInputAt) || a.id.localeCompare(b.id))
-        const rankById = new Map(draftRanked.map((it, idx) => [it.id, -100000 + idx]))
-        for (const it of items) {
-          const nextOrder = rankById.has(it.id) ? String(rankById.get(it.id)) : ''
-          if (it.el.style.order !== nextOrder) it.el.style.order = nextOrder
-        }
-      } else {
-        const ranked = items
-          .map((it, idx) => ({ it, idx, ts: Math.max(it.updatedAt, it.lastInputAt) }))
-          .sort((a, b) => (b.ts - a.ts) || (a.idx - b.idx))
-        const orderById = new Map(ranked.map((entry, pos) => [entry.it.id, String(pos)]))
-        for (const it of items) {
-          const nextOrder = orderById.get(it.id) || ''
-          if (it.el.style.order !== nextOrder) it.el.style.order = nextOrder
-        }
-      }
+        return Math.max(b.updatedAt, b.lastInputAt) - Math.max(a.updatedAt, a.lastInputAt)
+      })
+      // Headers and nested groups keep order 0. The overflow button stays last.
+      items.forEach(({ el }, index) => {
+        const rank = String(index + 1)
+        orderedItems.add(el)
+        if (!el.hasAttribute('data-dsm-draft-order')) el.setAttribute('data-dsm-draft-order', '')
+        if (el.style.getPropertyValue('--dsm-draft-order') !== rank) el.style.setProperty('--dsm-draft-order', rank)
+      })
     }
+    document.querySelectorAll('[data-dsm-draft-flex]').forEach(el => {
+      if (!sortedContainers.has(el)) el.removeAttribute('data-dsm-draft-flex')
+    })
+    document.querySelectorAll('[data-dsm-draft-order]').forEach(el => {
+      if (orderedItems.has(el)) return
+      el.style.removeProperty('--dsm-draft-order')
+      el.removeAttribute('data-dsm-draft-order')
+    })
     dsmSyncEmptyGroups(purgedNow, activeId)
     // issue #16：等隐藏标记落定后再校准展开计数（数据层优先，DOM 标记兜底）。
     dsmSyncOverflowLabels(purgedNow, activeId)
@@ -6173,8 +6228,9 @@ function installSidebarStatusDots() {
     characterData: true,
   })
   const tickTimer = setInterval(tick, FALLBACK_TICK_MS)
-  const unsubDraftState = subscribeDraftState(() => { paint() })
-  const unsubDraftMode = subscribeDraftSortMode(() => { paint() })
+  const unsubActivity = subscribeActivity(schedulePaint)
+  const unsubDraftState = subscribeDraftState(schedulePaint)
+  const unsubDraftMode = subscribeDraftSortMode(schedulePaint)
   let unsubSessionSync = null
   let sessionSyncTimer = null
   try {
@@ -6221,11 +6277,13 @@ function installSidebarStatusDots() {
   return () => {
     clearInterval(tickTimer)
     clearTimeout(coldSecondBeat)
+    unsubActivity()
     try { unsubDraftState() } catch (e) {}
     try { unsubDraftMode() } catch (e) {}
     if (sessionSyncTimer !== null) clearTimeout(sessionSyncTimer)
     if (typeof unsubSessionSync === 'function') { try { unsubSessionSync() } catch (e) {} }
     obs.disconnect()
+    if (raf) cancelAnimationFrame(raf)
     dsmNotifySink = null
     dsmTeardownSidebarAug()
   }
@@ -6343,15 +6401,15 @@ function installSidebarWorkspaceDrag() {
     try {
       await dsmRunSidebarMove({
         sessionId: item.sessionId,
-        targetPath: target.path,
+        targetPath: target.path, targetWorkspaceId: target.workspaceId,
         targetLabel: target.title || pathTail(target.path) || '目标工作区',
         onSuccess: (result) => {
           if (!(result && result.already)) {
             const nextPath = (result && result.workspacePath) || target.path
             const nextTitle = (result && result.workspaceTitle) || target.title
-            sessions.set(item.sessionId, { ...item, workspacePath: nextPath, workspaceTitle: nextTitle })
+            sessions.set(item.sessionId, { ...item, workspaceId: target.workspaceId, workspacePath: nextPath, workspaceTitle: nextTitle })
             const prev = dsmSessionMetaCache.get(String(item.sessionId)) || {}
-            dsmSessionMetaCache.set(String(item.sessionId), { ...prev, workspacePath: nextPath, workspaceTitle: nextTitle })
+            dsmSessionMetaCache.set(String(item.sessionId), { ...prev, workspaceId: target.workspaceId, workspacePath: nextPath, workspaceTitle: nextTitle })
           }
         },
       })
@@ -6552,7 +6610,7 @@ function installSidebarDragAutoScroll() {
   return dispose
 }
 
-export function apply(ctx) {
+export function apply(ctx, openSideTarget) {
   dsmClientCtx = ctx
   dsmLoadCapabilities()
   // 活跃会话心跳：页面隐藏时不发（用户没在看；host 侧 TTL 到期后自然失效，
@@ -6595,6 +6653,7 @@ export function apply(ctx) {
   const disposeDragAutoScroll = installSidebarDragAutoScroll()
   if (disposeDragAutoScroll) ctx.effect(() => disposeDragAutoScroll)
   const branchNavigation = installBranchPointsIntegration(ctx, {
+    openSideTarget,
     postJSON,
     openSessionById: dsmOpenSessionById,
     notify: dsmNotify,
@@ -6609,9 +6668,9 @@ export function apply(ctx) {
     isTrashedOrPurged: (id) => Boolean((dsmTrashIds && dsmTrashIds.has(String(id))) || dsmLoadPurged().has(String(id))),
     getLineage: (id) => dsmLineage.get(String(id)) || null,
     recognizeGroupQuiet: (row) => sidebarAdapter.recognizeGroupQuiet(row),
-    moveSession: ({ sessionId, targetPath, targetLabel }) => dsmRunSidebarMove({
+    moveSession: ({ sessionId, targetPath, targetWorkspaceId, targetLabel }) => dsmRunSidebarMove({
       sessionId,
-      targetPath,
+      targetPath, targetWorkspaceId,
       targetLabel,
       onSuccess: (r) => {
         if (!(r && r.already)) {
@@ -6619,6 +6678,7 @@ export function apply(ctx) {
           const prev = dsmSessionMetaCache.get(sid) || {}
           dsmSessionMetaCache.set(sid, {
             ...prev,
+            workspaceId: r?.workspaceId ?? targetWorkspaceId,
             workspacePath: (r && r.workspacePath) || targetPath,
             workspaceTitle: (r && r.workspaceTitle) || targetLabel,
           })

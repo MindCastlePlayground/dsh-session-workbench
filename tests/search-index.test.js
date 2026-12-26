@@ -245,6 +245,97 @@ test('content version rebuilds active staged content and preserves deleted snaps
   assert.deepEqual(stages, [])
 })
 
+test('opt-in content compatibility updates historical signatures without reading unchanged logs or FTS', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-compatible-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filename = path.join(directory, 'index.sqlite')
+  const ids = ['legacy', 'current', 'partial', 'side', 'changed', 'deleted', 'unknown', 'bad-stage', 'header']
+  const records = ids.map(id => ({
+    header: { id, createdAt: 10, cwd: '/ws', ...(id === 'side' ? { origin: 'side', parentSession: 'legacy' } : {}) },
+    sizeBytes: 100, eventCount: 2,
+  }))
+  const calls = []
+  const makeIndex = version => createDiskIndex({
+    filename, contentVersion: version,
+    catalog: async () => records,
+    readLive: () => undefined,
+    canReuseContent: ({ fromVersion, toVersion, record, entry }) =>
+      [1, 2].includes(fromVersion) && toVersion === 3 && record.header.origin !== 'side' && entry.origin !== 'side',
+    async readStage(record, _events, stage, baseEntry) {
+      calls.push(`${stage}:${record.header.id}`)
+      if (stage === 'core') return { entry: { id: record.header.id, createdAt: 10, title: `title-v${version}`, questions: [],
+        ...(record.header.origin === 'side' ? { origin: 'side', sideUsed: version === 3 } : {}) } }
+      return { entry: baseEntry }
+    },
+  })
+  await makeIndex(2).warm()
+  const seed = new DatabaseSync(filename)
+  const rows = seed.prepare('SELECT rowid,id,signature,payload,stage FROM sessions').all()
+  const update = seed.prepare('UPDATE sessions SET signature=?,stage=? WHERE id=?')
+  for (const row of rows) {
+    const sig = JSON.parse(row.signature)
+    if (row.id === 'legacy' || row.id === 'deleted') {
+      sig[1] = sig[1].slice(0, 3)
+      sig[3] = ['contentVersion', 1]
+    }
+    if (row.id === 'unknown') sig[3] = ['contentVersion', 8]
+    update.run(JSON.stringify(sig), row.id === 'partial' ? 1 : row.id === 'bad-stage' ? 0 : row.stage, row.id)
+  }
+  seed.close()
+  records.find(r => r.header.id === 'deleted').deleted = true
+  records.find(r => r.header.id === 'changed').sizeBytes++
+  records.find(r => r.header.id === 'header').header.cwd = '/changed'
+  calls.length = 0
+  const upgraded = makeIndex(3)
+  await upgraded.warm()
+  assert.deepEqual(calls.filter(c => c.startsWith('core:')).sort(),
+    ['bad-stage', 'changed', 'header', 'side', 'unknown'].map(id => `core:${id}`).sort())
+  assert.equal(calls.includes('extras:partial'), true)
+  const verify = new DatabaseSync(filename, { readOnly: true })
+  for (const id of ['legacy', 'current']) {
+    const before = rows.find(r => r.id === id)
+    const after = verify.prepare('SELECT rowid,signature,payload,stage FROM sessions WHERE id=?').get(id)
+    assert.equal(after.rowid, before.rowid)
+    assert.equal(after.payload, before.payload)
+    assert.equal(after.stage, before.stage)
+    assert.deepEqual(JSON.parse(after.signature)[3], ['contentVersion', 3])
+    assert.equal(verify.prepare('SELECT text FROM body WHERE rowid=?').get(after.rowid).text, 'title-v2')
+  }
+  const deletedSig = verify.prepare('SELECT signature FROM sessions WHERE id=?').get('deleted').signature
+  assert.deepEqual(JSON.parse(deletedSig)[3], ['contentVersion', 1])
+  verify.close()
+  calls.length = 0
+  await upgraded.warm()
+  assert.deepEqual(calls, [])
+  records.find(r => r.header.id === 'deleted').deleted = false
+  await upgraded.warm()
+  assert.deepEqual(calls, [])
+  await upgraded.warm(true)
+  assert.equal(calls.filter(c => c.startsWith('core:')).length, records.length)
+})
+
+test('content compatibility does not bypass changed search options', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-compatible-options-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filename = path.join(directory, 'index.sqlite')
+  const calls = []
+  const makeIndex = contentVersion => createDiskIndex({
+    filename, contentVersion, canReuseContent: () => true,
+    catalog: async () => [{ header: { id: 's', createdAt: 10, cwd: '/ws' }, sizeBytes: 100, eventCount: 2 }],
+    readLive: () => undefined,
+    async readStage(record, _events, stage, baseEntry) {
+      calls.push(stage)
+      return { entry: stage === 'core' ? { id: record.header.id, createdAt: 10, title: 'test', questions: [] } : baseEntry }
+    },
+  })
+  await makeIndex(1).warm()
+  fs.writeFileSync(path.join(directory, 'index-options.json'), JSON.stringify({ includeTools: true, includeOutputs: false }))
+  calls.length = 0
+  await makeIndex(3).warm()
+  assert.deepEqual(calls, ['core', 'extras', 'tools'])
+})
+
 test('in-process session revision refreshes once when persisted size and event count stay fixed', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-live-revision-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))

@@ -1,6 +1,28 @@
+const SIDECHAT_PREFIX = 'dsh-resource://sidechat/session/'
+
+export function activeSidechatId(bar) {
+  if (!bar?.isExpanded?.()) return null
+  const tab = bar.active?.()
+  if (tab?.kind !== 'sidechat') return null
+  const uri = tab.contentId ?? tab.address
+  if (!uri?.startsWith(SIDECHAT_PREFIX)) return null
+  try { return decodeURIComponent(uri.slice(SIDECHAT_PREFIX.length)) || null }
+  catch { return null }
+}
+
+export async function requestSidechat(sessionId, data, signal, url = '/archived-sessions/sidechat') {
+  const res = await fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+    body: JSON.stringify({ sessionId, ...data }),
+  })
+  const result = await res.json()
+  if (!res.ok || result.error) throw new Error(result.error || '无法读取侧聊')
+  return result
+}
+
 // A side child belongs in its source's right pane. A native historical view is
 // still available when the optional resource provider or the source is absent.
-export function openSidechat(ctx, id, hint, jump) {
+export function openSidechat(ctx, id, hint, options = {}) {
   const sessions = ctx?.get?.('sessions')
   const rows = sessions?.list?.getSnapshot?.()?.byId
   const row = rows?.[id]
@@ -12,52 +34,34 @@ export function openSidechat(ctx, id, hint, jump) {
   if (!parent || !rows?.[parent] || archived.includes(id) || archived.includes(parent)
     || !ctx.get('sidebarRightTabs')?.get?.('sidechat') || !sidebar?.openResourceIn || !sidebar.mounted?.subscribe || !ui?.openSession) return false
 
+  const address = SIDECHAT_PREFIX + encodeURIComponent(id)
+  // The selected session can mount before its right-pane store is ready to
+  // accept openResourceIn. Wait for the intended tab, even on a cold switch.
+  let dispose, retry, timeout
+  const cancel = () => {
+    clearTimeout(timeout)
+    clearTimeout(retry)
+    dispose?.()
+    options.signal?.removeEventListener('abort', cancel)
+  }
   const place = () => {
-    sidebar.openResourceIn(parent, 'dsh-resource://sidechat/session/' + encodeURIComponent(id), { kind: 'sidechat' })
-    if (jump && Number.isSafeInteger(jump.turn)) revealSideTurn(sessions, id, jump)
+    clearTimeout(retry)
+    if (sidebar.mounted.getSnapshot() !== parent || options.signal?.aborted) return
+    if (activeSidechatId(sidebar) === id) return cancel()
+    sidebar.openResourceIn(parent, address, { kind: 'sidechat' })
+    if (!sidebar.active || !sidebar.isExpanded) return cancel()
+    retry = setTimeout(() => {
+      if (sidebar.mounted.getSnapshot() !== parent) return cancel()
+      if (activeSidechatId(sidebar) === id) return cancel()
+      place()
+    }, 120)
   }
   // A search/settings page can cover the conversation even if it is mounted.
   ui.openSession(parent)
-  if (sidebar.mounted?.getSnapshot() === parent) place()
-  else {
-    let dispose
-    const timeout = setTimeout(() => dispose?.(), 8000)
-    dispose = sidebar.mounted.subscribe(() => {
-      if (sidebar.mounted.getSnapshot() !== parent) return
-      clearTimeout(timeout)
-      dispose?.()
-      place()
-    })
-  }
+  options.onOpen?.(parent)
+  timeout = setTimeout(() => { cancel(); options.onFailure?.() }, 8000)
+  options.signal?.addEventListener('abort', cancel, { once: true })
+  dispose = sidebar.mounted.subscribe(place)
+  place()
   return true
-}
-
-function revealSideTurn(sessions, id, jump) {
-  const until = Date.now() + 6000
-  let requested = false
-  const locate = () => {
-    const binding = sessions.binding(id)
-    const seq = jump.seq ?? jump.atSeq
-    if (!requested && binding && Number.isSafeInteger(seq)) {
-      requested = true
-      binding.session.loadThrough(seq)?.catch?.(error => console.warn('[sidechat] loadThrough', error))
-    }
-    const root = document.querySelector('[data-dswb-side="' + CSS.escape(id) + '"]')?.closest('[data-sidechat]')
-    const turn = jump.turn
-    const tail = root?.querySelector('[data-turn-tail="' + turn + '"]')
-    const rows = Array.from(root?.querySelectorAll('[data-chat-node-key]') ?? [])
-    const index = rows.findIndex(el => el.dataset.chatNodeKey === '12:turn-process' + turn)
-    const target = jump.kind === 'paragraph'
-      ? rows.find(el => el.dataset.chatNodeKey.startsWith('14:assistant-step' + turn + ':') && (!jump.anchor || el.textContent.includes(jump.anchor.slice(0, 24)))) ?? tail
-      : (index > 0 ? rows[index - 1] : tail)
-    if (!target) {
-      if (Date.now() < until) setTimeout(locate, 100)
-      return
-    }
-    target.scrollIntoView({ block: 'center' })
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      target.animate([{ backgroundColor: 'rgba(70,145,235,.22)' }, { backgroundColor: 'transparent' }], 1600)
-    }
-  }
-  requestAnimationFrame(locate)
 }

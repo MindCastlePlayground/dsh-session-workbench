@@ -38,7 +38,7 @@ const MAX_CHUNKS = 20000
 //   - 未知形态**抛错而不是当空数组**：静默返回 [] 的代价是灾难性的——
 //     2026-09-10 实测，0.1.5 升级后读取恒为空，移动"用空事件重建日志"把两个会话
 //     削成只剩头部的空壳。任何无法识别的返回值都必须让调用方看到错误。
-function normalizeReadResult(events) {
+export function normalizeReadResult(events) {
   if (events === undefined || events === null) return []
   if (Array.isArray(events)) return events
   if (typeof events === 'object' && Array.isArray(events.events)) return events.events

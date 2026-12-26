@@ -1,13 +1,16 @@
-import { openSidechat } from '../sidechat/navigation.js'
-import { extractHighlightWords } from './query-syntax.js'
+import { activeSidechatId, openSidechat, requestSidechat } from '../sidechat/navigation.js'
+import { resolveBranchPointAnchor } from '../manager/client/logic.js'
+import { extractHighlightWords, matchingSearchClauses, matchesTextForField, parseSearchQuery } from './query-syntax.js'
+import { landingExcerpt, messageSeq, nextMatch, resolveSearchNode, searchRow } from './landing.js'
 
 // Keep DSH's access check and primary matches. A disabled native index is
 // explicitly distinguishable from permission, transport and query failures.
-export function installSidebarSearch(sessions, post) {
+export function installSidebarSearch(sessions, post, onMatches) {
   if (typeof sessions?.search !== 'function' || !Object.isExtensible(sessions)) return () => {}
   const own = Object.getOwnPropertyDescriptor(sessions, 'search')
   const native = sessions.search
   async function search(query, signal) {
+    onMatches?.(query, new Map())
     const result = await native.call(this, query, signal)
     signal?.throwIfAborted()
     const disabled = !result.ok && result.error?.code === 'gateway/internal'
@@ -26,18 +29,22 @@ export function installSidebarSearch(sessions, post) {
     }
     signal?.throwIfAborted()
     const seen = new Set(items.map(item => item.sessionId))
+    const targets = new Map()
     // The native workspace browser excludes side children in deriveSearchResults.
     // Attribute a side-only hit to its visible source, keeping main hits first.
     for (const item of extra.items) {
       if (item.origin === 'side' || seen.has(item.sessionId)) continue
+      if (item.target) targets.set(item.sessionId, item)
       items.push(item)
       seen.add(item.sessionId)
     }
     for (const item of extra.items) {
       if (item.origin !== 'side' || !item.parentSession || seen.has(item.parentSession)) continue
+      if (item.target) targets.set(item.parentSession, item)
       items.push({ sessionId: item.parentSession, snippet: '侧聊 · ' + item.snippet })
       seen.add(item.parentSession)
     }
+    onMatches?.(query, targets)
     return { ok: true, value: {
       items: items.slice(0, limit), hasMore: !!result.value?.hasMore || extra.hasMore || items.length > limit,
     } }
@@ -53,6 +60,8 @@ export function installSidebarSearch(sessions, post) {
 export function createSearchClient(React) {
   const h = React.createElement
   const { useCallback, useEffect, useMemo, useRef, useState } = React
+  const useLayoutEffect = React.useLayoutEffect ?? useEffect
+  let navigation
 
   /** Locale namespace owned by this plugin. */
   const NS = 'conversationSearch'
@@ -133,7 +142,7 @@ export function createSearchClient(React) {
   function registerUserScrollWatch() {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {}
     const mark = () => {
-      userScrolledSinceJump = true
+      cancelLanding()
     }
     const events = ['wheel', 'touchmove', 'keydown']
     for (const name of events) window.addEventListener(name, mark, { capture: true, passive: true })
@@ -314,7 +323,8 @@ export function createSearchClient(React) {
     'global.retry': '重试',
     'global.stats': '{sessions} 个会话 · {questions} 条输入 · {paragraphs} 段输出 · {ms}ms',
     'global.indexed': '已索引 {count} 个会话',
-    'global.truncated': '结果较多，仅显示前 {count} 个会话',
+    'global.truncated': '部分会话仅显示前几条命中，可在会话中继续查找',
+    'global.locate': '定位',
     'global.untitled': '（无标题会话）',
     'global.session.matched': '标题命中',
     'global.session.counts': '{questions} 输入 · {paragraphs} 输出',
@@ -327,7 +337,9 @@ export function createSearchClient(React) {
     'global.paragraph.more': '还有 {count} 段未显示',
     'global.file.input': '输入',
     'global.file.output': '输出',
-    'global.jumpFailed': '该段落暂未加载，请打开会话后再定位',
+    'global.sideFailed': '未能在右侧边栏打开这条侧聊。',
+    'global.sourceFailed': '未能定位到开启侧聊的主会话轮次。',
+    'global.jumpFailed': '未能定位这条原文，请返回搜索结果重试。',
     'global.resultCount': '{count} 处命中',
     'global.question.jump': '跳到该输入',
     'open': '打开',
@@ -335,7 +347,8 @@ export function createSearchClient(React) {
     'collapseAll': '全部收起',
     'expand': '展开',
     'collapse': '收起',
-    'panel.enter': '回车跳到第一条',
+    'panel.enter': '回车下一条 · Shift + 回车上一条',
+    'panel.prev': '上一条', 'panel.next': '下一条',
     'opening.title': '正在打开会话…',
     'opening.tip': '历史较长时需要一点时间',
     'jump.title': '正在跳到第 {turn} 轮…',
@@ -488,7 +501,8 @@ export function createSearchClient(React) {
     'global.retry': 'Retry',
     'global.stats': '{sessions} sessions · {questions} inputs · {paragraphs} outputs · {ms}ms',
     'global.indexed': '{count} sessions indexed',
-    'global.truncated': 'Showing the first {count} sessions',
+    'global.truncated': 'Some results are shortened. Open the conversation to see more matches.',
+    'global.locate': 'Jump',
     'global.untitled': '(untitled session)',
     'global.session.matched': 'title match',
     'global.session.counts': '{questions} in · {paragraphs} out',
@@ -501,7 +515,9 @@ export function createSearchClient(React) {
     'global.paragraph.more': '{count} more paragraphs not shown',
     'global.file.input': 'in',
     'global.file.output': 'out',
-    'global.jumpFailed': 'That paragraph is not loaded yet; open the session and try again',
+    'global.sideFailed': 'Could not open this side chat in the right sidebar.',
+    'global.sourceFailed': 'Could not locate the turn that opened this side chat.',
+    'global.jumpFailed': 'Could not locate this message. Return to search results to retry.',
     'global.resultCount': '{count} hits',
     'global.question.jump': 'Jump to this input',
     'open': 'Open',
@@ -509,7 +525,8 @@ export function createSearchClient(React) {
     'collapseAll': 'Collapse all',
     'expand': 'Expand',
     'collapse': 'Collapse',
-    'panel.enter': 'Enter jumps to the first result',
+    'panel.enter': 'Enter for next · Shift + Enter for previous',
+    'panel.prev': 'Previous result', 'panel.next': 'Next result',
     'opening.title': 'Opening session…',
     'opening.tip': 'Longer histories take a moment',
     'jump.title': 'Jumping to turn {turn}…',
@@ -558,7 +575,7 @@ export function createSearchClient(React) {
     'global.revisionChanged': 'Index updated',
   }
 
-  const CSS = [
+  const SEARCH_CSS = [
     '.dsh-csearch-btn{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;flex:none;transition:background-color .14s ease,color .14s ease}',
     '@media (hover:hover){.dsh-csearch-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}',
     '.dsh-csearch-btn:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover))}',
@@ -606,6 +623,11 @@ export function createSearchClient(React) {
     '.dsh-cg-page{display:flex;flex-direction:column;flex:1 1 auto;height:100%;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size-secondary,13px)}',
     '.dsh-cg-head{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;flex:none;width:100%;max-width:1080px;margin:0 auto;padding:28px 32px 0;box-sizing:border-box}',
     '.dsh-cg-head-text{min-width:0}',
+    '.dsh-cg-head-text h1{display:flex;align-items:center;gap:7px}',
+    '.dsh-cg-fold{display:grid;place-items:center;flex:none;width:26px;height:26px;padding:0;border:0;border-radius:7px;color:var(--dsw-alias-label-secondary);background:transparent;cursor:pointer}',
+    '.dsh-cg-fold:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+    '.dsh-cg-body button[aria-current="true"]{box-shadow:inset 3px 0 var(--dsw-alias-state-business-primary);background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent)}',
+    '.dsh-cg-body button[data-csearch-row]{scroll-margin-block:8px}',
     '.dsh-cg-title{margin:0;font-size:calc(var(--dsh-content-font-size,14px) + 7px);font-weight:600;line-height:1.3}',
     '.dsh-cg-sub{margin:8px 0 0;color:var(--dsw-alias-label-secondary);line-height:1.6}',
     '.dsh-cg-bar{flex:none;display:flex;flex-direction:column;gap:10px;width:100%;max-width:1080px;margin:0 auto;padding:16px 32px 12px;box-sizing:border-box;border-bottom:.5px solid var(--dsw-alias-border-l1)}',
@@ -800,13 +822,19 @@ export function createSearchClient(React) {
     '.dsh-csearch-files{display:flex;flex-wrap:wrap;gap:4px}',
     '.dsh-csearch-file{max-width:100%;padding:1px 7px;border:.5px solid var(--dsw-alias-border-l1);border-radius:999px;color:var(--dsw-alias-label-secondary);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '::highlight(dsh-chat-search){background-color:rgba(255,199,0,.5);color:inherit}',
-    '.dsh-csearch-rail{position:fixed;width:3px;border-radius:2px;background:rgba(74,144,255,.7);box-shadow:0 0 6px rgba(74,144,255,.45);pointer-events:none;z-index:60}',
+    '.dsh-csearch-rail{position:fixed;width:3px;border-radius:2px;background:rgba(74,144,255,.7);box-shadow:0 0 6px rgba(74,144,255,.45);pointer-events:none;z-index:10}',
+    '.dswb-side-origin,.dswb-side-target{box-shadow:inset 3px 0 var(--dsw-alias-state-business-primary,#4785dc);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4785dc) 7%,transparent)}',
+    '.dsh-cg-locate{display:none}@media(max-width:767px){.dsh-cg-para:not(:disabled) .dsh-cg-locate{display:inline;margin-right:3px}}',
     '.dsh-csearch-highlight-layer{position:fixed;inset:0;z-index:900;pointer-events:none;overflow:hidden}',
     '.dsh-csearch-highlight{position:absolute;border-radius:2px;background:rgba(255,199,0,.5)}',
     '.dsh-csearch-results{display:flex;flex-direction:column;gap:2px}',
     '.dsh-csearch-results[data-loading="true"]{opacity:.6}',
     '.dsh-csearch-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px 8px;color:var(--dsw-alias-label-secondary);font-size:11px}',
-    '.dsh-csearch-enter{opacity:.75}',
+    '.dsh-csearch-enter{opacity:.85}',
+    '.dsh-csearch-count{flex:none;font-size:12px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}',
+    '.dsh-csearch-step{display:grid;place-items:center;width:26px;height:26px;flex:none;padding:0;border:0;border-radius:7px;background:transparent;color:inherit;cursor:pointer}',
+    '.dsh-csearch-step:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+    '.dsh-csearch-step:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary)}',
     '.dsh-csearch-group{margin:0 0 8px;padding-left:9px;border-left:1.5px solid var(--dsw-alias-border-l1)}',
     '.dsh-csearch-group-head{display:flex;align-items:baseline;gap:6px;padding:5px 4px;position:sticky;top:0;z-index:1;background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-base))}',
     '.dsh-csearch-turn{flex:none;color:var(--dsw-alias-brand-primary);font-size:11px;font-weight:600;letter-spacing:.02em}',
@@ -841,6 +869,7 @@ export function createSearchClient(React) {
 
   /** Last query per Session, so closing and reopening the panel keeps the search. */
   const queries = new Map()
+  const panelPositions = new Map()
   /** Sessions whose panel should focus its input as soon as it is on screen. */
   const focusPending = new Set()
   const focusListeners = new Set()
@@ -878,14 +907,14 @@ export function createSearchClient(React) {
   const panelSearches = new Map()
   const panelSearchListeners = new Set()
 
-  function requestPanelSearch(sessionId, query, scope, filters, anchor) {
+  function requestPanelSearch(sessionId, query, scope, filters, target) {
     if (typeof query !== 'string' || query.trim() === '') return
     panelSearches.set(sessionId, {
       query,
       scope: typeof scope === 'string' ? scope : 'all',
       filters: filters === undefined || filters === null ? null : normalizeFilters(filters),
       /* The paragraph the jump landed on: the panel marks that row, so both lists agree. */
-      anchor: typeof anchor === 'string' ? anchor : '',
+      target,
     })
     for (const listener of panelSearchListeners) {
       try {
@@ -929,6 +958,14 @@ export function createSearchClient(React) {
 
   /** Jumps waiting for their Session to finish loading, keyed by Session id. */
   const pendingJumps = new Map()
+  let sideLocation, sourceRow
+
+  function clearSideLocation() {
+    sideLocation?.abort()
+    sideLocation = undefined
+    sourceRow?.classList.remove('dswb-side-origin')
+    sourceRow = undefined
+  }
   /** Click-to-landing clock: `requestedAt` when a jump starts, `lastMs` once it lands. */
   const jumpTiming = { requestedAt: 0, lastMs: 0, last: null, reasserts: 0 }
   /** Readers currently showing a Session that may be asked to jump next. */
@@ -941,6 +978,7 @@ export function createSearchClient(React) {
   function openingSnapshot() {
     return {
       active: openingState.active,
+      failure: openingState.failure,
       token: openingState.token,
       title: openingState.title,
       kind: openingState.kind,
@@ -965,10 +1003,23 @@ export function createSearchClient(React) {
   }
 
   /** Announce one Session open (or one jump inside it) to the frame-wide indicator. */
+  function cancelPendingJump() {
+    clearSideLocation()
+    cancelLanding()
+    for (const pending of pendingJumps.values()) pending.onFinish?.(false)
+    pendingJumps.clear()
+    for (const timer of tabRetries.values()) clearTimeout(timer)
+    tabRetries.clear()
+    panelOpens.clear()
+    panelSearches.clear()
+    endOpening()
+  }
+
   function beginOpening(sessionId, title, target) {
     if (openingState.timer !== null) clearTimeout(openingState.timer)
     /* A new jump replaces whatever marker the last one left on screen. */
     clearHighlight()
+    openingState.failure = false
     openingState.active = true
     openingState.sessionId = sessionId
     openingState.title = typeof title === 'string' ? title : ''
@@ -977,7 +1028,7 @@ export function createSearchClient(React) {
     openingState.token += 1
     openingState.timer = setTimeout(() => {
       openingState.timer = null
-      endOpening()
+      finishJump(sessionId, false)
     }, OPENING_TIMEOUT_MS)
     publishOpening()
   }
@@ -987,12 +1038,26 @@ export function createSearchClient(React) {
       clearTimeout(openingState.timer)
       openingState.timer = null
     }
-    if (!openingState.active) return
+    if (!openingState.active && !openingState.failure) return
+    openingState.failure = false
     openingState.active = false
     openingState.sessionId = ''
     openingState.kind = ''
     openingState.turn = null
     publishOpening()
+  }
+
+  function finishJump(sessionId, landed) {
+    const pending = pendingJumps.get(sessionId)
+    pendingJumps.delete(sessionId)
+    pending?.onFinish?.(landed)
+    if (!isOpening(sessionId)) return
+    endOpening()
+    if (!landed) {
+      openingState.failure = true
+      openingState.timer = setTimeout(endOpening, 4500)
+      publishOpening()
+    }
   }
 
   function isOpening(sessionId) {
@@ -1301,23 +1366,6 @@ export function createSearchClient(React) {
     return paragraphs
   }
 
-  /** Keywords: whitespace separated, lowercased, capped. */
-  function normalizeWords(query) {
-    return String(query || '')
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((word) => word !== '')
-      .slice(0, 6)
-  }
-
-  function containsAll(text, words) {
-    const lower = text.toLowerCase()
-    for (const word of words) {
-      if (lower.indexOf(word) < 0) return false
-    }
-    return true
-  }
-
   function countHits(text, words) {
     const lower = text.toLowerCase()
     let total = 0
@@ -1398,14 +1446,22 @@ export function createSearchClient(React) {
    * `filters` narrows the window to the last N Turns and/or a calendar date range; `scope`
    * keeps only questions, only replies, or both (the panel never indexes Session titles).
    */
-  function searchConversation(order, nodes, query, filters, scope) {
+  function searchConversation(order, nodes, query, filters, scope, mirrored) {
     if (scope === 'none') return EMPTY_RESULTS
-    const words = extractHighlightWords(query)
-    if (words.length === 0) return EMPTY_RESULTS
-    const only = scope === 'question' ? 'user' : scope === 'paragraph' ? 'assistant' : null
+    const parsed = parseSearchQuery(query)
+    const local = term => !term.field || ['question', 'paragraph', 'file'].includes(term.field)
+    // A global result has already passed its workspace and session metadata filters.
+    if (mirrored) {
+      parsed.clauses = parsed.clauses.map(c => ({
+        positives: c.positives.filter(local), negatives: c.negatives.filter(local),
+      })).filter(c => c.positives.length || c.negatives.length)
+    }
+    if (!parsed.clauses.length) return EMPTY_RESULTS
+    const unqualifiedFields = [...panelFieldsFromScope(scope), 'file']
+    const options = { unqualifiedFields, partial: true, localExclusions: true }
     const scopeFilters = filters === undefined ? defaultFilters() : filters
-    const sinceMs = dayStart(scopeFilters.since)
-    const untilMs = dayEnd(scopeFilters.until)
+    const sinceMs = dayStart(parsed.since || scopeFilters.since)
+    const untilMs = dayEnd(parsed.until || scopeFilters.until)
     const turnLimit = scopeFilters.turns > 0 ? scopeFilters.turns : 0
     let maxTurn = -1
     if (turnLimit > 0) {
@@ -1430,6 +1486,8 @@ export function createSearchClient(React) {
     }
     /* Paragraph numbers continue across every reply message of a Turn, like the Host corpus. */
     const turnOffsets = new Map()
+    const rows = []
+    const fields = { question: [], paragraph: [], file: [] }
     let group = null
     let matches = 0
     let truncated = false
@@ -1444,44 +1502,49 @@ export function createSearchClient(React) {
       if (!inWindow(nodeTimeOf(node), sinceMs, untilMs)) continue
       const role = roleOf(node)
       if (role === null) continue
-      if (only !== null && role !== only) continue
+      if (node.visibility === 'hidden') continue
       const content = textOfNode(node, role)
       if (content.text === '' && content.files.length === 0) continue
       const units = messageUnits(node, content.text, content.files)
       const numbered = textUnitCount(units)
       const base = role === 'assistant' ? turnOffsets.get(turn) || 0 : 0
       if (role === 'assistant') turnOffsets.set(turn, base + numbered)
+      const field = role === 'user' ? 'question' : 'paragraph'
+      const includeFiles = unqualifiedFields.includes(field) || parsed.clauses.some(c =>
+        [...c.positives, ...c.negatives].some(term => term.field === 'file'))
       for (const unit of units) {
-        const textMatched = unit.text !== '' && containsAll(unit.text, words)
-        const fileHits = matchesFiles(unit.files, words)
-        if (!textMatched && fileHits.length === 0) continue
-        if (matches >= MAX_RESULTS) {
-          truncated = true
-          break
-        }
-        if (group === null || group.turn !== turn) {
-          group = { turn, question: turnQuestions.get(turn) || '', items: [] }
-          groups.push(group)
-        }
-        group.items.push({
-          key: node.key,
-          role,
-          index: role === 'assistant' ? base + unit.index : unit.index,
-          kind: unit.kind,
-          total: numbered,
-          anchor: unit.kind === 'file' ? unit.files[0] || '' : unit.text.slice(0, PARAGRAPH_ANCHOR_CHARS),
-          hits: (textMatched ? countHits(unit.text, words) : 0) + fileHits.length,
-          textMatched,
-          files: unit.files,
-          matchedFiles: fileHits,
-          segments: unit.kind === 'file' ? [] : segmentsOf(snippetOf(unit.text, words), words),
-        })
-        matches += 1
+        if (unit.kind === 'file' && !includeFiles) continue
+        if (unit.text) fields[field].push(unit.text)
+        else fields.file.push(...unit.files)
+        rows.push({ node, role, turn, unit, field, numbered, base })
       }
-      if (truncated) break
     }
 
-    return { groups, matches, truncated }
+    // Plain exclusions narrow the matching paragraph. Directed exclusions span fields.
+    const active = { clauses: matchingSearchClauses(fields, parsed, options) }
+    const words = [...new Set(active.clauses.flatMap(c => c.positives.map(term => term.text)))]
+    for (const { node, role, turn, unit, field, numbered, base } of rows) {
+      const textMatched = matchesTextForField(unit.text, active, field, options)
+      const fileHits = unit.files.filter(name => matchesTextForField(name, active, 'file', options))
+      if (!textMatched && fileHits.length === 0) continue
+      if (matches >= MAX_RESULTS) { truncated = true; break }
+      if (group === null || group.turn !== turn) {
+        group = { turn, question: turnQuestions.get(turn) || '', items: [] }
+        groups.push(group)
+      }
+      group.items.push({
+        id: node.key + ':' + unit.index,
+        key: node.key, seq: messageSeq(node), turn, role,
+        index: base + unit.index, localIndex: unit.index,
+        kind: unit.kind, total: numbered,
+        anchor: unit.kind === 'file' ? fileHits[0] : unit.text.slice(0, PARAGRAPH_ANCHOR_CHARS),
+        hits: (textMatched ? countHits(unit.text, words) : 0) + fileHits.length,
+        textMatched, files: unit.files, matchedFiles: fileHits,
+        segments: unit.kind === 'file' ? [] : segmentsOf(snippetOf(unit.text, words), words),
+      })
+      matches += 1
+    }
+    return { groups, matches, truncated, words }
   }
 
   /** The searchable units of one message: its text paragraphs, plus one file row when needed. */
@@ -1501,66 +1564,9 @@ export function createSearchClient(React) {
     return units.reduce((count, unit) => (unit.kind === 'text' ? count + 1 : count), 0)
   }
 
-  /** The file names that satisfy every keyword on their own. */
-  function matchesFiles(files, words) {
-    const out = []
-    for (const name of files || []) {
-      if (containsAll(name, words)) out.push(name)
-    }
-    return out
-  }
-
   // #endregion
 
   // #region Jumping: find the rendered row, scroll it into view, mark the words
-
-  function escapeAttribute(value) {
-    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value)
-    return String(value).replace(/["\\]/g, '\\$&')
-  }
-
-  function isVisible(element) {
-    if (!element) return false
-    if (element.getClientRects().length === 0) return false
-    return element.getBoundingClientRect().height > 0
-  }
-
-  /** Rendered rows of one Chat node, preferring the main conversation over a sidebar copy. */
-  function rowsOf(nodeKey) {
-    const selector = '[data-chat-node-key="' + escapeAttribute(nodeKey) + '"]'
-    let rows = []
-    try {
-      rows = Array.prototype.slice.call(document.querySelectorAll(selector))
-    } catch (error) {
-      return []
-    }
-    const visible = rows.filter(isVisible)
-    const main = visible.find((row) => row.closest('[data-sidebar-right-tab]') === null)
-    if (main !== undefined) return [main]
-    return visible
-  }
-
-  /** Rows that exist in the DOM even when collapsed (zero height) — for reveal-then-jump. */
-  function allRowsOf(nodeKey) {
-    try {
-      return Array.prototype.slice.call(document.querySelectorAll('[data-chat-node-key="' + escapeAttribute(nodeKey) + '"]'))
-    } catch (error) {
-      return []
-    }
-  }
-
-  /** Open the nearest collapsed <details> around a row; the host folds long steps that way. */
-  function revealRow(row) {
-    let node = row
-    while (node !== null && node !== undefined && node !== document.body) {
-      if (node.tagName === 'DETAILS' && node.open === false) {
-        node.open = true
-        return true
-      }
-      node = node.parentElement
-    }
-    return false
-  }
 
   /** The nearest ancestor that actually scrolls, so the page itself never moves. */
   function scrollerOf(element) {
@@ -1701,8 +1707,11 @@ export function createSearchClient(React) {
      detached from its paragraph. */
   let railObserver = null
   let railViewportHandler = null
-  /** Set as soon as the reader scrolls after a jump: the replays must stop moving the view. */
-  let userScrolledSinceJump = false
+  const landingTimers = new Set()
+  function cancelLanding() {
+    for (const timer of landingTimers) clearTimeout(timer)
+    landingTimers.clear()
+  }
 
   /** Draw (or move) the left rail next to the landed paragraph. */
   function paintRail(row, range) {
@@ -1837,18 +1846,21 @@ export function createSearchClient(React) {
   }
 
   /** Paint every visible match in the conversation, so a search shows its hits without a click. */
-  function highlightEverywhere(words) {
+  function highlightEverywhere(sessionId, results) {
+    const words = results.words || []
     if (words.length === 0) return 0
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return 0
     let rows = []
     try {
-      rows = Array.prototype.slice.call(document.querySelectorAll('[data-chat-node-key]'))
+      const keys = new Set(results.groups.flatMap(group => group.items.map(item => item.key)))
+      rows = Array.from(document.querySelectorAll('[data-conversation-session="' + CSS.escape(sessionId) + '"] [data-chat-node-key]'))
+        .filter(row => keys.has(row.dataset.chatNodeKey) && !row.closest('[data-sidebar-right-tab], [data-sidechat]'))
     } catch (error) {
       return 0
     }
     const ranges = []
     for (const row of rows) {
-      if (!isVisible(row)) continue
+      if (!row.getClientRects().length || row.closest('[hidden]')) continue
       for (const range of wordRanges(row, words)) {
         ranges.push(range)
         if (ranges.length >= 300) break
@@ -2083,7 +2095,7 @@ export function createSearchClient(React) {
 
   /** A range covering the paragraph that starts with `anchor` inside one rendered message row. */
   function paragraphRange(row, anchor) {
-    const needle = normalizeAnchor(anchor)
+    const needle = normalizeAnchor(anchor.text)
     if (needle === '') return null
     const built = normalizedTextMap(row)
     if (built === null || built.map.length === 0) return null
@@ -2099,6 +2111,11 @@ export function createSearchClient(React) {
       length = cut
     }
     if (at < 0) return null
+    for (let n = 0; n < anchor.occurrence; n++) {
+      const next = lowered.indexOf(needle.slice(0, length), at + length)
+      if (next < 0) break
+      at = next
+    }
     const start = built.map[at]
     const end = built.map[Math.min(built.map.length - 1, at + length - 1)]
     if (start === undefined || end === undefined) return null
@@ -2112,12 +2129,12 @@ export function createSearchClient(React) {
     }
   }
 
-  /** Debug dump of one message's element tree, so a failed anchor match can be diagnosed. */
   /** Drop the arrival marker and the rail; the next jump paints both again. */
   function clearSelection() {
     clearNativeSelection()
     clearRail()
     selectedAnchor = ''
+    selectedRow?.classList?.remove('dswb-side-target')
     selectedRow = null
   }
 
@@ -2129,33 +2146,32 @@ export function createSearchClient(React) {
    * rail — drawn from the paragraph's own range — is what readers actually get, every time.
    */
   function paintSelection(row, anchor) {
-    const wanted = typeof anchor === 'string' ? anchor : ''
+    const wanted = anchor.text
     if (wanted === '') {
       clearSelection()
       return false
     }
     selectedAnchor = wanted
     selectedRow = row
-    const range = paragraphRange(row, wanted)
+    const range = paragraphRange(row, anchor)
     paintRail(row, range)
     return range !== null
   }
 
   /** Remove every arrival marker (keywords + paragraph selection). It stays until the search changes. */
   function clearHighlight() {
+    cancelLanding()
     clearNativeHighlight()
     clearSelection()
     detachOverlay()
   }
 
   /** The ranges painted last, so a replay can tell "still valid" from "a re-render killed them". */
-  let lastPaint = { key: '', ranges: [], anchor: '' }
-
   function rangesAlive(ranges) {
     if (ranges.length === 0) return false
     for (const range of ranges) {
       const node = range.startContainer
-      if (node === null || node === undefined) return false
+      if (node === null || node === undefined || range.collapsed) return false
       if (typeof node.isConnected === 'boolean' && !node.isConnected) return false
     }
     return true
@@ -2231,7 +2247,7 @@ export function createSearchClient(React) {
     const ranges = paintHighlight(row, words, scroller, anchor)
     /* Centre on the paragraph itself, not on the first keyword: a target that is already on
        screen must still move to the middle, which is what "jump" means to a reader. */
-    const paragraph = typeof anchor === 'string' ? paragraphRange(row, anchor) : null
+    const paragraph = selectedRange
     const focus = paragraph !== null ? paragraph.getBoundingClientRect() : null
     if (scroller !== null) {
       const rect = focus !== null && focus.height > 0
@@ -2274,7 +2290,7 @@ export function createSearchClient(React) {
   function reassertLanding(row, anchor, delay) {
     if (row === undefined || row === null) return false
     const scroller = conversationScrollerOf(row)
-    const range = typeof anchor === 'string' && anchor !== '' ? paragraphRange(row, anchor) : null
+    const range = paragraphRange(row, anchor)
     const rect = range !== null ? range.getBoundingClientRect() : row.getBoundingClientRect()
     if (scroller === null || rect === null || rect.height < 1) return false
     const box = scroller.getBoundingClientRect()
@@ -2300,102 +2316,62 @@ export function createSearchClient(React) {
     return true
   }
 
-  /** Scroll the conversation to one message, mark the paragraph and the matched words. */
-  function jumpToNode(nodeKey, words, anchor, retried) {
-    let row = rowsOf(nodeKey)[0]
-    if (row === undefined) {
-      /* A collapsed fold leaves the row in the DOM but zero-height. Open it, then retry once:
-         "clicked a result and nothing happened" is almost always this case mid-conversation. */
-      const hidden = allRowsOf(nodeKey)[0]
-      if (hidden !== undefined && retried !== true && revealRow(hidden)) {
-        try {
-          hidden.scrollIntoView({ block: 'center', behavior: 'auto' })
-        } catch (error) {
-          /* The retry below still measures the row. */
-        }
-        setTimeout(() => jumpToNode(nodeKey, words, anchor, true), 80)
-        return true
-      }
-      if (hidden === undefined) {
-        debugLog('jump: row not rendered', nodeKey)
-        return false
-      }
-      /* Last resort: paint on the hidden row; scrollIntoView still brings it into view. */
-      row = hidden
+  function landSource(row) {
+    if (row !== sourceRow) {
+      sourceRow?.classList.remove('dswb-side-origin')
+      sourceRow = row
+      row.classList.add('dswb-side-origin')
     }
-    lastPaint = { key: nodeKey, ranges: scrollAndPaint(row, words, anchor), anchor }
-    /* Click (or panel pick) to a visible landing marker: the number performance work must move. */
-    jumpTiming.lastMs = Date.now() - (jumpTiming.requestedAt === 0 ? Date.now() : jumpTiming.requestedAt)
+    const scroller = conversationScrollerOf(row)
+    if (!scroller) return
+    pauseTailFollow(scroller)
+    const rect = row.getBoundingClientRect()
+    const box = scroller.getBoundingClientRect()
+    const delta = rect.top - box.top - Math.max(0, (scroller.clientHeight - rect.height) / 2)
+    if (Math.abs(delta) > 2) scroller.scrollTop += delta
+  }
+
+  function jumpToNode(sessionId, target, words) {
+    const row = searchRow(sessionId, target.key, target.side)
+    if (!row) return false
+    // The two panes lay out independently. The parent must never replace the
+    // side's text selection or cancel its pending scroll corrections.
+    if (target.source) {
+      landSource(row)
+      for (const delay of [180, 500, 1100, 2000]) {
+        const timer = setTimeout(() => {
+          landingTimers.delete(timer)
+          const current = searchRow(sessionId, target.key)
+          if (current) landSource(current)
+        }, delay)
+        landingTimers.add(timer)
+      }
+      return true
+    }
+    const anchor = { text: target.anchor, occurrence: target.occurrence }
+    // A step can have its own scrollport inside the transcript.
+    const inner = row.closest('[data-step-process-body]')
+    if (inner) inner.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+    let ranges = scrollAndPaint(row, words, anchor)
+    if (target.side && !words?.length) row.classList.add('dswb-side-target')
+    jumpTiming.lastMs = Date.now() - (jumpTiming.requestedAt || Date.now())
     jumpTiming.requestedAt = 0
-    debugLog('jump: landed', { jumpMs: jumpTiming.lastMs })
-    userScrolledSinceJump = false
-    replayLanding(nodeKey, words, anchor)
-    /* Late reflow (tail follow, a fold opening, a resize) can undo the smooth scroll; verify the
-       landing a few times and correct it instantly while the reader has not taken over.
-       The first search after a restart also races the host's saved-position restore, which lands
-       after history loads: keep checking for three seconds so that restore cannot win. */
-    for (const delay of [260, 600, 1000, 1500, 2200, 3000]) {
-      setTimeout(() => {
-        if (userScrolledSinceJump) return
-        const again = rowsOf(nodeKey)[0]
-        if (again !== undefined) reassertLanding(again, anchor, delay)
+    // DSH may replace nodes or restore its reading position after mounting.
+    // Cancel every correction together on a new pick, navigation or reader input.
+    for (const delay of [160, 420, 900, 1800, 3000]) {
+      const timer = setTimeout(() => {
+        landingTimers.delete(timer)
+        const current = searchRow(sessionId, target.key, target.side)
+        if (!current) return
+        if (current !== selectedRow || !rangesAlive(ranges)) {
+          ranges = paintHighlight(current, words, conversationScrollerOf(current), anchor)
+          if (target.side && !words?.length) current.classList.add('dswb-side-target')
+        }
+        reassertLanding(current, anchor, delay)
       }, delay)
+      landingTimers.add(timer)
     }
     return true
-  }
-
-  /**
-   * Put the paragraph back under the middle of the scrollport after a reflow.
-   *
-   * The smooth scroll targets the layout at the time of the click; opening the panel (or a
-   * re-render) changes that layout, which is why a "centred" jump sometimes ends up low. This
-   * correction is instant and only fires when the offset is visible.
-   */
-  function correctCenter(row, anchor) {
-    const scroller = conversationScrollerOf(row)
-    if (scroller === null) return
-    const range = typeof anchor === 'string' && anchor !== '' ? paragraphRange(row, anchor) : null
-    const rect = range !== null ? range.getBoundingClientRect() : row.getBoundingClientRect()
-    if (rect === null || rect.height < 1) return
-    const box = scroller.getBoundingClientRect()
-    const delta = (rect.top - box.top) - (scroller.clientHeight - rect.height) / 2
-    if (Math.abs(delta) < 4) return
-    try {
-      scroller.scrollTop = scroller.scrollTop + delta
-    } catch (error) {
-      /* A scroller that no longer accepts writes is left as it is. */
-    }
-  }
-
-  /** Keep the arrival visible while the Chat view settles.
-   *
-   * A re-render replaces the text nodes the ranges point at, so the marker is rebuilt a few
-   * times. A pass that finds the previous ranges still attached does nothing at all: repainting
-   * a healthy highlight is what made it look like it was flashing, and re-scrolling on every
-   * pass made the page bounce.
-   */
-  function replayLanding(nodeKey, words, anchor) {
-    for (const delay of [120, 400, 900, 1500]) {
-      setTimeout(() => {
-        /* Once the reader scrolls, the jump is theirs: no more repaints and no re-centring. */
-        if (userScrolledSinceJump) return
-        const rows = rowsOf(nodeKey)
-        const row = rows[0]
-        if (row === undefined) return
-        if (lastPaint.key !== nodeKey || !rangesAlive(lastPaint.ranges)) {
-          /* Only the first pass scrolls; later passes exist for the marker alone. */
-          const ranges = paintHighlight(row, words, conversationScrollerOf(row), anchor)
-          lastPaint = { key: nodeKey, ranges, anchor }
-          return
-        }
-        /* The rail can be swept by the query effect that a mirrored search triggers right after
-           the jump; re-assert it on every pass so it cannot stay missing. */
-        paintSelection(row, anchor)
-        /* Opening the panel reflows the middle column, so the target drifts after the smooth
-           scroll ends. Correct the residual offset without animating it. */
-        correctCenter(row, anchor)
-      }, delay)
-    }
   }
 
   // #endregion
@@ -2451,7 +2427,7 @@ export function createSearchClient(React) {
       const tabs = ctx.get('sidebarRightTabs')
       const sidebar = ctx.get('sidebarRight')
       const ready = Boolean(tabs) && typeof tabs.get === 'function' && tabs.get(TAB_KIND) !== undefined && Boolean(sidebar)
-      if (ready) {
+      if (ready && (!sessionId || !sidebar.mounted || sidebar.mounted.getSnapshot() === sessionId)) {
         try {
           /* The on-screen Session's own path, the one a chat file link takes: it also expands the column. */
           sidebar.openTab(TAB_KIND, { revealIfOpened: true })
@@ -3033,7 +3009,7 @@ export function createSearchClient(React) {
     const role = roleOf(node)
     /* Collapse whitespace exactly like the Host does when it builds the anchor, otherwise a
        multi-line paragraph never matches its own copied text. */
-    const text = role === null ? '' : textOfNode(node, role).text.toLowerCase().replace(/\s+/g, ' ').trim()
+    const text = role === null ? '' : normalizeAnchor(textOfNode(node, role).text)
     nodeTextCache.set(node, text)
     return text
   }
@@ -3052,7 +3028,7 @@ export function createSearchClient(React) {
     const b = normalizeAnchor(right)
     if (a === '' || b === '') return false
     const size = Math.min(32, a.length, b.length)
-    return size >= 8 && a.slice(0, size) === b.slice(0, size)
+    return a === b || (size >= 8 && a.slice(0, size) === b.slice(0, size))
   }
 
   /**
@@ -3070,56 +3046,57 @@ export function createSearchClient(React) {
       .replace(/~~([^~]+)~~/g, '$1')
   }
 
-  /**
-   * Resolve one pending jump against the loaded window.
-   *
-   * The text anchor wins over the event sequence: a Chat node's `anchorSeq` is the event that
-   * opened its step, which drifts from the paragraph's own seq. A Session that has not loaded
-   * the target must NOT fall back to the nearest node — that lands on the wrong message and
-   * ends the jump, so `allowNearest` is only set once the whole history is known to be in.
-   */
-  function resolveJump(order, nodes, pending, allowNearest) {
-    const anchor = normalizeAnchor(pending.anchor)
-    const wanted = pending.kind === 'question' ? 'user' : 'assistant-step'
-    let exact = null
-    let anchorInTurn = null
-    let anchorAnywhere = null
-    let below = null
-    let above = null
-    for (const key of order) {
+  function resolveJump(order, nodes, pending) {
+    if (pending.kind === 'source-turn' || pending.kind === 'side-turn') {
+      const point = { treeTurn: true, turn: pending.turn, messageId: pending.messageId, atSeq: pending.seq }
+      const key = resolveBranchPointAnchor(point, order, nodes)?.nodeKey
+      if (!key) return null
       const node = nodes.get(key)
-      if (!node || typeof node.anchorSeq !== 'number') continue
-      const roleOk = node.kind === wanted
-      if (roleOk && node.anchorSeq === pending.seq && exact === null) exact = key
-      if (roleOk && anchor !== '') {
-        const text = nodeTextOf(node)
-        if (text.includes(anchor)) {
-          if (anchorInTurn === null && pending.turn !== undefined && turnOf(node) === pending.turn) anchorInTurn = key
-          else if (anchorAnywhere === null) anchorAnywhere = key
+      const anchor = nodeTextOf(node).slice(0, PARAGRAPH_ANCHOR_CHARS)
+      return { key, source: pending.kind === 'source-turn', side: pending.side, anchor, occurrence: 0 }
+    }
+    const key = pending.key ?? resolveSearchNode(order, nodes,
+      { ...pending, anchor: normalizeAnchor(pending.anchor) }, nodeTextOf, turnOf)
+    const node = key === undefined ? null : nodes.get(key)
+    if (!node) return null
+    const parts = paragraphsOf(node, textOfNode(node, roleOf(node)).text)
+    let localIndex = pending.localIndex
+    if (!localIndex && pending.index && pending.kind === 'paragraph') {
+      localIndex = pending.index
+      for (const otherKey of order) {
+        if (otherKey === key) break
+        const other = nodes.get(otherKey)
+        if (roleOf(other) === 'assistant' && turnOf(other) === pending.turn) {
+          localIndex -= paragraphsOf(other, textOfNode(other, 'assistant').text).length
         }
       }
-      if (!roleOk) continue
-      const distance = node.anchorSeq - pending.seq
-      if (distance < 0 && (below === null || distance > below.distance)) below = { key, distance }
-      if (distance > 0 && (above === null || distance < above.distance)) above = { key, distance }
     }
-    if (exact !== null) return { key: exact, precise: true }
-    if (anchorInTurn !== null) return { key: anchorInTurn, precise: true }
-    if (anchorAnywhere !== null) return { key: anchorAnywhere, precise: true }
-    if (!allowNearest) return null
-    if (below !== null) return { key: below.key, precise: false }
-    if (above !== null) return { key: above.key, precise: false }
-    return null
+    const anchor = pending.anchor || ''
+    if (pending.kind === 'paragraph' && !pending.localIndex && !anchorMatches(parts[localIndex - 1], anchor)) {
+      // A partially loaded turn may be missing the steps preceding this message.
+      localIndex = parts.findIndex(part => anchorMatches(part, anchor)) + 1
+    }
+    return { key, side: pending.side, ...landingExcerpt(parts, localIndex, anchor, pending.words, normalizeAnchor) }
   }
 
   /** Remember a jump for a Session that is about to open, and wake a reader already showing it. */
   function requestJump(sessionId, jump) {
+    if (jump.kind !== 'source-turn') {
+      if (!jump.side) clearSideLocation()
+      pendingJumps.clear()
+      cancelLanding()
+    }
     pendingJumps.set(sessionId, {
+      messageId: jump.messageId,
+      side: jump.side,
+      key: jump.key,
+      index: jump.index,
+      localIndex: jump.localIndex,
       seq: jump.seq,
       kind: jump.kind,
       words: jump.words,
       anchor: typeof jump.anchor === 'string' ? jump.anchor : '',
-      paragraph: typeof jump.paragraph === 'string' ? jump.paragraph : '',
+      onFinish: jump.onFinish,
       turn: typeof jump.turn === 'number' ? jump.turn : undefined,
       tries: 0,
       at: Date.now(),
@@ -3140,23 +3117,85 @@ export function createSearchClient(React) {
   }
 
   /** Page in history through one sequence so an unloaded paragraph becomes reachable. */
-  function requestThrough(ctx, sessionId, seq) {
+  async function requestThrough(ctx, sessionId, seq) {
     const sessions = ctx.get('sessions')
     if (!sessions || typeof sessions.binding !== 'function') return
     const binding = sessions.binding(sessionId)
     const session = binding && binding.session
-    if (!session || typeof session.loadThrough !== 'function') return
-    try {
-      const pending = session.loadThrough(seq)
-      if (pending !== null && typeof pending === 'object' && typeof pending.catch === 'function') pending.catch(() => {})
-    } catch (error) {
-      /* A Session with nothing older to load simply has nothing to do. */
+    if (Number.isSafeInteger(seq)) return session?.loadThrough?.(seq)
+  }
+
+  function openSideTarget(ctx, sessionId, session, jump, title) {
+    const row = ctx.get('sessions')?.list?.getSnapshot?.()?.byId?.[sessionId]
+    if ((row?.origin ?? session?.origin) !== 'side') return false
+    cancelPendingJump()
+    const controller = new AbortController()
+    const { signal } = controller
+    let parent
+    if (!openSidechat(ctx, sessionId, session, {
+      signal, onOpen: id => { parent = id; navigation?.showSideSource(id, sessionId) },
+      onFailure: () => {
+        if (signal.aborted) return
+        cancelPendingJump()
+        openingState.failure = 'global.sideFailed'
+        openingState.timer = setTimeout(endOpening, 4500)
+        publishOpening()
+      },
+    })) return false
+    sideLocation = controller
+    const unlisten = navigation?.onRouteChange?.(route => {
+      if (route?.sessionId !== parent || route.view !== 'chat' ||
+          (route.tab && activeSidechatId(ctx.get('sidebarRight')) !== sessionId)) {
+        cancelPendingJump()
+        clearHighlight()
+      }
+    })
+    if (unlisten) signal.addEventListener('abort', unlisten, { once: true })
+    clearHighlight()
+    if (jump) {
+      beginOpening(sessionId, title, { ...jump, turn: jump.logicalTurn ?? jump.turn })
+      requestJump(sessionId, { ...jump, side: true })
     }
+    const sourceFailed = () => {
+      if (signal.aborted) return
+      if (openingState.active) {
+        const off = onOpeningChange(state => {
+          if (state.active) return
+          off()
+          if (!signal.aborted) sourceFailed()
+        })
+        signal.addEventListener('abort', off, { once: true })
+        return
+      }
+      if (openingState.failure) return
+      openingState.failure = 'global.sourceFailed'
+      openingState.timer = setTimeout(endOpening, 4500)
+      publishOpening()
+    }
+    const locate = ({ parentSession, sourceTurn }) => {
+      if (signal.aborted) return
+      if (parentSession !== parent || !sourceTurn) return sourceFailed()
+      requestJump(parent, {
+        kind: 'source-turn', seq: sourceTurn.startSeq, messageId: sourceTurn.messageId,
+        turn: sourceTurn.rawTurn ?? sourceTurn.turn, words: [],
+        onFinish: landed => { if (!landed) sourceFailed() },
+      })
+    }
+    if (session?.sourceTurn) locate(session)
+    else {
+      requestSidechat(sessionId, { action: 'location' }, signal, apiUrl('/archived-sessions/sidechat')).then(locate).catch(error => {
+        if (signal.aborted) return
+        console.error('[conversation-search] side source unavailable', error)
+        sourceFailed()
+      })
+    }
+    return true
   }
 
   /** Open one Session in the conversation panel, with an optional pending jump. */
   function openSearchTarget(ctx, sessionId, jump, title, session) {
-    if (openSidechat(ctx, sessionId, session, jump)) return
+    if (openSideTarget(ctx, sessionId, session, jump, title)) return
+    cancelPendingJump()
     /* `ctx.get` rather than `ctx.uiWorkspace`: the plugin context only injects the slots and
        locale services, so an un-injected service property can read as undefined. */
     const workspace = ctx.get('uiWorkspace')
@@ -3175,24 +3214,17 @@ export function createSearchClient(React) {
     try {
       /* Opening a Session also reveals the conversation panel (it selects the null panel id). */
       openSession(sessionId)
+      if (jump) navigation?.showChat(sessionId, false, !window.matchMedia?.('(max-width: 767px)').matches)
     } catch (error) {
-      endOpening()
+      finishJump(sessionId, false)
       console.error('[conversation-search] opening the session failed', error)
-      const layout = ctx.get('layout')
-      if (layout !== undefined && layout !== null && typeof layout.selectPanel === 'function') {
-        try {
-          layout.selectPanel(null)
-        } catch (fallbackError) {
-          console.error('[conversation-search] revealing the conversation panel failed', fallbackError)
-        }
-      }
       return
     }
-    /* Ask for the target history at once instead of waiting for the first poll. */
-    if (jump !== null && jump !== undefined && typeof jump.seq === 'number') requestThrough(ctx, sessionId, jump.seq)
     /* Mirror the page's query into the panel so both entries behave the same afterwards. */
     if (jump !== null && jump !== undefined && typeof jump.query === 'string' && jump.query.trim() !== '') {
-      requestPanelSearch(sessionId, jump.query, panelScopeOf(jump.scope), jump.filters, jump.paragraph)
+      requestPanelSearch(sessionId, jump.query, panelScopeOf(jump.scope), jump.filters, jump)
+      // On narrow screens a fullscreen panel would immediately cover the hit.
+      if (window.matchMedia?.('(max-width: 767px)').matches) return
       /* Opening the tab right away is only the fast path: a cross-Session switch can remount the
          sidebar after this call, so the request stays pending until the Session is actually open. */
       requestPanelOpen(sessionId)
@@ -3210,7 +3242,7 @@ export function createSearchClient(React) {
   /** Move focus between the result rows of one panel; false when there is nowhere to go. */
   function moveRowFocus(container, delta) {
     if (!container || typeof container.querySelectorAll !== 'function') return false
-    const rows = Array.prototype.slice.call(container.querySelectorAll('[data-csearch-row]'))
+    const rows = Array.from(container.querySelectorAll('[data-csearch-row]:not(:disabled)'))
     if (rows.length === 0) return false
     let next
     if (delta === 'first') next = 0
@@ -3519,10 +3551,10 @@ export function createSearchClient(React) {
     const loadingOlder = useSession((snapshot) => snapshot.loadingOlder)
 
     const [query, setQuery] = useState(() => storedQuery(sessionId))
-    const [filters, setFilters] = useState(() => defaultFilters())
-    const [scope, setScope] = useState('all')
+    const [filters, setFilters] = useState(() => panelPositions.get(sessionId)?.filters || defaultFilters())
+    const [scope, setScope] = useState(() => panelPositions.get(sessionId)?.scope || 'all')
     /* The row that was opened last (or that a global jump landed on): both lists mark it the same. */
-    const [pickedAnchor, setPickedAnchor] = useState('')
+    const [selection, setSelection] = useState(() => panelPositions.get(sessionId)?.selection)
     const [results, setResults] = useState(EMPTY_RESULTS)
     const [error, setError] = useState('')
     const [autoLoad, setAutoLoad] = useState(false)
@@ -3531,10 +3563,10 @@ export function createSearchClient(React) {
     const inputRef = useRef(null)
     const bodyRef = useRef(null)
     const pagesRequested = useRef(0)
-    /* A pick whose row is not loaded yet: paged in on demand, never while typing. */
-    const pendingPick = useRef(null)
+    const savedPosition = useRef(panelPositions.get(sessionId))
     /* True while the query came from a global jump rather than from typing. */
-    const mirrored = useRef(false)
+    const mirrored = useRef(savedPosition.current?.mirrored ?? false)
+    const changedFilters = useRef(Boolean(savedPosition.current?.filters))
 
     /* Focus the box when the header button opened (or re-revealed) this panel. */
     useEffect(() => {
@@ -3574,7 +3606,7 @@ export function createSearchClient(React) {
         /* Same window as the page that jumped, or the two trees would show different Turns. */
         if (request.filters !== null && request.filters !== undefined) setFilters(request.filters)
         /* The jump names the paragraph it landed on: mark that row once the results are in. */
-        setPickedAnchor(typeof request.anchor === 'string' ? request.anchor : '')
+        setSelection(request.target)
       }
       apply(takePanelSearch(sessionId))
       return onPanelSearchRequest((target) => {
@@ -3582,14 +3614,13 @@ export function createSearchClient(React) {
       })
     }, [sessionId])
 
-    /* The marker belongs to the search that produced it: a new query or a closed panel clears it. */
+    /* A mirrored query must not erase the jump from the global page. */
     const lastQuery = useRef(query)
     useEffect(() => {
       if (lastQuery.current === query) return
       lastQuery.current = query
-      clearHighlight()
+      if (!mirrored.current) clearHighlight()
     }, [query])
-    useEffect(() => () => clearHighlight(), [])
 
     /* Load the saved window once, then keep it in this Session only. */
     useEffect(() => {
@@ -3597,7 +3628,7 @@ export function createSearchClient(React) {
       let cancelled = false
       fetchFilters(controller.signal).then(
         (next) => {
-          if (!cancelled) setFilters((current) => (sameFilters(current, next) ? current : next))
+          if (!cancelled && !mirrored.current && !changedFilters.current) setFilters((current) => (sameFilters(current, next) ? current : next))
         },
         () => {},
       )
@@ -3609,6 +3640,7 @@ export function createSearchClient(React) {
 
     const filterSaveTimer = useRef(null)
     const applyFilters = useCallback((next) => {
+      changedFilters.current = true
       const normalized = normalizeFilters(next)
       setFilters((current) => (sameFilters(current, normalized) ? current : normalized))
       if (filterSaveTimer.current !== null) clearTimeout(filterSaveTimer.current)
@@ -3624,29 +3656,38 @@ export function createSearchClient(React) {
       [],
     )
 
-    /* Re-run the search on a short debounce: typing, new Turns, and a finished reply all land here. */
+    /* Enter flushes the latest edit before navigating, even during the debounce. */
+    const queuedSearch = useRef(null)
     useEffect(() => {
       const trimmed = query.trim()
       if (trimmed === '') {
         setResults(EMPTY_RESULTS)
         setError('')
-        clearNativeHighlight()
         return undefined
       }
-      const timer = setTimeout(() => {
+      const run = () => {
+        clearTimeout(timer)
+        queuedSearch.current = null
         try {
-          const results = searchConversation(order, nodeStore, trimmed, filters, scope)
+          const results = searchConversation(order, nodeStore, trimmed, filters, scope, mirrored.current)
           setResults(results)
           setError('')
           /* Search itself marks the hits; clicking a result still narrows it to that paragraph. */
-          if (results.total > 0) highlightEverywhere(normalizeWords(trimmed))
+          if (inputRef.current?.getClientRects().length && !mirrored.current && !pendingJumps.has(sessionId)) {
+            if (results.matches) highlightEverywhere(sessionId, results)
+            else clearHighlight()
+          }
+          return results
         } catch (failure) {
           console.error('[conversation-search] search failed', failure)
           setResults(EMPTY_RESULTS)
           setError(String((failure && failure.message) || failure))
+          return EMPTY_RESULTS
         }
-      }, SEARCH_DEBOUNCE_MS)
-      return () => clearTimeout(timer)
+      }
+      queuedSearch.current = run
+      const timer = setTimeout(run, SEARCH_DEBOUNCE_MS)
+      return () => { clearTimeout(timer); queuedSearch.current = null }
     }, [query, order, nodeStore, running, filters, scope])
 
     /* Typing never pages history: the conversation scrollport must stay where the reader left it.
@@ -3681,6 +3722,9 @@ export function createSearchClient(React) {
         const next = event.target.value
         /* Typing takes the search back from the jump that mirrored it. */
         mirrored.current = false
+        setSelection(null)
+        setLoadingTarget('')
+        pendingJumps.delete(sessionId)
         setQuery(next)
         storeQuery(sessionId, next)
       },
@@ -3688,101 +3732,65 @@ export function createSearchClient(React) {
     )
 
     const onClear = useCallback(() => {
+      mirrored.current = false
+      setSelection(null)
+      setLoadingTarget('')
+      pendingJumps.delete(sessionId)
       setQuery('')
       storeQuery(sessionId, '')
       const input = inputRef.current
       if (input !== null) input.focus()
     }, [sessionId])
 
-    const onPick = useCallback(
-      (item, words) => {
-        if (jumpToNode(item.key, words, item.anchor)) {
-          pendingPick.current = null
-          setLoadingTarget('')
-          setError('')
-          setPickedAnchor(item.kind === 'file' ? '' : item.anchor)
-          return
-        }
-        if (!hasMore) {
-          setError(t('jump.missing'))
-          return
-        }
-        /* The row is outside the loaded window: page older history in until it appears.
-           This is the only path that loads history now — typing never scrolls the conversation. */
-        pagesRequested.current = 0
-        pendingPick.current = { item, words, tries: 0 }
-        setLoadingTarget(item.key)
-        setError('')
-      },
-      [hasMore, t],
-    )
+    const items = useMemo(() => results.groups.flatMap(group => group.items), [results])
+    const words = results.words || []
+    const picked = selection?.id ? items.find(item => item.id === selection.id) : items.find(item =>
+      selection && item.turn === selection.turn && item.role === (selection.kind === 'question' ? 'user' : 'assistant') &&
+      (item.seq === selection.seq || anchorMatches(item.anchor, selection.anchor)) &&
+      (selection.index == null || item.index === selection.index))
+    useLayoutEffect(() => {
+      if (query) panelPositions.set(sessionId, { selection, scope, filters, mirrored: mirrored.current })
+      else panelPositions.delete(sessionId)
+      if (picked) bodyRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
+    }, [sessionId, selection, picked, scope, filters, query])
 
-    /* Drive a pending pick: try the landing, and page one older slice per turn until the row
-       exists. The reader sees progress instead of a conversation that scrolls by itself. */
-    useEffect(() => {
-      const pending = pendingPick.current
-      if (pending === null) return undefined
-      if (jumpToNode(pending.item.key, pending.words, pending.item.anchor)) {
-        pendingPick.current = null
-        setLoadingTarget('')
-        setError('')
-        setPickedAnchor(pending.item.kind === 'file' ? '' : pending.item.anchor)
-        return undefined
+    const onPick = (item, hitWords = words) => {
+      if (!item) return
+      setSelection(item)
+      setLoadingTarget(item.id)
+      setError('')
+      navigation?.showChat(sessionId, true)
+      requestJump(sessionId, {
+        ...item, kind: item.role === 'user' ? 'question' : 'paragraph', words: hitWords,
+        onFinish: landed => {
+          setLoadingTarget('')
+          if (!landed) setError(t('global.jumpFailed'))
+        },
+      })
+    }
+    const move = direction => {
+      if (!query.trim()) return
+      const latest = queuedSearch.current?.()
+      const hits = latest ? latest.groups.flatMap(group => group.items) : items
+      onPick(nextMatch(hits, picked?.id, direction), latest?.words)
+    }
+    const onKeyDown = event => {
+      if (event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        move(event.shiftKey ? -1 : 1)
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (moveRowFocus(bodyRef.current, event.key === 'ArrowDown' ? 1 : -1)) event.preventDefault()
       }
-      if (!hasMore) {
-        pendingPick.current = null
-        setLoadingTarget('')
-        setError(t('jump.missing'))
-        return undefined
+    }
+    const onListKeyDown = event => {
+      if (event.key === 'Escape') {
+        inputRef.current?.focus()
+        event.stopPropagation()
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (moveRowFocus(event.currentTarget, event.key === 'ArrowDown' ? 1 : -1)) event.preventDefault()
       }
-      if (loadingOlder) return undefined
-      const timer = setTimeout(() => {
-        if (pagesRequested.current >= MAX_PAGE_REQUESTS) {
-          pendingPick.current = null
-          setLoadingTarget('')
-          setError(t('history.failed'))
-          return
-        }
-        pagesRequested.current += 1
-        pending.tries += 1
-        if (!requestOlder()) {
-          pendingPick.current = null
-          setLoadingTarget('')
-          setError(t('history.failed'))
-        }
-      }, LOAD_PAGE_DELAY_MS)
-      return () => clearTimeout(timer)
-    }, [order, nodeStore, hasMore, loadingOlder, requestOlder, t])
-
-    const words = useMemo(() => normalizeWords(query), [query])
-
-    const jumpFirst = useCallback(() => {
-      const group = results.groups[0]
-      if (group === undefined || group.items.length === 0) return
-      onPick(group.items[0], words)
-    }, [results, words, onPick])
-
-    const onKeyDown = useCallback(
-      (event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault()
-          jumpFirst()
-          return
-        }
-        if (event.key === 'ArrowDown') {
-          if (moveRowFocus(bodyRef.current, 1)) event.preventDefault()
-          return
-        }
-        /* Escape is deliberately not handled: every right-sidebar tab closes with the host's own
-           Ctrl+W, and the host owns that tooltip and binding. */
-      },
-      [jumpFirst],
-    )
-
-    const onListKeyDown = useCallback((event) => {
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-      if (moveRowFocus(event.currentTarget, event.key === 'ArrowDown' ? 1 : -1)) event.preventDefault()
-    }, [])
+    }
 
     const total = results.groups.length
     const showBanner = hasMore
@@ -3829,16 +3837,17 @@ export function createSearchClient(React) {
               ),
             ),
             group.items.map((item) => {
-              const picked = item.kind !== 'file' && anchorMatches(item.anchor, pickedAnchor)
+              const current = item === picked
               return h(
                 'button',
                 {
                   type: 'button',
-                  className: picked ? 'dsh-csearch-item dsh-csearch-item--picked' : 'dsh-csearch-item',
-                  key: item.key + ':' + item.index,
+                  className: current ? 'dsh-csearch-item dsh-csearch-item--picked' : 'dsh-csearch-item',
+                  key: item.id,
+                  'aria-current': current ? 'true' : undefined,
                   'data-csearch-row': '',
-                  title: picked ? undefined : t('jump.paraHint'),
-                  onClick: () => onPick(item, words),
+                  title: t('jump.paraHint'),
+                  onClick: () => onPick(item),
                 },
                 h(
                   'span',
@@ -3848,9 +3857,7 @@ export function createSearchClient(React) {
                   typeof item.hits === 'number' && item.hits > 1
                     ? h('span', { className: 'dsh-csearch-hits' }, t('global.paragraph.hits', { count: item.hits }))
                     : null,
-                  /* The picked row is already at that paragraph: an arrow would promise a jump
-                     that cannot happen. The global page keeps it (it can still open a Session). */
-                  picked ? null : h('span', { className: 'dsh-csearch-go', 'aria-hidden': 'true' }, h(IconJump, null)),
+                  loadingTarget === item.id ? spinner('sm') : current ? null : h('span', { className: 'dsh-csearch-go', 'aria-hidden': 'true' }, h(IconJump, null)),
                 ),
                 item.kind === 'file'
                   ? h(
@@ -3870,7 +3877,7 @@ export function createSearchClient(React) {
 
     return h(
       'div',
-      { className: 'dsh-csearch-root', onKeyDown },
+      { className: 'dsh-csearch-root' },
       h(
         'div',
         { className: 'dsh-csearch-head' },
@@ -3888,6 +3895,15 @@ export function createSearchClient(React) {
             'aria-label': t('placeholder'),
             onChange,
             onKeyDown,
+          }),
+          items.length > 0 && h('span', { className: 'dsh-csearch-count', 'aria-live': 'polite' },
+            (picked ? items.indexOf(picked) + 1 : '–') + ' / ' + items.length),
+          items.length > 0 && [-1, 1].map(direction => {
+            const label = t(direction < 0 ? 'panel.prev' : 'panel.next')
+            return h('button', { type: 'button', key: direction, className: 'dsh-csearch-step', title: label,
+              'aria-label': label, onClick: () => move(direction) },
+              h('svg', { width: 15, height: 15, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+                h('path', { d: direction < 0 ? 'M3 10l5-5 5 5' : 'M3 6l5 5 5-5', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' })))
           }),
           query === ''
             ? null
@@ -4023,17 +4039,20 @@ export function createSearchClient(React) {
     const [supportsSurfaces, setSupportsSurfaces] = useState(true)
     const [order, setOrder] = useState(globalMemory.order)
     const scope = useMemo(() => scopeFromFields(scopeFields), [scopeFields])
-    const [syntaxOpen, setSyntaxOpen] = useState(false)
+    const [syntaxOpen, setSyntaxOpen] = useState(() => globalMemory.syntaxOpen ?? false)
     const [storageStats, setStorageStats] = useState(null)
     const [storageLoading, setStorageLoading] = useState(false)
-    const [storageOpen, setStorageOpen] = useState(false)
+    const [storageOpen, setStorageOpen] = useState(() => globalMemory.storageOpen ?? false)
     const [offset, setOffset] = useState(() => (typeof globalMemory.offset === 'number' && globalMemory.offset > 0 ? globalMemory.offset : 0))
     const [status, setStatus] = useState(() => globalMemory.status)
     const [result, setResult] = useState(() => globalMemory.result)
     const [error, setError] = useState(() => globalMemory.error)
-    const [expanded, setExpanded] = useState(() => defaultOpen(globalMemory.result))
+    const [expanded, setExpanded] = useState(() => globalMemory.expanded ?? defaultOpen(globalMemory.result))
+    const [picked, setPicked] = useState(() => globalMemory.picked)
+    const resume = useRef(globalMemory.position)
+    const pageRef = useRef(null)
     const [recent, setRecent] = useState(() => recentQueries.slice())
-    const [filters, setFilters] = useState(() => defaultFilters())
+    const [filters, setFilters] = useState(() => globalMemory.filters ?? defaultFilters())
     const [tick, setTick] = useState(0)
     const [indexAttempt, setIndexAttempt] = useState(0)
     const [indexError, setIndexError] = useState('')
@@ -4053,7 +4072,7 @@ export function createSearchClient(React) {
     const storageAbortRef = useRef(null)
     const noticeTimerRef = useRef(null)
     const capInputId = useMemo(() => 'dsh-search-capacity-' + ++capacityInputSequence, [])
-    const [includeDeleted, setIncludeDeleted] = useState(false)
+    const [includeDeleted, setIncludeDeleted] = useState(() => globalMemory.includeDeleted ?? false)
     const [revisionUpdated, setRevisionUpdated] = useState(false)
     /* First-build progress, polled from the Host while the corpus is still being assembled. */
     const [build, setBuild] = useState(null)
@@ -4076,6 +4095,18 @@ export function createSearchClient(React) {
     const bodyRef = useRef(null)
     const lastQuery = useRef(query)
     const debouncedQueryRef = useRef(query)
+    const savedFilters = useRef(Boolean(globalMemory.filters))
+    useLayoutEffect(() => {
+      Object.assign(globalMemory, { expanded, syntaxOpen, storageOpen, filters, includeDeleted })
+    }, [expanded, syntaxOpen, storageOpen, filters, includeDeleted])
+    useLayoutEffect(() => {
+      const body = bodyRef.current
+      const page = pageRef.current
+      return () => {
+        if (body && page) globalMemory.position = { body: body.scrollTop, page: page.scrollTop }
+      }
+    }, [])
+
 
     const applyIndexStatus = useCallback((st, syncCap) => {
       setIndexStatus(st)
@@ -4309,10 +4340,13 @@ export function createSearchClient(React) {
         setError('')
         globalMemory.status = 'idle'
         globalMemory.result = null
+        globalMemory.key = null
         globalMemory.error = ''
         globalMemory.offset = 0
         return undefined
       }
+      const key = JSON.stringify([trimmed, scopeFields, filters, includeDeleted, offset, surface, order])
+      const sameSearch = key === globalMemory.key
       const controller = new AbortController()
       abortRef.current = controller
       const delay = queryChanged ? GLOBAL_DEBOUNCE_MS : 0
@@ -4343,7 +4377,8 @@ export function createSearchClient(React) {
             setResult(value)
             setStatus('ready')
             setError('')
-            setExpanded(defaultOpen(value))
+            if (!sameSearch) setExpanded(defaultOpen(value))
+            globalMemory.key = key
             globalMemory.result = value
             globalMemory.status = 'ready'
             globalMemory.error = ''
@@ -4379,7 +4414,12 @@ export function createSearchClient(React) {
     }, [result])
 
     const resetPage = useCallback(() => {
+      resume.current = null
+      globalMemory.position = null
+      globalMemory.picked = ''
+      setPicked('')
       setOffset(0)
+      if (bodyRef.current) bodyRef.current.scrollTop = 0
       globalMemory.offset = 0
       setRevisionUpdated(false)
     }, [])
@@ -4433,12 +4473,21 @@ export function createSearchClient(React) {
 
     const insertSyntaxExample = useCallback(
       (snippet) => {
-        const next = query.trim() === '' ? snippet : query.trimEnd() + ' ' + snippet
+        const field = inputRef.current
+        const start = field?.selectionStart ?? query.length
+        const end = field?.selectionEnd ?? start
+        const before = query.slice(0, start).trimEnd()
+        const after = query.slice(end).trimStart()
+        const next = [before, snippet, after].filter(Boolean).join(' ')
         setQuery(next)
         globalMemory.query = next
         resetPage()
         const input = inputRef.current
-        if (input !== null && typeof input.focus === 'function') input.focus()
+        if (input) {
+          input.focus()
+          const pos = (before ? before.length + 1 : 0) + snippet.length
+          requestAnimationFrame(() => input.setSelectionRange(pos, pos))
+        }
       },
       [query, resetPage],
     )
@@ -4458,6 +4507,7 @@ export function createSearchClient(React) {
     const filterSaveTimer = useRef(null)
     const applyFilters = useCallback(
       (next) => {
+        savedFilters.current = true
         const normalized = normalizeFilters(next)
         if (!sameFilters(filtersRef.current, normalized)) {
           filtersRef.current = normalized
@@ -4533,11 +4583,23 @@ export function createSearchClient(React) {
       }
     }, [])
     const indexReadyForInput = !(indexBuilt === null && build === null) && (indexBuilt === true || (!refreshing && status !== 'loading'))
-    useEffect(() => {
-      if (!indexReadyForInput) return undefined
-      focusSearchInput()
-      return undefined
-    }, [indexReadyForInput, focusSearchInput])
+    const focused = useRef(false)
+    useLayoutEffect(() => {
+      if (!indexReadyForInput || focused.current) return
+      const position = resume.current
+      if (position && bodyRef.current && result) {
+        const body = bodyRef.current
+        const page = pageRef.current
+        const row = body.querySelector('[aria-current="true"]')
+        body.scrollTop = position.body
+        page.scrollTop = position.page
+        if (row) {
+          row.focus({ preventScroll: true })
+          row.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        }
+      } else focusSearchInput()
+      focused.current = true
+    }, [indexReadyForInput, focusSearchInput, result])
     useEffect(() => {
       globalFocusListeners.add(focusSearchInput)
       return () => {
@@ -4564,13 +4626,14 @@ export function createSearchClient(React) {
       }
     }, [])
 
-    /* Pull the saved filter window once; a failure keeps the defaults. */
+    /* A returning page already has its exact filter window. */
     useEffect(() => {
+      if (savedFilters.current) return
       const controller = new AbortController()
       let cancelled = false
       fetchFilters(controller.signal).then(
         (next) => {
-          if (!cancelled) {
+          if (!cancelled && !savedFilters.current) {
             setFilters((current) => (sameFilters(current, next) ? current : next))
             setIncludeDeleted(next.includeDeleted === true)
           }
@@ -4585,6 +4648,7 @@ export function createSearchClient(React) {
 
     const onKeyDown = useCallback(
       (event) => {
+        if (event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return
         if (event.key === 'Enter') {
           event.preventDefault()
           submit()
@@ -4625,9 +4689,14 @@ export function createSearchClient(React) {
       [sessionIndex, t],
     )
 
+    const markOpened = useCallback(key => {
+      globalMemory.picked = key
+      setPicked(key)
+      setPendingRow(key)
+    }, [])
     const openSession = useCallback(
       (session) => {
-        setPendingRow('s:' + session.id)
+        markOpened('s:' + session.id)
         openTarget(session.id, null, titleOf(session), session)
       },
       [openTarget, titleOf],
@@ -4636,15 +4705,16 @@ export function createSearchClient(React) {
     const jumpQuery = result === null || typeof result.query !== 'string' ? '' : result.query
     const openQuestion = useCallback(
       (session, question) => {
-        setPendingRow('q:' + session.id + ':' + question.seq)
+        markOpened('q:' + session.id + ':' + question.seq)
         openTarget(
           session.id,
           {
             seq: question.seq,
             kind: 'question',
-            words: resultWords,
+            words: session.highlightWords ?? resultWords,
             anchor: question.anchor,
             turn: question.number,
+            logicalTurn: question.logicalTurn,
             query: jumpQuery,
             scope,
             filters,
@@ -4654,24 +4724,22 @@ export function createSearchClient(React) {
       },
       [openTarget, resultWords, titleOf, jumpQuery, scope, filters],
     )
-    /* The row that was opened last stays marked, so coming back to this page shows where you went. */
-    const [picked, setPicked] = useState(() => globalMemory.picked || '')
-    const pickKey = (session, question, paragraph) => session.id + '|' + question.seq + '|' + paragraph.anchor
+    const pickKey = (session, question, paragraph) =>
+      [session.id, question.seq, paragraph.kind, paragraph.seq, paragraph.index].join('|')
     const openParagraph = useCallback(
       (session, question, paragraph) => {
-        setPendingRow(question.seq + ':' + paragraph.index)
-        setPicked(pickKey(session, question, paragraph))
-        globalMemory.picked = pickKey(session, question, paragraph)
+        markOpened(pickKey(session, question, paragraph))
         openTarget(
           session.id,
           {
             seq: paragraph.seq,
             kind: 'paragraph',
-            words: resultWords,
+            words: session.highlightWords ?? resultWords,
             anchor: paragraph.anchor,
             paragraph: paragraph.anchor,
             index: paragraph.index,
             turn: paragraph.turn,
+            logicalTurn: question.logicalTurn,
             query: jumpQuery,
             scope,
             filters,
@@ -4723,13 +4791,14 @@ export function createSearchClient(React) {
       const extraField = paragraph.kind === 'summary' || paragraph.kind === 'output'
       const traceOnly = paragraph.surface && (extraField || paragraph.surface !== 'current' || errorOnly)
       const editedFile = fileOnly && paragraph.edited === true
-      const segments = segmentsOf(typeof paragraph.text === 'string' ? paragraph.text : '', resultWords)
+      const segments = segmentsOf(typeof paragraph.text === 'string' ? paragraph.text : '', session.highlightWords ?? resultWords)
       return h(
         'button',
         {
           type: 'button',
           className: picked !== '' && picked === pickKey(session, question, paragraph) ? 'dsh-cg-para dsh-cg-para--picked' : 'dsh-cg-para',
-          key: question.seq + ':' + paragraph.kind + ':' + paragraph.index + ':' + paragraph.seq,
+          key: pickKey(session, question, paragraph),
+          'aria-current': picked === pickKey(session, question, paragraph) ? 'true' : undefined,
           'data-csearch-row': '',
           title: traceOnly ? t('trace.label') : t('jump.paraHint'),
           disabled: session.deleted === true || (extraField && !traceOnly),
@@ -4747,9 +4816,10 @@ export function createSearchClient(React) {
           typeof paragraph.hits === 'number' && paragraph.hits > 1
             ? h('span', { className: 'dsh-cg-para-hits' }, t('global.paragraph.hits', { count: paragraph.hits }))
             : null,
-          traceOnly ? h('span', { className: 'dsh-cg-trace-link' }, t('trace.label')) : pendingRow === question.seq + ':' + paragraph.index
+          traceOnly ? h('span', { className: 'dsh-cg-trace-link' }, t('trace.label')) : pendingRow === pickKey(session, question, paragraph)
             ? spinner('sm')
-            : h('span', { className: 'dsh-cg-go', 'aria-hidden': 'true' }, h(IconJump, null)),
+            : h('span', { className: 'dsh-cg-go', 'aria-hidden': 'true' },
+              h('span', { className: 'dsh-cg-locate' }, t('global.locate')), h(IconJump, null)),
         ),
         fileOnly
           ? h(
@@ -4757,7 +4827,7 @@ export function createSearchClient(React) {
               { className: 'dsh-cg-files' },
               files.map((name, idx) => {
                 const fullPath = filePaths[idx] || name
-                return h('span', { className: 'dsh-cg-file', 'data-kind': 'out', key: name + ':' + idx, title: fullPath }, markSegments(segmentsOf(name, resultWords)))
+                return h('span', { className: 'dsh-cg-file', 'data-kind': 'out', key: name + ':' + idx, title: fullPath }, markSegments(segmentsOf(name, session.highlightWords ?? resultWords)))
               }),
             )
           : h('span', { className: 'dsh-cg-snippet' }, markSegments(segments)),
@@ -4773,67 +4843,36 @@ export function createSearchClient(React) {
       const hidden = typeof question.paragraphTotal === 'number' ? question.paragraphTotal - paragraphs.length : 0
       const expandable = paragraphs.length > 0
       const traceOnly = question.surface && question.surface !== 'current'
-      const label = h('span', { className: 'dsh-cg-q-tag' }, t('global.question.label', { number: question.number }),
+      const label = h('span', { className: 'dsh-cg-q-tag' }, t('global.question.label', { number: question.logicalTurn ?? question.number }),
         question.surface ? ' · ' + t('global.' + question.surface) : '')
       const text = h(
         'span',
         { className: 'dsh-cg-q-text', title: question.text },
-        markSegments(segmentsOf(question.text === '' ? t('global.question.empty') : question.text, resultWords)),
+        markSegments(segmentsOf(question.text === '' ? t('global.question.empty') : question.text, session.highlightWords ?? resultWords)),
       )
-      const head = expandable
-        ? h(
-            'button',
-            {
-              type: 'button',
-              className: 'dsh-cg-question-toggle',
-              'data-csearch-row': '',
-              'aria-expanded': open,
-              title: open ? t('collapse') : t('expand'),
-              onClick: () => toggle(openKey),
-            },
-            pendingRow === 'q:' + session.id + ':' + question.seq
-              ? spinner('sm')
-              : h(IconCaret, { className: 'dsh-cg-caret', open }),
-            label,
-            text,
-          )
-        : h(
-            'button',
-            {
-              type: 'button',
-              className: 'dsh-cg-question-toggle',
-              'data-csearch-row': '',
-              title: traceOnly ? t('trace.label') : t('jump.paraHint'),
-              disabled: session.deleted === true || (!question.anchor && !question.matched),
-              onClick: () => traceOnly ? showTrace(session, question) : openQuestion(session, question),
-            },
-            h('span', { className: 'dsh-cg-caret-space' }),
-            label,
-            text,
-          )
+      const head = h('button', {
+        type: 'button', className: 'dsh-cg-question-toggle', 'data-csearch-row': '',
+        'aria-current': picked === openKey ? 'true' : undefined,
+        title: traceOnly ? t('trace.label') : t('global.question.jump'),
+        disabled: session.deleted === true || (!traceOnly && !question.anchor && !question.matched),
+        onClick: () => traceOnly ? showTrace(session, question) : openQuestion(session, question),
+      }, label, text, pendingRow === openKey ? spinner('sm') :
+        traceOnly ? h('span', { className: 'dsh-cg-trace-link' }, t('trace.label')) :
+        h('span', { className: 'dsh-cg-go', 'aria-hidden': true }, h(IconJump, { size: 13 })))
       return h(
         'div',
         { className: 'dsh-cg-question', key: openKey },
         h(
           'div',
           { className: 'dsh-cg-question-row' },
+          expandable ? h('button', {
+            type: 'button', className: 'dsh-cg-fold', 'aria-expanded': open,
+            title: open ? t('collapse') : t('expand'),
+            'aria-label': (open ? t('collapse') : t('expand')) + ' ' + t('global.question.label', { number: question.logicalTurn ?? question.number }),
+            onClick: () => toggle(openKey),
+          }, h(IconCaret, { className: 'dsh-cg-caret', open })) : h('span', { className: 'dsh-cg-caret-space' }),
           head,
           hidden > 0 ? h('span', { className: 'dsh-cg-hits' }, t('global.paragraph.more', { count: hidden })) : null,
-          traceOnly && !session.deleted
-            ? h('button', { type: 'button', className: 'dsh-cg-trace-link', onClick: () => showTrace(session, question) }, t('trace.label'))
-            : expandable || session.deleted
-            ? null
-            : h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dsh-cg-jump-btn',
-                  title: t('jump.paraHint'),
-                  'aria-label': t('jump.label'),
-                  onClick: () => openQuestion(session, question),
-                },
-                h(IconJump, { size: 13 }),
-              ),
         ),
         traceOnly ? traceInfo(session, question) : null,
         inputFiles.length === 0
@@ -4849,7 +4888,7 @@ export function createSearchClient(React) {
                     'span',
                     { className: 'dsh-cg-file', 'data-kind': 'in', key: name, title: t('global.file.input') + ': ' + name },
                     t('global.file.input') + ': ',
-                    markSegments(segmentsOf(name, resultWords)),
+                    markSegments(segmentsOf(name, session.highlightWords ?? resultWords)),
                   ),
                 ),
               ),
@@ -4900,7 +4939,7 @@ export function createSearchClient(React) {
                 pendingRow === 's:' + session.id
                   ? spinner('sm')
                   : h(IconCaret, { className: 'dsh-cg-caret', open }),
-                h('span', { className: 'dsh-cg-session-title', title }, markSegments(segmentsOf(title, resultWords))),
+                h('span', { className: 'dsh-cg-session-title', title }, markSegments(segmentsOf(title, session.highlightWords ?? resultWords))),
               )
             : h(
                 'button',
@@ -4909,11 +4948,12 @@ export function createSearchClient(React) {
                   className: 'dsh-cg-toggle',
                   'data-csearch-row': '',
                   title: t('global.session.open'),
+                  'aria-current': picked === openKey ? 'true' : undefined,
                   disabled: session.deleted === true,
                   onClick: () => openSession(session),
                 },
                 pendingRow === 's:' + session.id ? spinner('sm') : h('span', { className: 'dsh-cg-caret-space' }),
-                h('span', { className: 'dsh-cg-session-title', title }, markSegments(segmentsOf(title, resultWords))),
+                h('span', { className: 'dsh-cg-session-title', title }, markSegments(segmentsOf(title, session.highlightWords ?? resultWords))),
               ),
           session.origin === 'side' ? h('span', { className: 'dsh-cg-kind-pill', title: session.parentSession }, '侧聊') : null,
           !canExpand && session.matched
@@ -4922,7 +4962,7 @@ export function createSearchClient(React) {
           hits > 0 ? h('span', { className: 'dsh-cg-hits' }, t('global.resultCount', { count: hits })) : null,
           session.deleted
             ? h('span', { className: 'dsh-cg-kind-pill' }, t('global.deleted'))
-            : h('button', { type: 'button', className: 'dsh-cg-open', onClick: () => openSession(session) }, t('open')),
+            : h('button', { type: 'button', className: 'dsh-cg-open', 'aria-current': canExpand && picked === openKey ? 'true' : undefined, onClick: () => openSession(session) }, t('open')),
         ),
         h(
           'div',
@@ -4968,6 +5008,8 @@ export function createSearchClient(React) {
     const totalPages = Math.max(currentPage, Math.ceil(Math.max(totalMatches, pageTo) / effectivePageSize))
 
     const scrollBodyTop = useCallback(() => {
+      globalMemory.picked = ''
+      setPicked('')
       const el = bodyRef.current
       if (el !== null && typeof el.scrollTop === 'number') el.scrollTop = 0
     }, [])
@@ -5030,7 +5072,7 @@ export function createSearchClient(React) {
     /* Before the first status answer we do not know whether an index exists, so start in the
        building shape instead of flashing the idle page (and its hint) for one frame. */
     const indexUnknown = indexBuilt === null && build === null
-    const firstBuild = indexUnknown || (indexBuilt !== true && (refreshing || status === 'loading'))
+    const firstBuild = !result && (indexUnknown || (indexBuilt !== true && (refreshing || status === 'loading')))
     const migrateStage = stages && stages.migrate ? stages.migrate : null
     const backfillStage = stages && stages.backfill ? stages.backfill : null
     const extrasStage = stages && stages.extras ? stages.extras : null
@@ -5214,8 +5256,10 @@ export function createSearchClient(React) {
     const topWorkspaces = storageStats && Array.isArray(storageStats.workspaces) ? storageStats.workspaces.slice(0, 5) : []
     const syntaxExamples = [
       { code: '"exact phrase"', desc: '精确短语' },
-      { code: 'foo OR bar', desc: '或匹配' },
-      { code: '-exclude', desc: '排除关键词' },
+      { code: '发布 AND 回滚', desc: '同时包含' },
+      { code: '超时 OR 断开', desc: '任一命中' },
+      { code: '-草稿', desc: '排除' },
+      { code: '问题：部署 回复：成功', desc: '同一会话' },
       { code: 'file:host.js', desc: '按改动/涉及文件' },
       { code: 'error:timeout', desc: '按报错信息' },
       { code: 'summary:部署', desc: t('global.field.summary') },
@@ -5225,12 +5269,13 @@ export function createSearchClient(React) {
       { code: 'q:输入', desc: '按用户输入' },
       { code: 'reply:输出', desc: '按输出段落' },
       { code: 'in:workbench', desc: '按工作区路径' },
-      { code: 'after:2026-01-01', desc: '按起始日期' },
+      { code: 'after:' + localDateValue(new Date()), desc: '起始日期' },
+      { code: 'before:' + localDateValue(new Date()), desc: '结束日期' },
     ]
 
     return h(
       'div',
-      { className: 'dsh-cg-page' },
+      { className: 'dsh-cg-page', ref: pageRef },
       readyNotice === null
         ? null
         : h('div', { className: 'dsh-cg-toast', role: 'status', 'aria-live': 'polite' }, readyNotice),
@@ -5240,7 +5285,8 @@ export function createSearchClient(React) {
         h(
           'div',
           { className: 'dsh-cg-head-text' },
-          h('h1', { className: 'dsh-cg-title' }, t('global.title'), h('span', { className: 'dsh-cg-build' }, BUILD)),
+          h('h1', { className: 'dsh-cg-title' },
+            navigation && h(navigation.BackButton, { place: 'page' }), t('global.title')),
           h('p', { className: 'dsh-cg-sub' }, t('global.subtitle')),
         ),
       ),
@@ -5448,7 +5494,7 @@ export function createSearchClient(React) {
               placeholder: t('global.placeholder'),
               spellCheck: false,
               autoComplete: 'off',
-              autoFocus: true,
+              autoFocus: !resume.current,
               'aria-label': t('global.placeholder'),
               disabled: false,
               onChange,
@@ -5582,6 +5628,7 @@ export function createSearchClient(React) {
           } }, ['time', 'relevance'].map(id => h('option', { key: id, value: id }, t('global.' + id)))),
           h('label', { className: 'dsh-cg-scope-label' },
             h('input', { type: 'checkbox', checked: includeDeleted, onChange: (event) => {
+              savedFilters.current = true
               setIncludeDeleted(event.target.checked)
               resetPage()
               saveFilters({ ...filters, includeDeleted: event.target.checked })
@@ -5657,6 +5704,7 @@ export function createSearchClient(React) {
 
     useEffect(() => onOpeningChange((next) => setState(next)), [])
 
+    if (state.failure) return h('div', { className: 'dsh-cg-jump', role: 'alert' }, t(state.failure === true ? 'global.jumpFailed' : state.failure))
     if (!state.active) return null
     const heading = state.turn === null ? t('opening.title') : t('jump.title', { turn: state.turn })
     return h(
@@ -5684,7 +5732,7 @@ export function createSearchClient(React) {
     useEffect(() => {
       if (!isOpening(sessionId)) return
       if (openState === 'error') {
-        endOpening()
+        finishJump(sessionId, false)
         return
       }
       /* A jump owns the mask until it lands: the Session opening is only half the trip. */
@@ -5725,55 +5773,59 @@ export function createSearchClient(React) {
     const useSession = props.useSession
     const order = useChat((snapshot) => snapshot.order)
     const nodes = useChat((snapshot) => snapshot.nodes)
-    const hasMore = useSession((snapshot) => snapshot.hasMore)
+    const openState = useSession(snapshot => snapshot.openState)
+    const historyStatus = useSession(snapshot => snapshot.historyLoadStatus)
     const [request, setRequest] = useState(0)
-    const orderRef = useRef(order)
-    const nodesRef = useRef(nodes)
-    const hasMoreRef = useRef(hasMore)
-    orderRef.current = order
-    nodesRef.current = nodes
-    hasMoreRef.current = hasMore
+    const latest = useRef(null)
+    latest.current = { order, nodes, openState, historyStatus }
 
-    /* A jump asked for while this Session is already on screen still needs a turn. */
-    useEffect(() => onJumpRequest((target) => {
-      if (target === sessionId) setRequest((value) => value + 1)
+    useEffect(() => onJumpRequest(target => {
+      if (target === sessionId) setRequest(value => value + 1)
     }), [sessionId])
 
     useEffect(() => {
-      if (!pendingJumps.has(sessionId)) return undefined
+      const pending = pendingJumps.get(sessionId)
+      if (!pending) return
       let cancelled = false
-      let timer = null
-      const finish = () => {
-        pendingJumps.delete(sessionId)
-        endOpening()
-      }
-      const tick = () => {
-        if (cancelled) return
-        const pending = pendingJumps.get(sessionId)
-        if (pending === undefined) return
-        pending.tries += 1
-        if (pending.tries > 60 || Date.now() - pending.at > 20_000) {
-          finish()
+      let timer
+      const current = () => !cancelled && pendingJumps.get(sessionId) === pending
+      const tick = async () => {
+        if (!current()) return
+        const state = latest.current
+        if (state.openState === 'error' || Date.now() - pending.at >= OPENING_TIMEOUT_MS) {
+          finishJump(sessionId, false)
           return
         }
-        /* The nearest-node fallback is only safe once nothing older can still arrive. */
-        const allowNearest = hasMoreRef.current === false || pending.tries > 20
-        const target = resolveJump(orderRef.current, nodesRef.current, pending, allowNearest)
-        if (target !== null && jumpToNode(target.key, pending.words, pending.paragraph)) {
-          finish()
-          return
+        if (state.openState === 'open') {
+          const target = resolveJump(state.order, state.nodes, pending)
+          if (target && jumpToNode(sessionId, target, pending.words)) {
+            finishJump(sessionId, true)
+            return
+          }
+          if (!target && state.historyStatus !== 'loading' && pending.tries % 6 === 0) {
+            try {
+              await requestThroughSeq(pending.seq)
+            } catch (error) {
+              if (current()) finishJump(sessionId, false)
+              return
+            }
+            if (!current()) return
+          }
+          if (!target && state.historyStatus === 'error') {
+            finishJump(sessionId, false)
+            return
+          }
+          pending.tries++
         }
-        if (pending.tries === 1 || pending.tries % 8 === 0) requestThroughSeq(pending.seq)
-        /* Poll tightly right after opening: the first rows usually land within a frame or two. */
-        timer = setTimeout(tick, pending.tries <= 3 ? 60 : 120)
+        timer = setTimeout(run, pending.tries <= 3 ? 50 : 140)
       }
-      tick()
-      return () => {
-        cancelled = true
-        if (timer !== null) clearTimeout(timer)
-      }
+      const run = () => tick().catch(error => {
+        console.error('[conversation-search] jump failed', error)
+        if (current()) finishJump(sessionId, false)
+      })
+      run()
+      return () => { cancelled = true; clearTimeout(timer) }
     }, [sessionId, requestThroughSeq, request])
-
     return null
   }
 
@@ -5789,19 +5841,41 @@ export function createSearchClient(React) {
     }
     const tag = document.createElement('style')
     tag.dataset.dshPlugin = TAB_ID
-    tag.textContent = CSS + '\n' + CSS_RESULTS + '\n' + INDEX_CSS
+    tag.textContent = SEARCH_CSS + '\n' + CSS_RESULTS + '\n' + INDEX_CSS
     document.head.appendChild(tag)
     return () => tag.remove()
   }
 
-  function apply(ctx) {
+  function apply(ctx, history) {
+    navigation = history
     const t = ctx.locale.bind(NS)
 
     ctx.effect(() => ctx.locale.register(NS, { zh: { ...zh, ...INDEX_I18N.zh }, en: { ...en, ...INDEX_I18N.en } }), 'conversation-search: dictionaries')
     ctx.effect(() => insertStyles(), 'conversation-search: styles')
     ctx.inject(['sessions'], scope => {
-      scope.effect(() => installSidebarSearch(scope.get('sessions'), postGlobal), 'conversation-search: sidebar content')
+      let latest
+      scope.effect(() => installSidebarSearch(scope.get('sessions'), postGlobal, (query, targets) => {
+        latest = { query: query.trim(), targets }
+      }), 'conversation-search: sidebar content')
+      scope.effect(() => navigation?.onSidebarHit((query, sessionId) => {
+        const item = latest?.query === query && latest.targets.get(sessionId)
+        if (!item) return
+        const side = item.origin === 'side'
+        const jump = { ...item.target, side, words: [query.toLowerCase()] }
+        if (side) return openSideTarget(ctx, item.sessionId, item, jump, item.snippet)
+        cancelPendingJump()
+        navigation.showChat(sessionId)
+        beginOpening(item.sessionId, item.snippet, jump)
+        requestJump(item.sessionId, jump)
+      }), 'conversation-search: sidebar jump')
     })
+    ctx.effect(() => {
+      const panels = ctx.get('layout')?.panelInfo
+      const dispose = panels?.subscribe(() => {
+        if (panels.getSnapshot().activePanelId) { cancelPendingJump(); clearHighlight() }
+      })
+      return () => { dispose?.(); cancelPendingJump(); clearHighlight() }
+    }, 'conversation-search: dispose jumps')
     ctx.effect(() => installProbe(), 'conversation-search: probe')
     /* A reader scrolling right after a jump takes over: the landing replays stop moving the view. */
     ctx.effect(() => registerUserScrollWatch(), 'conversation-search: scroll watch')
@@ -5883,6 +5957,13 @@ export function createSearchClient(React) {
         ),
       'conversation-search: jump runner',
     )
+
+    // A side conversation has its own Chat projection and no main session header.
+    ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+      name: 'conversation.input.right', id: TAB_ID + ':side-jump',
+      inject: sessionId => ({ sessionId, requestThrough: seq => requestThrough(ctx, sessionId, seq) }),
+    }, props => ctx.get('sessions')?.list?.getSnapshot?.().byId[props.sessionId]?.origin === 'side'
+      ? h(JumpRunner, props) : null)), 'conversation-search: side conversation jump')
 
     /* Ends the opening transition for the Session that was asked for. */
     ctx.effect(
@@ -5995,6 +6076,7 @@ export function createSearchClient(React) {
 
   return {
     inject: ['slots', 'locale'],
+    openSideTarget,
     apply,
     build: BUILD,
     highlight: HIGHLIGHT,

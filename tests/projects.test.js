@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import { mkdtemp, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { applyProjects } from '../src/projects/index.js'
+import { findSession, scopeDirectory } from '../src/projects/sessions.js'
+import { projectView } from '../src/projects/workspaces.js'
 
 async function setup() {
   const root = await mkdtemp(join(process.cwd(), '.test-projects-'))
@@ -225,4 +227,35 @@ test('moves the current session after the host boundary and schedules continuati
   assert.match(state.continuation[0].content[0].text, /"state":"moved"/)
   assert.deepEqual(state.moveCalls, [{ id: 's-a', target: 'project-b', expectedCwd: state.projectAPath }])
   assert.equal((await status()).state, 'moved')
+})
+
+test('0.4 project scopes use membership even when directories coincide or change', async () => {
+  const projects = [
+    { id: 'a', title: 'A', defaultEnvironmentId: 'ea', sessionIds: ['sa'] },
+    { id: 'b', title: 'B', defaultEnvironmentId: 'eb', sessionIds: ['sb'] },
+  ]
+  const dirs = new Map([['ea', '/shared'], ['eb', '/shared']])
+  const registry = {
+    list: () => projects, get: id => projects.find(p => p.id === id),
+    resolveBySession: id => projects.find(p => p.sessionIds.includes(id)),
+    environments: { mainDirectory: id => dirs.get(id) },
+  }
+  const headers = [
+    { id: 'sa', cwd: '/shared' }, { id: 'sb', cwd: '/shared' }, { id: 'unbound', cwd: '/shared' },
+  ]
+  const ctx = {
+    workspaceRegistry: registry, sessions: new Map(),
+    sessionQuery: { async filterSessions() { return headers.map(header => ({ header })) } },
+  }
+  const signal = new AbortController().signal
+  const scope = await scopeDirectory(ctx, headers[0], undefined, signal)
+  assert.equal((await findSession(ctx, 'sa', scope, signal)).id, 'sa')
+  await assert.rejects(findSession(ctx, 'sb', scope, signal), { code: 'SESSION_NOT_AVAILABLE' })
+  await assert.rejects(findSession(ctx, 'unbound', scope, signal), { code: 'SESSION_NOT_AVAILABLE' })
+  dirs.set('ea', '/new')
+  assert.deepEqual(projectView(projects[0], registry), { project_id: 'a', name: 'A', path: '/new' })
+  assert.equal((await findSession(ctx, 'sa', scope, signal)).cwd, '/shared')
+  const bScope = await scopeDirectory(ctx, headers[0], 'b', signal)
+  assert.equal((await findSession(ctx, 'sb', bScope, signal)).id, 'sb')
+  await assert.rejects(findSession(ctx, 'sa', bScope, signal), { code: 'SESSION_NOT_AVAILABLE' })
 })

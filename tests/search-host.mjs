@@ -141,6 +141,7 @@ const logs = [
   ]),
 ]
 
+let workspaceRegistry
 const registered = []
 const ctx = {
   effect(fn) {
@@ -148,6 +149,7 @@ const ctx = {
     return typeof dispose === 'function' ? dispose : () => {}
   },
   get(name) {
+    if (name === 'workspaceRegistry') return workspaceRegistry
     if (name === 'profileContext') return { dir: profileDir }
     if (name === 'sessionQuery') {
       return {
@@ -309,6 +311,19 @@ const outsideProject = await post({ action: 'search', query: 'tag-only', scope: 
 check('workspace filter also scopes metadata-only matches', outsideProject.body.value.sessions.length === 0)
 const allProjects = await post({ action: 'search', query: '文件树', scope: 'all', filters: { turns: 0 } })
 check('clearing the workspace filter restores other project matches', allProjects.body.value.sessions.some(row => row.id === 's2'))
+
+const workspaces = [{ id: 'first', defaultEnvironmentId: 'a', sessionIds: ['s1'] }, { id: 'second', defaultEnvironmentId: 'b', sessionIds: ['s2'] }]
+workspaceRegistry = {
+  list: () => workspaces, environments: { mainDirectory: () => '/shared' },
+  resolveBySession: id => workspaces.find(w => w.sessionIds.includes(id)),
+}
+const scopedSearch = async filters => (await post({ action: 'search', query: '文件树', scope: 'all', filters: { turns: 0, ...filters } })).body.value.sessions
+check('shared path uses current environment, not header cwd', (await scopedSearch({ workspacePath: '/shared' })).length === 2)
+check('ID isolates a project sharing its directory', (await scopedSearch({ workspaceId: 'second' })).map(s => s.id).join() === 's2')
+workspaces[1].sessionIds = []
+check('membership changes invalidate cached results without log changes', (await scopedSearch({ workspaceId: 'second' })).length === 0)
+check('an unbound session with a cwd stays ungrouped', (await scopedSearch({ workspacePath: null })).some(s => s.id === 's2'))
+workspaceRegistry = undefined
 
 const blank = await post({ action: 'search', query: '   ', scope: 'all' })
 check('blank: empty result', blank.body.value.sessions.length === 0 && blank.body.value.stats.indexed === 0)

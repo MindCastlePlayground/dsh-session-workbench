@@ -260,6 +260,40 @@ export function groupBranchPoints(events, branches) {
   return { points: [...cuts.values()].sort((a, b) => a.atSeq - b.atSeq), unanchored }
 }
 
+// Group direct side conversations at the *turn*, even if creation happened
+// during streaming or several metadata records were appended between forks.
+export function groupSidePoints(events, sides) {
+  const turns = new Map()
+  const pending = []
+  const unanchored = []
+  const sorted = [...sides].sort((a, b) => a.cut - b.cut)
+  let cursor = 0
+  let turn = null
+  for (const { cut, child } of sorted) {
+    if (!Number.isSafeInteger(cut) || cut <= 0 || events[cut - 1]?.seq !== cut - 1) {
+      unanchored.push(child)
+      continue
+    }
+    while (cursor < cut) {
+      const event = events[cursor++]
+      if (event?.type === 'turn/start') turn = event.data?.turn ?? null
+    }
+    if (Number.isSafeInteger(turn)) pending.push({ turn, child })
+    else unanchored.push(child)
+  }
+  if (pending.length) {
+    let active = null
+    for (const event of events) {
+      if (event?.type === 'turn/start') active = event.data?.turn
+      if (active == null) continue
+      if (event.type === 'assistant/message' || event.type === 'turn/end') turns.set(active, event.seq + 1)
+      if (event.type === 'turn/end') active = null
+    }
+  }
+  const result = groupBranchPoints(events, pending.map(({ turn, child }) => ({ inheritedEventCount: turns.get(turn), child })))
+  return { points: result.points, unanchored: unanchored.concat(result.unanchored) }
+}
+
 // Native ordinary forks copy the source prefix and append a tagged seed marker,
 // but their public session header omits the parent ID.
 export function nativeForkCut(log) {
@@ -361,11 +395,10 @@ export function collectFamilyBranchPoints(sessionId, familySessions, sourceEvent
 
   const byId = new Map()
   for (const raw of familySessions) {
-    if (!raw || typeof raw !== 'object' || raw.id == null) continue
+    if (!raw || typeof raw !== 'object' || raw.id == null || raw.origin === 'side') continue
     const id = String(raw.id)
     byId.set(id, {
       id,
-      ...(raw.origin === 'side' && { origin: 'side' }),
       parentSession: typeof raw.parentSession === 'string' && raw.parentSession ? raw.parentSession : null,
       inheritedEventCount: Number.isSafeInteger(raw.inheritedEventCount) ? raw.inheritedEventCount : null,
       title: typeof raw.title === 'string' ? raw.title : '',
@@ -437,7 +470,6 @@ export function collectFamilyBranchPoints(sessionId, familySessions, sourceEvent
           inheritedEventCount: count,
           child: {
             id: s.id,
-            ...(s.origin === 'side' && { origin: 'side', parentSession: s.parentSession }),
             title: s.title,
             cwd: s.cwd,
             workspaceId: s.workspaceId,
@@ -471,7 +503,6 @@ export function collectFamilyBranchPoints(sessionId, familySessions, sourceEvent
         inheritedEventCount: count,
         child: {
           id: peer.id,
-          ...(peer.origin === 'side' && { origin: 'side', parentSession: peer.parentSession }),
           title: peer.title,
           cwd: peer.cwd,
           workspaceId: peer.workspaceId,

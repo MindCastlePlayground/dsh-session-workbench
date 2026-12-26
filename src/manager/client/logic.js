@@ -44,6 +44,7 @@ export function effectiveTitleOf(item, authoritativeTitles) {
 // 无 workspacePath 的会话（如侧栏 live 行尚未同步）放行，由 host 最终裁决。
 export function canDropOnWorkspace(item, target) {
   if (!item || !target) return false
+  if (item.workspaceId && target.workspaceId) return item.workspaceId !== target.workspaceId
   if (item.workspacePath && target.path === item.workspacePath) return false
   return true
 }
@@ -456,6 +457,7 @@ export function matchWorkspaceFilter(item, workspaceFilter = 'all') {
   const hasPath = typeof it.hasWorkspace === 'boolean' ? it.hasWorkspace : !!path
   if (sel === WS_UNGROUPED) return !hasPath
   if (sel === WS_GONE) return hasPath && !!it.workspaceGone
+  if (sel.startsWith('workspace:')) return it.workspaceId === sel.slice(10)
   return path === sel
 }
 
@@ -464,7 +466,13 @@ export function matchWorkspaceFilter(item, workspaceFilter = 'all') {
 // 已删，删了也允许恢复（筛选结果为 0 行，用户可理解）；#29 的两个哨兵同样
 // 是非空字符串，因此保存/还原天然支持，无需额外枚举；tag 允许 ''（=全部）。
 const SAVED_VIEWS = ['all', 'active', 'archived', 'starred', 'side', 'empty', 'trash']
-const SAVED_SORTS = ['newest', 'oldest', 'title']
+export const SAVED_SORTS = ['newest', 'oldest', 'title', 'recent', 'edited']
+
+export function panelActivityTime(item, row, sort) {
+  if (sort === 'edited') return row?.lastInputAt || 0
+  if (sort === 'recent') return row?.recentAt || Math.max(row?.lastInputAt || 0, item.updatedAt || item.createdAt || 0)
+  return item.createdAt || 0
+}
 
 /**
  * 把面板当前筛选态抓成可持久化的快照（/filters/save 的 filters 载荷）。
@@ -714,8 +722,10 @@ export function sameWorkspacePath(a, b) {
 export function analyzeMoveSource(items) {
   const list = Array.isArray(items) ? items.filter((x) => x && typeof x === 'object') : []
   const countByPath = new Map()
+  const countById = new Map()
   let ungroupedCount = 0
   for (const item of list) {
+    if (item.workspaceId) countById.set(item.workspaceId, (countById.get(item.workspaceId) || 0) + 1)
     const norm = normalizeWorkspacePath(item.workspacePath)
     if (!norm) {
       ungroupedCount++
@@ -725,17 +735,19 @@ export function analyzeMoveSource(items) {
   }
   const distinctPaths = [...countByPath.keys()]
   const total = list.length
-  const blockedPath = total > 0 && ungroupedCount === 0 && distinctPaths.length === 1 ? distinctPaths[0] : null
+  const blockedPath = countById.size <= 1 && total > 0 && ungroupedCount === 0 && distinctPaths.length === 1 ? distinctPaths[0] : null
   return {
     total,
     countByPath,
+    countById,
     ungroupedCount,
     distinctPaths,
     blockedPath,
   }
 }
 
-export function isMoveDestinationBlocked(targetPath, sourceInfo) {
+export function isMoveDestinationBlocked(targetPath, sourceInfo, targetId) {
+  if (targetId && sourceInfo?.countById?.size) return sourceInfo.countById.get(targetId) === sourceInfo.total
   return !!(sourceInfo && sourceInfo.blockedPath && sameWorkspacePath(targetPath, sourceInfo.blockedPath))
 }
 

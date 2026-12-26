@@ -2,15 +2,9 @@
 // action gets its own availability flag plus a Chinese reason, so the UI can
 // disable buttons honestly and the host routes can refuse with a stable error.
 //
-// Guiding rule (revised 2026-09-06 by explicit user decision): the official
-// SessionHandle-era contract (dsh-v0.1.3-alpha.1) exposes NO delete and NO
-// relocation — but legacy implementations were never pure-public either (they
-// used the official `locate` to find the path, then acted on the filesystem
-// directly). The user chose to keep that semi-official approach in the handle
-// era: private-path operations ARE allowed, but only through the guarded
-// derivation in src/handle-era-paths.js (backend root instance field → session
-// directory structure → id ownership) plus handle-era-ops.js (writer probe,
-// backup + rollback). Any derivation failure degrades to "unavailable".
+// Prefer native deletion and its reservation when the host exposes them.
+// Older SessionHandle backends rely on handle-era-paths.js for path and
+// ownership checks, then handle-era-ops.js for the writer lock and rollback.
 //
 // Action vocabulary (canonical):
 //   readInspection        read/list/stat the stored log (read-only)
@@ -40,7 +34,12 @@ export function detectCapabilities({ persistence, workspaceRegistry }) {
   const canVerifyExistence = !!(handleApi || legacyRead
     || (persistence && typeof persistence.stat === 'function'))
   const readOk = legacyRead || handleApi
-  const workspaceInternals = !!(workspaceRegistry
+  const nativeDeletion = typeof persistence?.capabilities === 'function'
+    ? persistence.capabilities().delete && typeof persistence.reserveDeletion === 'function'
+    : undefined
+  const membership = typeof workspaceRegistry?.resolveBySession === 'function'
+    && typeof workspaceRegistry.environments?.mainDirectory === 'function'
+  const workspaceInternals = membership || !!(workspaceRegistry
     && workspaceRegistry.headers && workspaceRegistry.sessionPaths
     && typeof workspaceRegistry.replaceHeaderIndex === 'function')
 
@@ -52,7 +51,7 @@ export function detectCapabilities({ persistence, workspaceRegistry }) {
     // 否则恢复只会制造一条指向已消失日志的僵尸条目。
     restoreIndexedSession: action(canVerifyExistence, '当前 DSH 无法校验底层会话是否存在，不能安全恢复'),
     physicalPurge: action(
-      (!handleApi && legacyLocate) || (handleApi && handleEraRoot && canVerifyExistence),
+      nativeDeletion ?? ((!handleApi && legacyLocate) || (handleApi && handleEraRoot && canVerifyExistence)),
       handleApi && !handleEraRoot
         ? '无法从当前 DSH 后端确认会话存储根目录，已停止物理删除以保护数据安全'
         : '当前 DSH 版本尚未提供经过验证的安全永久删除能力；移入回收站不会释放磁盘空间',

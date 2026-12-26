@@ -183,7 +183,8 @@ const OLD = NOW - 40 * DAY
 add(userNode('n5', 3, '这是远古标记的那一轮提问。', undefined, OLD))
 add(assistantNode('n6', 3, [{ kind: 'text', text: '远古标记的回复内容在这里。' }], OLD))
 
-const chatSnapshot = { order, nodes }
+// The DSH projection exposes lookup, not a complete Map.
+const chatSnapshot = { order, nodes: { get: key => nodes.get(key) } }
 const sessionSnapshot = { running: false, hasMore: false, loadingOlder: false }
 /* Same Session, but with older history still unloaded: typing must not page it in. */
 const sessionSnapshotOlder = { running: false, hasMore: true, loadingOlder: false }
@@ -298,7 +299,7 @@ const zh = {
   'global.paragraph.more': '还有 {count} 段未显示',
   'global.file.input': '输入',
   'global.file.output': '输出',
-  'global.jumpFailed': '尚未加载',
+  'global.jumpFailed': '未能定位这条原文，请返回搜索结果重试。',
   'global.resultCount': '{count} 处命中',
   'global.question.jump': '跳到该问题',
   'open': '打开',
@@ -861,7 +862,9 @@ renderComponent('watcher-failed', watcher.Component, {
   useSession: (selector) => selector({ openState: 'error' }),
 })
 maskTree = await settle('mask', overlay.Component, { t })
-check('mask cleared when the open fails', maskTree === null, JSON.stringify(flatten(maskTree)))
+check('a failed open replaces the progress spinner with an actionable alert',
+  maskTree?.props.role === 'alert' && flatten(maskTree).join('').includes('返回搜索结果') &&
+  findNode(maskTree, 'dsh-spin') === null, JSON.stringify(flatten(maskTree)))
 
 // #endregion
 
@@ -989,15 +992,18 @@ const clearedText = flatten(panelOldTree).join('|')
 check('clearing the window exposes the old Turn', clearedText.replace(/\|/g, '').includes('远古标记的回复内容'), clearedText.slice(0, 400))
 
 /* Changed values are marked blue and only then does the reset become clickable. */
-let freshFilterTree = await settle('panel-filters', bodyRegistration.Component, panelProps)
+const restoredPanel = await settle('panel-restored', bodyRegistration.Component, panelOldProps)
+check('reopening the same session retains the search window', flatten(restoredPanel).join('').includes('远古标记的回复内容'))
+const filterProps = { ...panelProps, sessionId: 'session-fresh', ...bodyRegistration.options.inject('session-fresh') }
+let freshFilterTree = await settle('panel-filters', bodyRegistration.Component, filterProps)
 const freshToggle = findNode(freshFilterTree, 'dsh-filter-toggle')
 if (freshToggle !== null) freshToggle.props.onClick()
-freshFilterTree = await settle('panel-filters', bodyRegistration.Component, panelProps)
+freshFilterTree = await settle('panel-filters', bodyRegistration.Component, filterProps)
 const freshReset = findNode(freshFilterTree, 'dsh-filter-reset')
 check('reset is disabled while the window is untouched', freshReset !== null && freshReset.props.disabled === true, freshReset === null ? 'no reset' : String(freshReset.props.disabled))
 const freshDate = findAllInClass(freshFilterTree, 'dsh-filter-input').find((node) => node.props.type === 'date') || null
 if (freshDate !== null) freshDate.props.onChange({ target: { value: '2026-01-01' } })
-const changedFilterTree = await settle('panel-filters', bodyRegistration.Component, panelProps)
+const changedFilterTree = await settle('panel-filters', bodyRegistration.Component, filterProps)
 const changedDates = findAllInClass(changedFilterTree, 'dsh-filter-input').filter((node) => node.props.type === 'date')
 check(
   'a changed date is marked as modified',
@@ -1040,6 +1046,21 @@ check(
 )
 check('the default scope shows both sides', flatten(scopeTree).join('|').replace(/\|/g, '').includes('我已经调整了侧边栏宽度'))
 check('panel rows advertise the jump', findAll(scopeTree, 'dsh-csearch-go').length > 0)
+
+const renderFind = () => renderComponent('panel-scope', bodyRegistration.Component, scopeProps)
+const pressFind = (shiftKey = false) => {
+  findNode(renderFind(), 'dsh-csearch-input').props.onKeyDown({ key: 'Enter', shiftKey, preventDefault() {} })
+  return findAllInClass(renderFind(), 'dsh-csearch-item--picked')[0]?.key
+}
+scopeInput.props.onChange({ target: { value: '持久化 OR 回退' } })
+check('immediate Enter uses the new query, not a result of the previous edit', pressFind() === 'n2b:1')
+check('Enter moves to the next result', pressFind() === 'n4:1')
+check('Shift+Enter moves back relative to the selected row', pressFind(true) === 'n2b:1')
+scopeInput.props.onChange({ target: { value: '问题：上次 回复：回退' } })
+check('mixed field syntax can land on the matching answer', pressFind() === 'n2b:1')
+check('mixed field syntax also lists the contributing question', pressFind() === 'n3:1')
+scopeInput.props.onChange({ target: { value: '侧边栏' } })
+scopeTree = await settle('panel-scope', bodyRegistration.Component, scopeProps)
 
 const scopeChecks = findAll(scopeTree, 'dsh-csearch-scope-check')
 if (scopeChecks.length === 2) {

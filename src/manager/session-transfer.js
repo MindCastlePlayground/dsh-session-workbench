@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import { purgeSessionArtifacts } from './handle-era-ops.js'
+import { byDirectory, destinationEvents } from './compat/workspaces.js'
 
 export const SESSION_TRANSFER_FORMAT = 'dsh-session-transfer'
 export const SESSION_TRANSFER_VERSION = 1
@@ -52,10 +53,19 @@ export function validateSessionTransfer(archive) {
   if (archive.events.some((event, index) => event.seq !== index)) {
     throw transferError('DSM_TRANSFER_EVENTS_INVALID', '会话档案事件序号不连续')
   }
+  for (const { type, data } of archive.events) {
+    if (type === 'session/title' && (typeof data?.title !== 'string' || !data.title ||
+        !Array.isArray(data.messageSeqs) || !data.source?.kind)) {
+      throw transferError('DSM_TRANSFER_EVENTS_INVALID', '会话档案的标题记录不完整')
+    }
+    if (type === 'environment/change' && (typeof data?.id !== 'string' || !data.id)) {
+      throw transferError('DSM_TRANSFER_EVENTS_INVALID', '会话档案缺少有效的环境标识')
+    }
+  }
   return archive
 }
 
-export async function importSessionTransfer({ archive, workspacePath, workspaceRegistry, sessionPersistence, permissionDefaults }) {
+export async function importSessionTransfer({ archive, workspacePath, workspaceId, workspaceRegistry, sessionPersistence, permissionDefaults }) {
   validateSessionTransfer(archive)
   if (typeof workspacePath !== 'string' || !workspacePath.trim()) {
     throw transferError('DSM_TRANSFER_WORKSPACE_REQUIRED', '请选择目标工作区')
@@ -67,10 +77,10 @@ export async function importSessionTransfer({ archive, workspacePath, workspaceR
     throw transferError('DSM_TRANSFER_PERSISTENCE_UNAVAILABLE', '当前 DSH 持久化服务不支持导入会话')
   }
 
-  const target = workspaceRegistry.list().find((workspace) => workspace.path === workspacePath)
+  const target = byDirectory(workspaceRegistry, workspacePath, workspaceId)
   if (!target) throw transferError('DSM_TRANSFER_WORKSPACE_UNKNOWN', '目标目录不是当前 DSH 工作区')
-  const canonical = await realpath(target.path)
-  if (canonical !== target.path || !(await stat(canonical)).isDirectory()) {
+  const canonical = await realpath(workspacePath)
+  if (canonical !== workspacePath || !(await stat(canonical)).isDirectory()) {
     throw transferError('DSM_TRANSFER_WORKSPACE_INVALID', '工作区目录已变更，请重新选择')
   }
 
@@ -80,7 +90,14 @@ export async function importSessionTransfer({ archive, workspacePath, workspaceR
   const { version, createdAt, isSeeded } = archive.header
   const header = { id: sessionId, version, createdAt, isSeeded, cwd: canonical, delegationDepth: 0 }
 
-  const importedEvents = archive.events.slice()
+  // The old reader cannot resolve an environment. Retain its original id as
+  // opaque history only in the imported copy. Removing records would shift
+  // fork boundaries, compaction ranges and every later seq reference.
+  const importedEvents = target.defaultEnvironmentId
+    ? destinationEvents(archive.events.slice(), target.defaultEnvironmentId)
+    : archive.events.map(event => event.type === 'environment/change'
+      ? { ...event, type: 'dsh-session-workbench/imported-environment', ignorable: true }
+      : event)
   const preset = importedEvents.findLast(e => e.type === 'permission/preset')
   const sandbox = importedEvents.findLast(e => e.type === 'sandbox/mode')
   const approval = importedEvents.findLast(e => e.type === 'approval/policy')
@@ -114,11 +131,15 @@ export async function importSessionTransfer({ archive, workspacePath, workspaceR
     await handle.flush()
     await handle.close()
     handle = null
-    if (typeof workspaceRegistry.indexHeader === 'function') await workspaceRegistry.indexHeader(header)
-    else {
-      workspaceRegistry.headers?.set?.(sessionId, header)
-      workspaceRegistry.sessionPaths?.set?.(sessionId, canonical)
+    // Some backends validate payloads on cold open, after accepting append.
+    // Do this before publishing membership or adding the header to the index.
+    const reader = await sessionPersistence.open(sessionId, 'read')
+    if (reader) {
+      try { await reader.read(0, 1) } finally { await reader.close() }
     }
+    byDirectory(workspaceRegistry, canonical, target.id)
+    workspaceRegistry.headers?.set?.(sessionId, header)
+    workspaceRegistry.sessionPaths?.set?.(sessionId, canonical)
     await target.attachSession(sessionId)
     if (!target.sessionIds.includes(sessionId)) {
       throw transferError('DSM_TRANSFER_WORKSPACE_ASSIGN_FAILED', '导入完成，但会话未能加入目标工作区')
@@ -141,7 +162,7 @@ export async function importSessionTransfer({ archive, workspacePath, workspaceR
     throw error
   }
 
-  return { sessionId, workspacePath: canonical, eventCount: importedEvents.length }
+  return { sessionId, workspaceId: target.id, workspacePath: canonical, eventCount: importedEvents.length }
 }
 
 function transferError(code, message) {

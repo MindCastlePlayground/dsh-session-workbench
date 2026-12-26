@@ -7,6 +7,7 @@ import path from 'node:path'
 import {
   extractHighlightWords,
   ftsClauseWords,
+  matchingSearchClauses,
   matchesTextForField,
   parseSearchQuery,
 } from '../src/search/query-syntax.js'
@@ -46,6 +47,39 @@ test('matchesTextForField enforces positive, negative, OR, and field constraints
   assert.equal(matchesTextForField('Request timeout after 30s', q, 'paragraph'), false)
 })
 
+test('Chinese punctuation and explicit operators preserve paths and literal words', () => {
+  const parsed = parseSearchQuery('标题： “修复 搜索” AND 文件： C:\\Work\\a.ts ｜ 问题：「超时」 NOT 错误： EACCES')
+  assert.deepEqual(parsed.clauses, [
+    { positives: [
+      { field: 'title', text: '修复 搜索', phrase: true },
+      { field: 'file', text: 'c:\\work\\a.ts', phrase: false },
+    ], negatives: [] },
+    { positives: [{ field: 'question', text: '超时', phrase: true }],
+      negatives: [{ field: 'error', text: 'eacces', phrase: false }] },
+  ])
+  assert.deepEqual(parseSearchQuery("‘hello world’ AND 'another phrase' NOT skip").clauses[0], {
+    positives: [{ field: null, text: 'hello world', phrase: true }, { field: null, text: 'another phrase', phrase: true }],
+    negatives: [{ field: null, text: 'skip', phrase: false }],
+  })
+  assert.equal(parseSearchQuery('https://example.test/a C:\\Work\\a.ts foo:bar').clauses[0].positives.length, 3)
+})
+
+test('matching clauses intersect fields and apply exclusions only to their field', () => {
+  const parsed = parseSearchQuery('title:alpha q:beta -error:bad OR file:gamma')
+  const fields = { title: 'alpha', question: ['beta'], error: ['bad'], file: ['gamma'] }
+  assert.deepEqual(matchingSearchClauses(fields, parsed), [parsed.clauses[1]])
+  fields.error = ['other']
+  assert.deepEqual(matchingSearchClauses(fields, parsed), parsed.clauses)
+  fields.question = ['unrelated']
+  fields.file = []
+  assert.deepEqual(matchingSearchClauses(fields, parsed), [])
+
+  const plain = parseSearchQuery('alpha beta')
+  assert.deepEqual(matchingSearchClauses({ question: ['alpha', 'beta'] }, plain), [])
+  assert.equal(matchingSearchClauses({ question: ['alpha beta'] }, plain).length, 1)
+  assert.deepEqual(matchingSearchClauses({ error: ['alpha beta'] }, plain, { unqualifiedFields: ['question'] }), [])
+})
+
 test('host indexes edited file records, turn/end errors, tool/result errors, and supports syntax + fields checkboxes', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-search-syntax-'))
   try {
@@ -54,6 +88,7 @@ test('host indexes edited file records, turn/end errors, tool/result errors, and
       {
         header: { id: 's-edit', cwd: '/work/alpha-app', createdAt: now - 1000, title: '修复搜索索引' },
         events: [
+          { seq: 0, time: now - 950, type: 'session/title', data: { title: '修复搜索索引' } },
           { seq: 1, time: now - 900, type: 'turn/start', data: { turn: 1 } },
           { seq: 2, time: now - 850, type: 'user/message', data: { content: [{ type: 'text', text: '帮我修改搜索逻辑并修复超时' }] } },
           {
@@ -166,6 +201,23 @@ test('host indexes edited file records, turn/end errors, tool/result errors, and
     // 6. Negation syntax
     const negRes = await api.search({ query: 'ETIMEDOUT -Upstream', scope: 'all' })
     assert.equal(negRes.sessions.length, 0)
+
+    // Explicit fields override the default checkboxes for their own terms.
+    const cross = await api.search({ query: '标题： 修复 AND 问题： 超时', fields: ['error'] })
+    assert.deepEqual(cross.sessions.map(s => s.id), ['s-edit'])
+    const mixed = await api.search({ query: '查询 question:超时', fields: ['paragraph'] })
+    assert.deepEqual(mixed.sessions.map(s => s.id), ['s-edit'])
+    assert.equal(mixed.sessions[0].questions[0].textMatched, true)
+    assert.ok(mixed.sessions[0].questions[0].paragraphs.some(p => p.textMatched))
+    const split = await api.search({ query: 'title:修复 question:构建', fields: ['error'] })
+    assert.deepEqual(split.sessions, [])
+    const directed = await api.search({ query: 'title:修复 -error:EACCES ｜ error:EACCES', fields: ['question'] })
+    assert.deepEqual(new Set(directed.sessions.map(s => s.id)), new Set(['s-edit', 's-tool-err']))
+    const excluded = await api.search({ query: 'title:修复 NOT error:ETIMEDOUT', fields: ['question'] })
+    assert.deepEqual(excluded.sessions, [])
+    const noOutput = await api.search({ query: 'output:EACCES', fields: ['question'] })
+    assert.equal(noOutput.coverage.outputDisabled, true)
+    assert.deepEqual(noOutput.sessions, [])
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }

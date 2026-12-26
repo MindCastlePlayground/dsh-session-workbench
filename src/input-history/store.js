@@ -192,7 +192,7 @@ export function reconcileHistoryWithNativeDrafts(state, nativeDrafts, now = Date
         : 0
       const nextLastInputAt = (Number.isFinite(rec.lastInputAt) && rec.lastInputAt > 0)
         ? rec.lastInputAt
-        : (lastEntryTs || now)
+        : lastEntryTs
       if (!rec.hasDraft || rec.currentText !== nativeText || rec.lastInputAt !== nextLastInputAt) {
         changed = true
         nextSessions[sid] = {
@@ -416,7 +416,7 @@ export function prependQueueTextToDraft(existingText, recalledText) {
  * combining our persisted history timestamps with DSH's native `dsh.conversation.<sid>` drafts.
  * @returns {Map<string, { hasDraft: true, lastInputAt: number, text: string }>}
  */
-export function buildActiveDraftMap(state, nativeDrafts = null, now = Date.now()) {
+export function buildActiveDraftMap(state, nativeDrafts = null) {
   const out = new Map()
   const sessions = state && state.sessions ? state.sessions : {}
   const nativeMap = nativeDrafts instanceof Map ? nativeDrafts : new Map()
@@ -429,7 +429,7 @@ export function buildActiveDraftMap(state, nativeDrafts = null, now = Date.now()
       if (hasDraftText(nativeText)) {
         out.set(sid, {
           hasDraft: true,
-          lastInputAt: rec.lastInputAt || now,
+          lastInputAt: rec.lastInputAt || 0,
           text: nativeText,
         })
       }
@@ -438,7 +438,7 @@ export function buildActiveDraftMap(state, nativeDrafts = null, now = Date.now()
     if (rec.hasDraft && typeof rec.currentText === 'string' && hasDraftText(rec.currentText)) {
       out.set(sid, {
         hasDraft: true,
-        lastInputAt: rec.lastInputAt || now,
+        lastInputAt: rec.lastInputAt || 0,
         text: rec.currentText,
       })
     }
@@ -449,7 +449,7 @@ export function buildActiveDraftMap(state, nativeDrafts = null, now = Date.now()
     const rec = sessions[sid]
     out.set(sid, {
       hasDraft: true,
-      lastInputAt: (rec && rec.lastInputAt) || now,
+      lastInputAt: (rec && rec.lastInputAt) || 0,
       text,
     })
   }

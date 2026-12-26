@@ -60,9 +60,19 @@ test('all checked-in relocation patches pass structural and contract integrity c
   assert.equal(report.releases.length, RELEASES.size)
   for (const rel of report.releases) {
     assert.equal(rel.ok, true)
-    assert.equal(rel.files, 10)
+    assert.equal(rel.files, 10 + (RELEASES.get(rel.version).additionalFiles?.length ?? 0))
     assert.ok(rel.hunks > 20)
   }
+})
+
+test('0.4.0-alpha.1 retains write ownership during relocation and deletion reservations', () => {
+  const patchText = readFileSync(new URL('../patches/dsh-session-relocation-0.4.0-alpha.1.patch', import.meta.url), 'utf8')
+  const files = new Map(parseUnifiedDiff(patchText).map(file => [file.newPath, file]))
+  const additions = path => files.get(path).hunks.flatMap(hunk => hunk.addedLines).join('\n')
+  assert.match(additions('packages/session/session-persistence-jsonl/src/index.ts'), /withSessionRelocationLease/)
+  assert.match(additions('packages/session/session-persistence-jsonl/src/index.ts'), /writeOwnership\.acquire/)
+  assert.match(additions('packages/session/session-persistence-jsonl/src/deletion.ts'), /WriteLease/)
+  assert.match(additions('packages/session/session-persistence-jsonl/src/lease.ts'), /class JsonlWriteOwnership/)
 })
 
 test('0.3.0-rc.1 relocates forked agents and flushes their inbox via the session store', () => {

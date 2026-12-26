@@ -15,6 +15,19 @@ export const RELEASES = new Map([
     commit: 'bb6cdc38265d7e445b9ae6e18ff025cc918a9b87',
     patch: 'dsh-session-relocation-0.3.0-rc.1.patch',
   }],
+  ['0.3.0-rc.4', {
+    commit: '22a53e17f6b4c38096bfa655da76c46f2f9887b3',
+    patch: 'dsh-session-relocation-0.3.0-rc.4.patch',
+  }],
+  ['0.3.0-rc.5', {
+    commit: '42235f1263a2e7bd2e07617d27f498dcbb77a261',
+    patch: 'dsh-session-relocation-0.3.0-rc.5.patch',
+  }],
+  ['0.4.0-alpha.1', {
+    commit: 'e018ed8b99eca2bef24dcd5299146e4e9ab002c4',
+    patch: 'dsh-session-relocation-0.4.0-alpha.1.patch',
+    additionalFiles: ['packages/session/session-persistence-jsonl/src/deletion.ts'],
+  }],
 ])
 
 export const DEFAULT_RELEASE = '0.3.0-rc.1'

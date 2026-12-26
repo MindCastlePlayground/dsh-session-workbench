@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { activeSidechatId } from '../src/sidechat/navigation.js'
 import { createReactHarness } from './helpers/dsh-ui-harness.mjs'
 
 const reactHarness = createReactHarness()
@@ -30,6 +31,36 @@ test('tree tracks queued turns and reconnects without refreshing on streaming te
   unsubscribe()
   publish('append', 'turn/start')
   assert.equal(count, 4)
+})
+
+test('a side origin remains selectable inside a folded run without becoming a fork', () => {
+  const root = { id: 'root', ownTurns: [1, 2, 3, 4, 5, 6, 7].map(turn => ({ turn })), children: [] }
+  const sides = new Map([['root', new Map([[4, [{ id: 'side' }]]])]])
+  const layout = computeHorizontalLayout(root, new Set(), new Set(), sides)
+  assert.deepEqual(layout.items.map(item => item.kind), ['branch', 'fold', 'turn', 'fold'])
+  assert.equal(layout.items[2].seg.turn.turn, 4)
+  assert.equal(layout.groups.length, 0)
+  assert.equal(computeHorizontalLayout(root, new Set()).items.length, 2)
+})
+
+test('locating a blank side exposes only its source and ignores hidden or unrelated tabs', () => {
+  let expanded = true
+  const tab = { kind: 'sidechat', contentId: 'dsh-resource://sidechat/session/abc%201' }
+  const bar = { isExpanded: () => expanded, active: () => tab }
+  assert.equal(activeSidechatId(bar), 'abc 1')
+  expanded = false
+  assert.equal(activeSidechatId(bar), null)
+  expanded = true
+  tab.kind = 'file'
+  assert.equal(activeSidechatId(bar), null)
+
+  const root = { id: 'main', ownTurns: [1, 2, 3, 4].map(turn => ({ turn })), children: [] }
+  const blank = new Map([['main', new Map([[4, []]])]])
+  const layout = computeHorizontalLayout(root, new Set(), new Set(), blank)
+  assert.deepEqual(layout.items.map(i => i.kind), ['branch', 'fold', 'turn'])
+  assert.equal(layout.items.at(-1).seg.turn.turn, 4)
+  assert.equal(layout.items.at(-1).w, computeHorizontalLayout({ ...root, ownTurns: [{ turn: 4 }] }, new Set()).items.at(-1).w)
+  assert.equal(layout.groups.length, 0)
 })
 
 test('expanded deck stays open and only the appended turn is last', () => {

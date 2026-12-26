@@ -99,6 +99,16 @@ export function createReactHarness() {
     useCallback(fn, deps) {
       return react.useMemo(() => fn, deps)
     },
+    useSyncExternalStore(subscribe, getSnapshot) {
+      const [, setValue] = react.useState(getSnapshot)
+      react.useLayoutEffect(() => {
+        const update = () => setValue(() => getSnapshot())
+        const unsubscribe = subscribe(update)
+        update()
+        return unsubscribe
+      }, [subscribe, getSnapshot])
+      return getSnapshot()
+    },
     useEffect(fn, deps) {
       const inst = active
       const idx = inst.effectIdx++
@@ -214,6 +224,7 @@ export function createReactHarness() {
                 export const useState = (...a) => R.useState(...a)
                 export const useEffect = (...a) => R.useEffect(...a)
                 export const useLayoutEffect = (...a) => R.useLayoutEffect(...a)
+                export const useSyncExternalStore = (...a) => R.useSyncExternalStore(...a)
                 export const useRef = (...a) => R.useRef(...a)
                 export const useMemo = (...a) => R.useMemo(...a)
                 export const useCallback = (...a) => R.useCallback(...a)

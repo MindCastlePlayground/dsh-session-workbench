@@ -46,6 +46,7 @@ async function setup(t, legacy = false) {
     input(text) { editor.innerText = text; sendEvent('input') },
     select(sid) { current = sid; for (const fn of listeners) fn() },
     history: sid => client.getSessionInputHistory(sid),
+    draft: sid => client.getActiveDraftMap().get(sid),
     stored: sid => JSON.parse(data.get(INPUT_HISTORY_STORAGE_KEY) || '{}').sessions?.[sid],
   }
 }
@@ -63,6 +64,39 @@ test('workspace selection routes composer history even when the session catalog 
   input('no selected session')
   t.mock.timers.tick(1500)
   assert.equal(history('b').currentText, 'second')
+})
+
+test('draft time follows the latest input through debounce, blur and clear', async t => {
+  const { input, sendEvent, draft, stored } = await setup(t)
+  const start = Date.now()
+  const clock = t.mock.method(Date, 'now', () => start)
+  input('one')
+  assert.equal(draft('a').editing, true)
+  clock.mock.mockImplementation(() => start + 300)
+  input('one two')
+  clock.mock.mockImplementation(() => start + 1800)
+  t.mock.timers.tick(1500)
+  assert.equal(draft('a').lastInputAt, start + 300)
+  assert.equal(draft('a').text, 'one two')
+  sendEvent('focusout')
+  t.mock.timers.tick(200)
+  assert.equal(!!draft('a').editing, false)
+  assert.equal(stored('a').lastInputAt, start + 300)
+  input('')
+  assert.equal(draft('a'), undefined)
+  assert.equal(stored('a').lastInputAt, 0)
+})
+
+test('Desktop insertions handled in beforeinput update the focused draft without a second keystroke', async t => {
+  const { dom, editor, sendEvent, draft } = await setup(t)
+  dom.document.activeElement = editor
+  sendEvent('beforeinput', { inputType: 'insertText' })
+  editor.innerText = '整理发布记录'
+  t.mock.timers.tick(1)
+  assert.equal(draft('a').editing, true)
+  assert.equal(draft('a').text, '整理发布记录')
+  sendEvent('focusout')
+  assert.equal(!!draft('a').editing, false)
 })
 
 test('Enter preserves the entire pending draft before DSH clears the editor', async t => {

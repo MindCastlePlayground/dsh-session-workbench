@@ -13,7 +13,6 @@
  *   the explicit session-level disclosure in `conversation.session.header.utilities`.
  */
 
-import { openSidechat } from '../../sidechat/navigation.js'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   branchPointKey,
@@ -68,6 +67,9 @@ const BRANCH_POINTS_CSS = `
 .dsm-bp-slot{position:relative;display:inline-flex;align-items:center}
 .dsm-bp-inline{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin:8px 0 2px;padding-top:6px;border-top:.5px dashed color-mix(in srgb,var(--dsw-alias-state-success-primary,#2f8f4e) 28%,var(--dsw-alias-border-l1))}
 .dsm-bp-pill{height:calc(28px + var(--dsh-content-font-delta,0px));padding:0 9px;border-radius:var(--dsw-radius-sm,8px);box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:500;line-height:18px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dsm-bp-pill.dsm-bp-side svg:first-child,.dsm-bp-side + .dsm-bp-pop .dsm-bp-child-ico,.dsm-bp-side + .dsm-bp-tray .dsm-bp-child-ico{color:var(--dsw-alias-label-link,#4785dc)}
+.dsm-bp-inline:has(> .dsm-bp-pill:only-child){display:inline-flex;margin-inline-end:6px}
+@media (max-width:480px){.dsm-bp-pill{padding-inline:6px;gap:3px}.dsm-bp-pill .dsm-bp-caret{display:none}}
 .dsm-bp-pill svg:first-child{color:var(--dsw-alias-state-success-primary,#2f8f4e)}
 @media (hover:hover){.dsm-bp-pill:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}
 .dsm-bp-pill:active,.dsm-bp-pill[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-active,var(--dsw-alias-interactive-bg-hover));color:var(--dsw-alias-label-primary)}
@@ -77,9 +79,16 @@ const BRANCH_POINTS_CSS = `
 .dsm-bp-tray-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:1px 4px 4px;font-size:11px;color:var(--dsw-alias-label-secondary);border-bottom:.5px solid var(--dsw-alias-border-l1)}
 .dsm-bp-flash{outline:2px solid var(--dsw-alias-state-success-primary,#2f8f4e);outline-offset:2px;border-radius:10px;transition:outline-color .5s ease}
 .dsm-bp-err{font-size:11.5px;color:var(--dsw-alias-state-error-primary);padding:4px 2px}
+[data-turn-tail]:has(.dsm-bp-side){flex-wrap:wrap;height:auto;row-gap:4px}
+[data-turn-tail] > :has(.dsm-bp-side){flex-wrap:wrap;min-width:0;height:auto;row-gap:4px}
 [data-turn-tail][data-actions-reveal="hover"] > :has(.dsm-bp-pill){opacity:1 !important}
 @media (prefers-reduced-motion:reduce){.dsm-bp-pop{animation:none}.dsm-bp-hdr-btn,.dsm-bp-icon-btn,.dsm-bp-group-link,.dsm-bp-pill,.dsm-bp-caret,.dsm-bp-child,.dsm-bp-flash{transition:none}}
 `
+
+const SIDE_SVG_STR = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 12V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7l-4 3zM6 6h6M6 9h4" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/></svg>'
+function SideIcon({ size = 13 }) {
+  return <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 12V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7l-4 3zM6 6h6M6 9h4" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" strokeLinecap="round" /></svg>
+}
 
 const FORK_SVG_STR = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="5" cy="3.5" r="1.6" stroke="currentColor" stroke-width="1.4"/><circle cx="5" cy="12.5" r="1.6" stroke="currentColor" stroke-width="1.4"/><circle cx="11.5" cy="7.5" r="1.6" stroke="currentColor" stroke-width="1.4"/><path d="M5 5.1v5.8M5 8.5c0-1.6 1.5-2.6 4.9-1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>'
 const CARET_SVG_STR = '<svg class="dsm-bp-caret" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
@@ -165,6 +174,7 @@ function pointHeadingLabel(point) {
 }
 
 export function installBranchPointsIntegration(ctx, {
+  openSideTarget,
   postJSON,
   openSessionById,
   notify,
@@ -178,6 +188,8 @@ export function installBranchPointsIntegration(ctx, {
     status: 'idle',
     points: [],
     unanchored: [],
+    sidePoints: [],
+    sideUnanchored: [],
     error: null,
     reqSeq: 0,
     controller: null,
@@ -217,6 +229,8 @@ export function installBranchPointsIntegration(ctx, {
     store.status = 'idle'
     store.points = []
     store.unanchored = []
+    store.sidePoints = []
+    store.sideUnanchored = []
     store.error = null
     store.pendingRefresh = false
     store.slotKeys.clear()
@@ -248,8 +262,10 @@ export function installBranchPointsIntegration(ctx, {
     if (isSwitch) {
       store.points = []
       store.unanchored = []
+      store.sidePoints = []
+      store.sideUnanchored = []
       store.slotKeys.clear()
-    store.slotKeyCounts.clear()
+      store.slotKeyCounts.clear()
       removeAllDomAnchors()
     }
     emit()
@@ -267,6 +283,8 @@ export function installBranchPointsIntegration(ctx, {
       }
       store.points = Array.isArray(data.points) ? data.points : []
       store.unanchored = Array.isArray(data.unanchored) ? data.unanchored : []
+      store.sidePoints = Array.isArray(data.sidePoints) ? data.sidePoints : []
+      store.sideUnanchored = Array.isArray(data.sideUnanchored) ? data.sideUnanchored : []
       store.status = 'ready'
       store.error = null
       store.controller = null
@@ -309,11 +327,18 @@ export function installBranchPointsIntegration(ctx, {
     }
   }
 
-  const labelForChild = (child) => {
+  const childTitle = child => {
     if (!child) return ''
     const auth = typeof getAuthoritativeTitle === 'function' ? getAuthoritativeTitle(String(child.id)) : null
-    const title = String(child.title || auth || '').trim() || shortId(child.id) || String(child.id)
-    return child.origin === 'side' ? '侧聊 · ' + title : title
+    return String(child.title || auth || '').trim() || shortId(child.id) || String(child.id)
+  }
+
+  const labelForChild = (child, siblings) => {
+    const title = childTitle(child)
+    if (child?.origin === 'side' && siblings?.some(other => other.id !== child.id && childTitle(other) === title)) {
+      return title + ' · ' + shortId(child.id)
+    }
+    return title
   }
 
   const crossProjectLabel = (child, sourceCwd) => {
@@ -347,8 +372,12 @@ export function installBranchPointsIntegration(ctx, {
   const handleOpenChild = async (child, parentSessionId, point = null) => {
     if (!child || !child.id) return
     const targetId = String(child.id)
-    if (openSidechat(ctx, targetId, child, point?.treeTurn ? point : null)) {
+    if (child.origin === 'side') {
       store.pendingJump = null
+      const target = point?.treeTurn ? { ...point, kind: 'side-turn', words: [], seq: point.atSeq } : null
+      if (!openSideTarget?.(ctx, targetId, child, target, labelForChild(child))) {
+        notify?.('无法打开侧聊，请在「会话管理 → 侧聊」中查看归档状态', 'err')
+      }
       return
     }
     const hasAnchor = Boolean(
@@ -449,12 +478,18 @@ export function installBranchPointsIntegration(ctx, {
 
     useEffect(() => subscribe(() => setTick((n) => n + 1)), [])
 
+    const { side, aggregate } = props || {}
+    const points = side ? store.sidePoints : store.points
     const matchedPoint = useMemo(() => {
-      if (!sid || store.sessionId !== sid || !store.points.length) return null
-      return matchPointToActionSlot(store.points, props)
-    }, [sid, store.points, props])
+      if (!sid || store.sessionId !== sid) return null
+      if (aggregate) {
+        const children = points.flatMap(point => point.children.map(child => ({ ...child, sourceTurn: point.turn })))
+        return { children: children.concat(store.sideUnanchored) }
+      }
+      return points.length ? matchPointToActionSlot(points, props) : null
+    }, [sid, points, props, aggregate, store.sideUnanchored])
 
-    const pointKey = matchedPoint ? branchPointKey(matchedPoint) : ''
+    const pointKey = matchedPoint && !aggregate ? (side ? 'side:' : '') + branchPointKey(matchedPoint) : ''
 
     useEffect(() => {
       if (!sid || !pointKey) return undefined
@@ -507,25 +542,28 @@ export function installBranchPointsIntegration(ctx, {
     if (!hasVisiblePoint) return null
     const sourceCwd = typeof getSessionCwd === 'function' ? getSessionCwd(sid) : null
     const count = matchedPoint.children.length
-    const trayId = `dsm-bp-slot-${pointKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+    const kind = side ? '侧聊' : '分支'
+    const heading = aggregate ? '当前会话' : side && Number.isSafeInteger(matchedPoint.turn) ? `第 ${matchedPoint.turn} 轮` : pointHeadingLabel(matchedPoint)
+    const Icon = side ? SideIcon : ForkIcon
+    const trayId = `dsm-bp-slot-${aggregate ? "all-sides" : pointKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`
 
     return (
       <span ref={wrapRef} className="dsm-bp-slot">
         <button
           ref={btnRef}
           type="button"
-          className="dsm-bp-pill"
+          className={side ? 'dsm-bp-pill dsm-bp-side' : 'dsm-bp-pill'}
           aria-expanded={open}
           aria-controls={trayId}
-          aria-label={`${pointHeadingLabel(matchedPoint)}创建了 ${count} 个分支会话`}
-          title={`${pointHeadingLabel(matchedPoint)}的 ${count} 个分支`}
+          aria-label={side ? `${heading}的 ${count} 个侧聊` : `${heading}创建了 ${count} 个分支会话`}
+          title={`${heading}的 ${count} 个${kind}`}
           onClick={(e) => {
             e.stopPropagation()
             setOpen((v) => !v)
           }}
         >
-          <ForkIcon size={12} />
-          <span>{count} 分支</span>
+          <Icon size={12} />
+          <span>{count} {kind}</span>
           <CaretIcon open={open} />
         </button>
         {open && (
@@ -534,17 +572,17 @@ export function installBranchPointsIntegration(ctx, {
             id={trayId}
             className="dsm-bp-pop"
             role="region"
-            aria-label={`${pointHeadingLabel(matchedPoint)}的分支会话`}
+            aria-label={`${heading}的${kind}会话`}
             style={popStyle || undefined}
           >
             <div className="dsm-bp-tray-head">
-              <span>{pointHeadingLabel(matchedPoint)} · {count} 个分支</span>
+              <span>{heading} · {count} 个{kind}</span>
             </div>
             <div className="dsm-bp-list">
               {matchedPoint.children.map((child) => {
                 const ws = crossProjectLabel(child, sourceCwd)
-                const rel = relationLabel(child)
-                const title = labelForChild(child)
+                const rel = aggregate && child.sourceTurn ? `第 ${child.sourceTurn} 轮` : relationLabel(child)
+                const title = labelForChild(child, matchedPoint.children)
                 return (
                   <button
                     key={String(child.id)}
@@ -556,7 +594,7 @@ export function installBranchPointsIntegration(ctx, {
                       handleOpenChild(child, sid, matchedPoint)
                     }}
                   >
-                    <span className="dsm-bp-child-ico"><ForkIcon size={12} /></span>
+                    <span className="dsm-bp-child-ico"><Icon size={12} /></span>
                     <span className="dsm-bp-child-title">{title}</span>
                     {rel && <span className="dsm-bp-child-rel">{rel}</span>}
                     {ws && <span className="dsm-bp-child-ws" title={child.cwd}>{ws}</span>}
@@ -627,20 +665,18 @@ export function installBranchPointsIntegration(ctx, {
       try {
         const sessionsSvc = ctx.get('sessions')
         if (sessionsSvc && sessionsSvc.list && typeof sessionsSvc.list.subscribe === 'function') {
-          const readCount = () => {
-            try {
-              const snap = typeof sessionsSvc.list.getSnapshot === 'function' ? sessionsSvc.list.getSnapshot() : null
-              const items = snap && Array.isArray(snap.items) ? snap.items : null
-              return items ? items.length : -1
-            } catch (err) {
-              return -1
-            }
+          const signature = () => {
+            const snap = sessionsSvc.list.getSnapshot?.()
+            const ids = snap?.projectionsBySession?.[sid]?.values?.sideConversations ?? []
+            const rows = snap?.byId
+            if (!rows) return String(snap?.items?.length ?? -1)
+            return JSON.stringify([Object.keys(rows).length, ids.map(id => [id, rows[id]?.title, rows[id]?.running])])
           }
-          let prevCount = readCount()
+          let previous = signature()
           const off = sessionsSvc.list.subscribe(() => {
-            const count = readCount()
-            if (prevCount >= 0 && count !== prevCount) scheduleRefresh()
-            if (count >= 0) prevCount = count
+            const next = signature()
+            if (next !== previous) scheduleRefresh()
+            previous = next
           })
           if (typeof off === 'function') unsubs.push(off)
         }
@@ -729,6 +765,15 @@ export function installBranchPointsIntegration(ctx, {
       [activeData.points, activeData.unanchored, order, nodes, slotKeysSig],
     )
 
+    const inlineItems = useMemo(() => {
+      if (store.sessionId !== sid || !store.sidePoints.length) return partitioned.domAnchored
+      const sideKeys = new Set([...store.slotKeys].filter(key => key.startsWith('side:')).map(key => key.slice(5)))
+      const side = partitionBranchPoints({ points: store.sidePoints, unanchored: [] }, order, nodes, sideKeys)
+      return partitioned.domAnchored.concat(side.domAnchored.map(item => ({
+        ...item, side: true, pointKey: 'side:' + item.pointKey,
+      })))
+    }, [sid, partitioned, store.sidePoints, order, nodes, slotKeysSig])
+
     // Scoped DOM sync for exact `domAnchored` points (fallback when official
     // assistant-actions slot did not render that point).
     useEffect(() => {
@@ -738,10 +783,12 @@ export function installBranchPointsIntegration(ctx, {
       let obs = null
 
       const renderInlineDisclosure = (container, item) => {
-        const { point, pointKey } = item
+        const { point, pointKey, side } = item
+        const kind = side ? '侧聊' : '分支'
+        const icon = side ? SIDE_SVG_STR : FORK_SVG_STR
         const kids = Array.isArray(point.children) ? point.children : []
         const isOpen = openInlineKeysRef.current.has(pointKey)
-        const sig = `${pointKey}|${isOpen ? 1 : 0}|${kids.map((c) => `${c.id}:${c.relation || ''}:${labelForChild(c)}:${c.cwd || ''}`).join(';')}`
+        const sig = `${pointKey}|${isOpen ? 1 : 0}|${kids.map((c) => `${c.id}:${c.relation || ''}:${labelForChild(c, kids)}:${c.cwd || ''}`).join(';')}`
         if (container.dataset.dsmBpSig === sig) return
         container.dataset.dsmBpSig = sig
         container.textContent = ''
@@ -749,11 +796,11 @@ export function installBranchPointsIntegration(ctx, {
         const trayId = `dsm-bp-dom-${pointKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`
         const btn = document.createElement('button')
         btn.type = 'button'
-        btn.className = 'dsm-bp-pill'
+        btn.className = side ? 'dsm-bp-pill dsm-bp-side' : 'dsm-bp-pill'
         btn.setAttribute('aria-expanded', String(isOpen))
         btn.setAttribute('aria-controls', trayId)
-        btn.setAttribute('aria-label', `${pointHeadingLabel(point)}创建了 ${kids.length} 个分支会话`)
-        btn.innerHTML = `${FORK_SVG_STR}<span>${kids.length} 个分支</span>${CARET_SVG_STR}`
+        btn.setAttribute('aria-label', side ? `${pointHeadingLabel(point)}的 ${kids.length} 个侧聊` : `${pointHeadingLabel(point)}创建了 ${kids.length} 个分支会话`)
+        btn.innerHTML = `${icon}<span>${kids.length} 个${kind}</span>${CARET_SVG_STR}`
         btn.addEventListener('click', (e) => {
           e.stopPropagation()
           if (openInlineKeysRef.current.has(pointKey)) openInlineKeysRef.current.delete(pointKey)
@@ -767,7 +814,7 @@ export function installBranchPointsIntegration(ctx, {
           tray.id = trayId
           tray.className = 'dsm-bp-tray'
           tray.setAttribute('role', 'region')
-          tray.setAttribute('aria-label', `${pointHeadingLabel(point)}的分支会话`)
+          tray.setAttribute('aria-label', `${pointHeadingLabel(point)}的${kind}会话`)
           tray.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
               e.stopPropagation()
@@ -778,7 +825,7 @@ export function installBranchPointsIntegration(ctx, {
           })
           const head = document.createElement('div')
           head.className = 'dsm-bp-tray-head'
-          head.textContent = `${pointHeadingLabel(point)} · 全部 ${kids.length} 个分支`
+          head.textContent = `${pointHeadingLabel(point)} · 全部 ${kids.length} 个${kind}`
           tray.appendChild(head)
 
           const list = document.createElement('div')
@@ -787,13 +834,13 @@ export function installBranchPointsIntegration(ctx, {
             const rowBtn = document.createElement('button')
             rowBtn.type = 'button'
             rowBtn.className = 'dsm-bp-child'
-            const title = labelForChild(child)
+            const title = labelForChild(child, kids)
             const rel = relationLabel(child)
             const ws = crossProjectLabel(child, sourceCwd)
             rowBtn.title = child.cwd ? `${title} · ${child.cwd}` : title
             const ico = document.createElement('span')
             ico.className = 'dsm-bp-child-ico'
-            ico.innerHTML = FORK_SVG_STR
+            ico.innerHTML = icon
             rowBtn.appendChild(ico)
             const nameEl = document.createElement('span')
             nameEl.className = 'dsm-bp-child-title'
@@ -832,7 +879,7 @@ export function installBranchPointsIntegration(ctx, {
 
       const syncDom = () => {
         const expected = new Map()
-        for (const item of partitioned.domAnchored) expected.set(item.pointKey, item)
+        for (const item of inlineItems) expected.set(item.pointKey, item)
 
         // Remove stale anchors first.
         document.querySelectorAll('[data-dsm-branch-anchor]').forEach((el) => {
@@ -872,7 +919,7 @@ export function installBranchPointsIntegration(ctx, {
 
       let obsTarget = null
       const ensureObserver = () => {
-        if (typeof MutationObserver !== 'function' || partitioned.domAnchored.length === 0) return
+        if (typeof MutationObserver !== 'function' || inlineItems.length === 0) return
         const nextScope = findConversationScope(order) || (typeof document !== 'undefined' ? document.body : null)
         if (!nextScope || nextScope === obsTarget) return
         if (obs) {
@@ -897,7 +944,7 @@ export function installBranchPointsIntegration(ctx, {
         }
         removeAllDomAnchors()
       }
-    }, [sid, partitioned.domAnchored, order])
+    }, [sid, inlineItems, order])
 
     const totalBranchChildren =
       activeData.points.reduce((sum, p) => sum + ((p && Array.isArray(p.children) ? p.children.length : 0)), 0) +
@@ -1207,6 +1254,15 @@ export function installBranchPointsIntegration(ctx, {
       ),
     'dsm: branch-points assistant-actions seat',
   )
+  for (const [name, id, order, aggregate] of [
+    ['conversation.session.header.utilities', 'dsm-side-points-header', 26, true],
+    ['conversation.chat.assistant-actions', 'dsm-side-points-inline', 61, false],
+  ]) {
+    ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register(
+      { name, id, order },
+      props => <AssistantActionsBranchSeat {...props} side aggregate={aggregate} />,
+    )), id)
+  }
   return {
     openBranch: (node, turn) => handleOpenChild(node, null, turn ? {
       turn: turn.rawTurn ?? turn.turn,

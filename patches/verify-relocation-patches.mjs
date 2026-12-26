@@ -99,10 +99,11 @@ export function verifyPatchIntegrity({
   rootDir = resolve(patchesDir, '..'),
 } = {}) {
   const issues = []
-  const allowedFiles = new Set(PATCHED_FILES)
   const releases = []
 
   for (const [version, entry] of RELEASES) {
+    const expectedFiles = [...PATCHED_FILES, ...(entry.additionalFiles ?? [])]
+    const allowedFiles = new Set(expectedFiles)
     const patchPath = join(patchesDir, entry.patch)
     if (!existsSync(patchPath)) {
       issues.push(`Missing patch file for ${version}: ${entry.patch}`)
@@ -129,7 +130,7 @@ export function verifyPatchIntegrity({
       }
     }
 
-    for (const expectedFile of PATCHED_FILES) {
+    for (const expectedFile of expectedFiles) {
       if (!byFile.has(expectedFile)) {
         issues.push(`${entry.patch}: missing expected patched file "${expectedFile}"`)
       }

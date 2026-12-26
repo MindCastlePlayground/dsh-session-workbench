@@ -1628,11 +1628,11 @@ export function installHeaderActionsIntegration(ctx, {
         if (!mountedRef.current) return
         const items = (ws && Array.isArray(ws.items)) ? ws.items : []
         const cur = ((sess && Array.isArray(sess.items)) ? sess.items : []).find((x) => x && String(x.sessionId) === sid)
-        const curPath = (cur && cur.workspacePath)
+        const curPath = cur?.hasWorkspace === false ? null : (cur && cur.workspacePath)
           || (typeof getSessionCwd === 'function' ? getSessionCwd(sid) : null)
           || summary?.cwd
           || null
-        setMoveState({ loading: false, items, curPath, error: null })
+        setMoveState({ loading: false, items, curPath, currentId: cur?.workspaceId, error: null })
       } catch (err) {
         if (mountedRef.current) {
           setMoveState({ loading: false, items: [], curPath: null, error: String((err && err.message) || err) || copy.moveLoadFailed })
@@ -1642,13 +1642,13 @@ export function installHeaderActionsIntegration(ctx, {
 
     const handleSelectWorkspace = async (w) => {
       if (!w || moveBusy) return
-      const isCur = Boolean(moveState.curPath && sameWorkspacePath(w.path, moveState.curPath))
+      const isCur = moveState.currentId ? moveState.currentId === w.workspaceId : Boolean(moveState.curPath && sameWorkspacePath(w.path, moveState.curPath))
       if (isCur) return
       closePopover()
       setMoveBusy(true)
       try {
         const targetLabel = w.title || pathTail(w.path) || w.workspaceId || ''
-        await moveSession({ sessionId: sid, targetPath: w.path, targetLabel })
+        await moveSession({ sessionId: sid, targetPath: w.path, targetWorkspaceId: w.workspaceId, targetLabel })
       } finally {
         if (mountedRef.current) setMoveBusy(false)
       }
@@ -2328,7 +2328,7 @@ export function installHeaderActionsIntegration(ctx, {
             <div className="dsm-hdr-pop-note">{copy.moveEmpty}</div>
           ) : (
             moveState.items.map((w) => {
-              const isCur = Boolean(moveState.curPath && sameWorkspacePath(w.path, moveState.curPath))
+              const isCur = moveState.currentId ? moveState.currentId === w.workspaceId : Boolean(moveState.curPath && sameWorkspacePath(w.path, moveState.curPath))
               const name = w.title || pathTail(w.path) || w.workspaceId
               return (
                 <button

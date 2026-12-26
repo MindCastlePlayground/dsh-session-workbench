@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSessionTransfer, importSessionTransfer, validateSessionTransfer } from '../src/manager/session-transfer.js'
@@ -159,4 +159,118 @@ test('unsupported and malformed transfer archives fail closed', () => {
     code: 'DSM_TRANSFER_FORMAT_UNSUPPORTED',
   })
   assert.throws(() => createSessionTransfer({ id: 'x' }, [null]), { code: 'DSM_TRANSFER_EVENTS_INVALID' })
+})
+
+test('0.4 import selects workspace ID and appends one environment change without shifting inherited events', async t => {
+  const path = await realpath(await mkdtemp(join(tmpdir(), 'dsm-transfer-env-')))
+  t.after(() => rm(path, { recursive: true, force: true }))
+  const events = [
+    { seq: 0, time: 1, type: 'environment/change', data: { id: 'source-env' } },
+    { seq: 1, time: 2, type: 'session/end-seed', data: { inherited: true } },
+    { seq: 2, time: 3, type: 'user/message', data: { text: 'continue' }, sourceEventSeqs: [0] },
+  ]
+  const archive = createSessionTransfer({ version: 4, id: 'source', createdAt: 1, isSeeded: true }, events, 1)
+  const workspaces = ['a', 'b'].map(id => ({
+    id, defaultEnvironmentId: 'env-' + id, sessionIds: [],
+    async attachSession(sid) { this.sessionIds.push(sid) },
+  }))
+  const registry = {
+    list: () => workspaces, get: id => workspaces.find(w => w.id === id),
+    environments: { mainDirectory: () => path },
+  }
+  const stored = new Map()
+  let createOptions
+  const persistence = {
+    async create(header, options) {
+      createOptions = options
+      const record = { header, events: [] }
+      stored.set(header.id, record)
+      return { async append(batch) { record.events.push(...batch) }, async flush() {}, async close() {} }
+    },
+    async open() { return { async read() { return [] }, async close() {} } },
+    async stat(id) { return stored.get(id) },
+  }
+  await assert.rejects(importSessionTransfer({ archive, workspacePath: path, workspaceRegistry: registry, sessionPersistence: persistence }), {
+    code: 'DSM_WORKSPACE_AMBIGUOUS',
+  })
+  assert.equal(stored.size, 0)
+  const result = await importSessionTransfer({ archive, workspacePath: path, workspaceId: 'b', workspaceRegistry: registry, sessionPersistence: persistence })
+  const imported = stored.get(result.sessionId).events
+  assert.deepEqual(createOptions, { inheritedEventCount: 1 })
+  assert.deepEqual(imported.slice(0, 3), events)
+  assert.equal(imported.length, 4)
+  assert.deepEqual(imported[3], { seq: 3, time: imported[3].time, type: 'environment/change', data: { id: 'env-b' } })
+  assert.deepEqual(workspaces.map(w => w.sessionIds), [[], [result.sessionId]])
+  assert.equal(validateSessionTransfer({ ...archive, events: imported }).inheritedEventCount, 1)
+  assert.equal(archive.events.length, 3)
+})
+
+test('0.3 import preserves environment history as ignorable records and keeps the seed boundary', async t => {
+  const path = await realpath(await mkdtemp(join(tmpdir(), 'dsm-transfer-legacy-')))
+  t.after(() => rm(path, { recursive: true, force: true }))
+  const events = [
+    { seq: 0, time: 1, type: 'environment/change', data: { id: 'foreign' } },
+    { seq: 1, time: 2, type: 'session/end-seed', data: { inherited: true } },
+    { seq: 2, time: 3, type: 'user/message', data: {}, sourceEventSeqs: [0] },
+  ]
+  const archive = createSessionTransfer({ version: 4, id: 'source', createdAt: 1, isSeeded: true }, events, 1)
+  const workspace = { id: 'legacy', path, sessionIds: [], async attachSession(id) { this.sessionIds.push(id) } }
+  let imported
+  let options
+  const persistence = {
+    async create(_header, opts) {
+      options = opts
+      return { async append(batch) { imported = batch }, async flush() {}, async close() {} }
+    },
+    async open() { return { async read() { return [] }, async close() {} } },
+    async stat() {},
+  }
+  await importSessionTransfer({ archive, workspacePath: path, workspaceRegistry: { list: () => [workspace] }, sessionPersistence: persistence })
+  assert.deepEqual(options, { inheritedEventCount: 1 })
+  assert.deepEqual(imported, [
+    { ...events[0], type: 'dsh-session-workbench/imported-environment', ignorable: true },
+    events[1], events[2],
+  ])
+  assert.equal(events[0].type, 'environment/change')
+  assert.equal(validateSessionTransfer({ ...archive, events: imported }).inheritedEventCount, 1)
+})
+
+test('failed cold-open or membership publication deletes the newly created session', async t => {
+  const path = await realpath(await mkdtemp(join(tmpdir(), 'dsm-transfer-rollback-')))
+  t.after(() => rm(path, { recursive: true, force: true }))
+  const archive = createSessionTransfer({ version: 4, id: 'source', createdAt: 1, isSeeded: false }, [
+    { seq: 0, time: 1, type: 'user/message', data: {} },
+  ])
+  for (const failure of ['read', 'attach']) {
+    const stored = new Map()
+    const calls = []
+    const workspace = {
+      id: 'w', defaultEnvironmentId: 'env', sessionIds: [],
+      async attachSession(id) { this.sessionIds.push(id); if (failure === 'attach') throw new Error('attach failed') },
+      async detachSession(id) { this.sessionIds = this.sessionIds.filter(x => x !== id) },
+    }
+    const registry = {
+      list: () => [workspace], get: () => workspace,
+      environments: { mainDirectory: () => path }, headers: new Map(), sessionPaths: new Map(),
+    }
+    const persistence = {
+      capabilities: () => ({ delete: true }),
+      async create(header) {
+        stored.set(header.id, { header })
+        return { async append() {}, async flush() {}, async close() {} }
+      },
+      async open() { return { async read() { if (failure === 'read') throw new Error('read failed'); return [] }, async close() { calls.push('close-reader') } } },
+      async stat(id) { return stored.get(id) },
+      async reserveDeletion(id) {
+        calls.push('reserve')
+        return { async delete() { calls.push('delete'); stored.delete(id) }, async release() { calls.push('release') } }
+      },
+    }
+    await assert.rejects(importSessionTransfer({ archive, workspacePath: path, workspaceRegistry: registry, sessionPersistence: persistence }), new RegExp(failure + ' failed'))
+    assert.deepEqual(calls, ['close-reader', 'reserve', 'delete', 'release'])
+    assert.equal(stored.size, 0)
+    assert.deepEqual(workspace.sessionIds, [])
+    assert.equal(registry.headers.size, 0)
+    assert.equal(registry.sessionPaths.size, 0)
+  }
 })

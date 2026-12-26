@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { classifyLineage, collectFamilyBranchPoints } from '../src/manager/lineage.js'
+import { getSideUsage, updateSideUsage } from '../src/sidechat/visibility.js'
+import { createSideReader } from '../src/sidechat/reader.js'
+import { classifyLineage, collectFamilyBranchPoints, groupSidePoints } from '../src/manager/lineage.js'
 import { buildForkFamilyTree } from '../src/manager/fork-family-tree.js'
 import { createActiveSessionTracker } from '../src/manager/active-session.js'
 import { projectActivity } from '../src/workspace-status/activity.js'
@@ -18,20 +20,79 @@ function turn(number) {
   ]
 }
 
-test('side children retain their source in the branch point and the family tree without counting inherited turns', () => {
+test('side chats keep their source without entering fork counts or the family tree', () => {
   const parent = { id: 'main', events: turn(1) }
   const child = { id: 's', origin: 'side', parentSession: 'main', inheritedEventCount: 4, events: [...turn(1), ...turn(2)] }
   assert.equal(classifyLineage(child).origin, 'side')
   const family = [parent, child]
-  const point = collectFamilyBranchPoints('main', family, parent.events).points[0]
-  assert.equal(point.children[0].origin, 'side')
-  assert.equal(point.children[0].parentSession, 'main')
+  assert.deepEqual(collectFamilyBranchPoints('main', family, parent.events), { points: [], unanchored: [] })
   const { root, stats } = buildForkFamilyTree(family, 'main')
-  assert.equal(stats.totalTurns, 2)
-  assert.equal(root.children[0].origin, 'side')
-  assert.equal(root.children[0].parentSession, 'main')
-  assert.equal(root.children[0].forkTurn, 1)
-  assert.deepEqual(root.children[0].ownTurns.map(t => t.turn), [2])
+  assert.equal(stats.totalTurns, 1)
+  assert.equal(stats.sessionCount, 1)
+  assert.equal(stats.branchPointCount, 0)
+  assert.deepEqual(root.children, [])
+  const branch = { ...child, id: 'b', origin: undefined }
+  assert.deepEqual(buildForkFamilyTree([...family, branch], 'main').root.children.map(x => x.id), ['b'])
+  assert.deepEqual(collectFamilyBranchPoints('main', [...family, branch], parent.events).points[0].children.map(x => x.id), ['b'])
+})
+
+test('side button groups one turn across a streaming cut and later metadata', () => {
+  const events = [...turn(1), { seq: 4, type: 'session/title' }]
+  const grouped = groupSidePoints(events, [2, 4, 5, 15].map(cut => ({ cut, child: { id: String(cut) } })))
+  assert.equal(grouped.points.length, 1)
+  assert.equal(grouped.points[0].turn, 1)
+  assert.equal(grouped.points[0].messageId, 'm1')
+  assert.deepEqual(grouped.points[0].children.map(x => x.id), ['2', '4', '5'])
+  assert.deepEqual(grouped.unanchored, [{ id: '15' }])
+})
+
+test('empty side reads only its own suffix, refreshes on first use and preserves unknown state', async () => {
+  let closes = 0
+  let live = null
+  const own = [{ type: 'session/end-seed', data: { inherited: true } }, { type: 'session/title' }, { type: 'model/change' }, { type: 'turn/end' }]
+  const reader = createSideReader({
+    get: () => ({ get: () => live }),
+    sessionPersistence: { open: async () => ({
+      inheritedEventCount: 4,
+      read(offset) { assert.equal(offset, 4); return { events: own } },
+      close() { closes++ },
+    }) },
+  })
+  const entry = { revision: 'r1' }
+  assert.deepEqual(await reader('s', entry), { used: false, cut: 4 })
+  assert.equal((await reader('s', entry)).used, false)
+  assert.equal(closes, 1)
+  live = { snapshotEvents: () => [...turn(1), ...own], inheritedEventCount: 4 }
+  assert.equal((await reader('s', entry)).used, false)
+  own.push({ type: 'agent/inbox/spliced', data: { inserted: [{ source: { kind: 'user' } }] } })
+  assert.equal((await reader('s', entry)).used, true)
+  live.inheritedEventCount = 3
+  assert.equal(await reader('s', entry), null)
+  live.inheritedEventCount = undefined
+  assert.equal(await reader('s', entry), null)
+  live = null
+  assert.equal((await reader('s', { revision: 'r2' })).used, true)
+  assert.equal(closes, 2)
+})
+
+test('unused sides do not inherit a message row or failure from the main chat', () => {
+  const rows = { p: { id: 'p' }, s: { id: 's', origin: 'side', parentId: 'p' } }
+  const ids = []
+  const opts = { projections: { p: { values: { sideConversations: ids } } } }
+  const project = () => projectActivity([], rows, new Map([['s', { completionFailed: true }]]), [], null, opts)
+  assert.equal(project().rows.length, 1)
+  updateSideUsage(new Map([['s', { origin: 'side', empty: false }]]))
+  opts.sideUsage = getSideUsage()
+  assert.equal(project().rows.length, 2, 'an older side may have no first-use record on the parent')
+  updateSideUsage(new Map([['s', { origin: 'side', empty: true }]]))
+  opts.sideUsage = getSideUsage()
+  const old = opts.projections
+  delete opts.projections
+  assert.equal(project().rows.length, 1, 'cold source without its official projection')
+  opts.projections = old
+  ids.push('s')
+  assert.equal(project().rows.length, 2, 'first use takes effect without waiting for the next poll')
+  updateSideUsage(new Map())
 })
 
 test('quote picker excludes inherited and non-message events and paginates without repeats', () => {

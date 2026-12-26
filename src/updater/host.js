@@ -504,7 +504,8 @@ export function createUpdaterController(ctx, options = {}) {
         || (sessionsSvc && typeof sessionsSvc.create === 'function' && ((o) => sessionsSvc.create(o)))
         || null
       if (createFn) {
-        const created = await createFn({ cwd: defaultCwd })
+        const created = await createFn(wsList?.[0]?.defaultEnvironmentId && typeof sessionController?.create === 'function'
+          ? { workspaceId: wsList[0].id } : { cwd: defaultCwd })
         const newSid = created?.sessionId || created?.id || created?.session?.id || created?.header?.id
         if (newSid) {
           const sent = await dispatchToSession(newSid, 'new-session')

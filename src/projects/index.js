@@ -2,7 +2,8 @@ import { requestApproval } from './approval.js'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, relative, sep } from 'node:path'
 import { actionGroup, failure, MESSAGE, PROJECT_ID, SESSION_ID } from '../tools.js'
-import { assertSession, findSession, relay, scopeDirectory, senderProject } from './sessions.js'
+import { assertSession, findSession, projectScope, relay, scopeDirectory, senderProject } from './sessions.js'
+import { mainDirectory, sessionWorkspace } from '../manager/compat/workspaces.js'
 import { createPreparedWorkspace, defaultWorkspace, prepareWorkspace, projectView, resolveProject } from './workspaces.js'
 import { createHotRelocation } from './hot-relocation.js'
 
@@ -30,9 +31,9 @@ export function applyProjects(ctx, moves) {
       const defaultChat = await defaultWorkspace(ctx, signal)
       const projects = ctx.workspaceRegistry.list()
       return {
-        current_project_id: projects.find(project => project.path === caller.cwd)?.id ?? null,
-        default_chat: defaultChat ? projectView(defaultChat) : null,
-        projects: projects.map(projectView),
+        current_project_id: sessionWorkspace(ctx.workspaceRegistry, caller.id, caller.cwd)?.id ?? null,
+        default_chat: defaultChat ? projectView(defaultChat, ctx.workspaceRegistry) : null,
+        projects: projects.map(project => projectView(project, ctx.workspaceRegistry)),
       }
     })
 
@@ -89,8 +90,9 @@ export function applyProjects(ctx, moves) {
         const found = await ctx.sessionController.resolveAgent(sessionId)
         signal.throwIfAborted()
         if ('error' in found) throw found.error
-        assertSession(sessionId, found.agent.session.header, project.path)
-        const input = relay(caller.id, message, senderProject(ctx, caller, project.path))
+        const scope = projectScope(ctx.workspaceRegistry, project)
+        assertSession(sessionId, found.agent.session.header, scope)
+        const input = relay(caller.id, message, senderProject(ctx, caller, scope))
         found.agent.followup(input)
         return { ...result, state: 'queued', message_id: input.id }
       } catch (error) {
@@ -104,26 +106,27 @@ export function applyProjects(ctx, moves) {
     { session_id: SESSION_ID, target_project_id: PROJECT_ID, source_project_id: PROJECT_ID, stop_running: { type: 'boolean' } },
     ['session_id', 'target_project_id'],
     async ({ session_id: sessionId, target_project_id: id, source_project_id: source, stop_running: stopRunning }, caller, signal, runtime) => {
-      const directory = await scopeDirectory(ctx, caller, source, signal)
-      await findSession(ctx, sessionId, directory, signal)
+      const scope = await scopeDirectory(ctx, caller, source, signal)
+      const { cwd: directory } = await findSession(ctx, sessionId, scope, signal)
       const target = await mutate(() => resolveProject(ctx, id, signal, true), signal)
+      const targetPath = mainDirectory(ctx.workspaceRegistry, target)
+      const sourceProject = sessionWorkspace(ctx.workspaceRegistry, sessionId, directory)
       signal.throwIfAborted()
-      if (sessionId === caller.id && target.path !== directory) {
+      if (sessionId === caller.id && (targetPath !== directory || (scope.registry && sourceProject?.id !== target.id))) {
         const { agent, callId } = runtime
         if (typeof runtime.concludeTurn !== 'function' || !hot.supports(agent)) {
           throw failure('HOT_MOVE_UNAVAILABLE', 'This Web runtime does not support current-session relocation.')
         }
         const current = hot.inProgress(sessionId, target.id)
         if (current) return current
-        const sourceProject = ctx.workspaceRegistry.list().find(project => project.path === directory)
         const mode = ctx.get?.('sandboxPolicy')?.resolve({ session: agent.session })?.mode
         if (mode !== 'danger-full-access') {
           const allowed = await requestApproval(ctx, agent, {
             toolName: 'workbench_project', callId, signal,
             reason: 'Change the current session working directory',
             displayReason: {
-              en: `Move this session from ${sourceProject?.title ?? directory} to ${target.title} (${target.path})`,
-              'zh-CN': `将当前会话从「${sourceProject?.title ?? directory}」移到「${target.title}」（${target.path}）`,
+              en: `Move this session from ${sourceProject?.title ?? directory} to ${target.title} (${targetPath})`,
+              'zh-CN': `将当前会话从「${sourceProject?.title ?? directory}」移到「${target.title}」（${targetPath}）`,
             },
           })
           if (!allowed) throw failure('APPROVAL_DENIED', 'The project change was not approved.')
@@ -131,7 +134,7 @@ export function applyProjects(ctx, moves) {
         signal.throwIfAborted()
         return hot.schedule({ agent, callId, directory, sourceProject, target, runtime, signal })
       }
-      const result = await moves.moveSession(sessionId, target, { expectedCwd: directory, stopRunning, callerId: caller.id })
+      const result = await moves.moveSession(sessionId, target, { expectedCwd: directory, sourceProjectId: sourceProject?.id ?? null, stopRunning, callerId: caller.id })
       return {
         session_id: sessionId, project_id: target.id,
         state: result.already ? 'already' : 'moved',
@@ -148,7 +151,7 @@ export function applyProjects(ctx, moves) {
       if (current?.project_id === target.id && (current.state !== 'moved' || target.sessionIds.includes(sessionId))) return current
       const pending = await moves.pendingMove(sessionId)
       const state = target.sessionIds.includes(sessionId) ? 'moved'
-        : pending?.targetPath === target.path ? 'historical_pending' : 'not_moved'
+        : pending && pending.targetPath === mainDirectory(ctx.workspaceRegistry, target) ? 'historical_pending' : 'not_moved'
       return { session_id: sessionId, project_id: target.id, state }
     })
   group.install()

@@ -218,7 +218,10 @@ export function applyCoordination(ctx) {
         const header = await findSession(ctx, parent, directory, signal)
         if (header.origin === 'side') throw failure('SESSION_SCOPE', 'Select a main session as the side conversation parent.')
       }
-      const records = await ctx.sessionQuery.filterSessions([{ kind: 'cwd', values: [directory] }], signal)
+      const filter = directory.project
+        ? { kind: 'id', values: [...directory.project.sessionIds] }
+        : { kind: 'cwd', values: [directory.cwd ?? directory] }
+      const records = filter.values.length ? await ctx.sessionQuery.filterSessions([filter], signal) : []
       signal.throwIfAborted()
       const eligible = records.filter(({ header }) => header.id !== caller.id && matchesDirectory(header, directory) && !archived(ctx, header.id)
         && (parent === undefined || (header.origin === 'side' && header.parentSession === parent)))
@@ -261,13 +264,14 @@ export function applyCoordination(ctx) {
       const selection = await sideModel(ctx, provider, model)
       signal.throwIfAborted()
       const { sessionId: id } = await sidechat.fork({ sessionId: caller.id, ...(titlePrefix !== undefined && { titlePrefix }) })
+      const scope = await scopeDirectory(ctx, caller, undefined, signal)
       if (selection) {
         const found = await ctx.sessionController.resolveAgent(id)
         if ('error' in found) throw found.error
-        assertSession(id, found.agent.session.header, caller.cwd)
+        assertSession(id, found.agent.session.header, scope)
         found.agent.model.select(selection)
       }
-      const receipt = message === undefined ? {} : await deliver(ctx, caller, id, message, caller.cwd, signal)
+      const receipt = message === undefined ? {} : await deliver(ctx, caller, id, message, scope, signal)
       return { session_id: id, origin: 'side', parent_session_id: caller.id, ...receipt }
     })
 

@@ -21,6 +21,7 @@ import { cp, link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { rewriteFrame0CwdInMemory, scanZstdFrames } from './zstd-frame.js'
+import { destinationEvents } from './compat/workspaces.js'
 import { deriveSessionDir, encodeSegmentFor, generationVersionOf, locateSessionArtifacts } from './handle-era-paths.js'
 
 const MOVE_BATCH = 400
@@ -189,9 +190,24 @@ async function openMoveWriter(sp, sid) {
   }
 }
 
-// 彻底删除一个会话的全部物理产物。header 必须来自官方 list/stat（携带真实 cwd）。
-// 返回被删除的 artifacts（供上层记录 originalPath 等）。
+// 新宿主由删除预留持有写锁。旧宿主的 header 必须来自 list/stat，携带真实 cwd。
 export async function purgeSessionArtifacts(sp, sid, header) {
+  if (typeof sp.capabilities === 'function') {
+    if (!sp.capabilities().delete || typeof sp.reserveDeletion !== 'function') {
+      throw conflictError('当前存储后端不支持永久删除', 'DSM_CAPABILITY_UNAVAILABLE')
+    }
+    const reservation = await sp.reserveDeletion(sid).catch(error => {
+      if (isAlreadyOwned(error)) throw conflictError(BUSY_PURGE_MESSAGE)
+      throw error
+    })
+    try {
+      await reservation.delete()
+    } finally {
+      await reservation.release()
+    }
+    if (await sp.stat(sid)) throw conflictError('彻底删除未完成，回收站条目已保留', 'DSM_PURGE_INCOMPLETE')
+    return
+  }
   const artifacts = await locateSessionArtifacts(sp, header)
   if (!artifacts) {
     const error = new Error('无法定位该会话的物理日志目录，已停止永久删除')
@@ -265,7 +281,7 @@ async function relocateRewrittenBackup({ sid, canonical, backupLogPath, artifact
 //   获取并持有写句柄（可能发布新代）→ 定位 → 同 id 残留清理
 //   → **把整个源会话目录改名移开**（对官方彻底不可见，而不是只搬单个文件）
 //   → 目标侧 create+append+校验 → 成功则删除移开的源目录，失败则整体改回。
-export async function moveSessionToCwd({ sp, sid, header, canonical, events = [], inheritedEventCount = 0, onRelocated, transaction }) {
+export async function moveSessionToCwd({ sp, sid, header, canonical, environmentId, events = [], inheritedEventCount = 0, onRelocated, transaction }) {
   let lease
   try {
     lease = await openMoveWriter(sp, sid)
@@ -339,7 +355,7 @@ export async function moveSessionToCwd({ sp, sid, header, canonical, events = []
       } catch (e) { /* 保持调用方 header */ }
     }
     const firstSeq = events.length ? Number(events[0].seq) : 0
-    const replay = firstSeq !== 0 ? events.map((event, index) => ({ ...event, seq: index })) : events
+    const replay = destinationEvents(firstSeq !== 0 ? events.map((event, index) => ({ ...event, seq: index })) : events, environmentId)
     const createOptions = header.isSeeded && Number.isSafeInteger(inheritedEventCount) && inheritedEventCount > 0
       ? { inheritedEventCount }
       : undefined
@@ -353,7 +369,7 @@ export async function moveSessionToCwd({ sp, sid, header, canonical, events = []
     const backupDir = join(backupRoot, `${encodeSegmentFor(sid)}-${process.pid}-${Date.now()}`)
     await mkdir(backupRoot, { recursive: true })
     const backupLogPath = join(backupDir, basename(artifacts.logPath))
-    await transaction?.prepare(basename(backupDir), events.length)
+    await transaction?.prepare(basename(backupDir), replay.length)
     await rename(artifacts.sessionDir, backupDir)
     let writer = null
     let installedTarget = false
@@ -376,6 +392,11 @@ export async function moveSessionToCwd({ sp, sid, header, canonical, events = []
           // 回退到 frame0 改写搬运，不再走 create。
           await relocateRewrittenBackup({ sid, canonical, backupLogPath, artifacts })
           installedTarget = true
+          if (replay.length > events.length) {
+            writer = await openMoveWriter(sp, sid)
+            await writer.append(replay.slice(events.length))
+            await writer.flush()
+          }
         } else {
           throw e
         }
@@ -386,8 +407,8 @@ export async function moveSessionToCwd({ sp, sid, header, canonical, events = []
       if (!after || !after.header || after.header.cwd !== canonical) {
         throw new Error('移动后校验失败：会话工作目录未正确更新')
       }
-      if (Number.isSafeInteger(after.eventCount) && events.length > 0 && after.eventCount !== events.length) {
-        throw new Error(`移动后校验失败：事件数不一致（源 ${events.length}，副本 ${after.eventCount}）`)
+      if (Number.isSafeInteger(after.eventCount) && replay.length > 0 && after.eventCount !== replay.length) {
+        throw new Error(`移动后校验失败：事件数不一致（预期 ${replay.length}，副本 ${after.eventCount}）`)
       }
       await writer?.close()
       writer = null

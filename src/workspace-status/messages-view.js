@@ -1,5 +1,5 @@
 import React from 'react'
-import { MESSAGE_GROUP } from './activity.js'
+import { activityViews, activityViewRows, MESSAGE_GROUP } from './activity.js'
 import { CLS, DOM_ATTRS, LIMITS, VIEW_MODE } from './styles.js'
 
 const h = React.createElement
@@ -11,6 +11,7 @@ const DICTIONARIES = {
     'activity.running': '{n} running',
     'activity.unread': '{n} unread',
     'activity.done': '{n} recently finished',
+    'activity.failed': '{n} failed',
     'activity.unnamed': 'Ungrouped',
     'activity.more': 'and {n} more',
     'activity.listSeparator': ', ',
@@ -51,6 +52,7 @@ const DICTIONARIES = {
     'activity.running': '{n} 个运行中',
     'activity.unread': '{n} 条未读',
     'activity.done': '{n} 个刚刚完成',
+    'activity.failed': '{n} 个出错',
     'activity.unnamed': '未分组',
     'activity.more': '等 {n} 个',
     'activity.listSeparator': '、',
@@ -59,7 +61,7 @@ const DICTIONARIES = {
     'view.messages': '消息',
     'view.messagesAria': '消息列表（{counts}）',
     'msg.panelLabel': '消息列表',
-    'msg.section.drafting': '输入中',
+    'msg.section.drafting': '草稿',
     'msg.section.running': '运行中',
     'msg.section.waiting': '待回复',
     'msg.section.finished': '已完成',
@@ -140,18 +142,21 @@ export function formatRelativeTime(updatedAt, now) {
   return getMessage('time.years', { n: Math.floor(diff / (365 * day)) })
 }
 
+const dateFormatters = new Map()
+
 /** Absolute local timestamp for tooltip display. */
 export function formatAbsoluteTime(updatedAt) {
   if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt <= 0) return ''
   try {
     const lang = currentLanguage() === 'zh' ? 'zh-CN' : 'en-US'
-    return new Intl.DateTimeFormat(lang, {
+    if (!dateFormatters.has(lang)) dateFormatters.set(lang, new Intl.DateTimeFormat(lang, {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    }).format(new Date(updatedAt))
+    }))
+    return dateFormatters.get(lang).format(new Date(updatedAt))
   } catch {
     return ''
   }
@@ -185,6 +190,47 @@ export function waitingKindLabel(status) {
   if (kind === 'plan-review') return getMessage('msg.status.planReview')
   if (kind === 'question') return getMessage('msg.status.answer')
   return getMessage('msg.status.waiting')
+}
+
+export function activityTimeTitle(row) {
+  if (!row) return ''
+  const zh = currentLanguage() === 'zh'
+  const fields = [
+    ['recentAt', '最近活动', 'Last activity'],
+    ['lastInputAt', '编辑草稿', 'Draft edited'],
+    ['userAt', '发送', 'Sent'],
+    ['startedAt', '本轮开始', 'Turn started'],
+    ['pendingAt', '等待处理', 'Request'],
+    ['jobAt', '后台任务', 'Background task'],
+    ['subagentAt', '子代理', 'Subagent'],
+    ['finishedAt', '本轮结束', 'Turn ended'],
+    ['failedAt', '出错', 'Failed'],
+  ]
+  return fields.filter(([key]) => row[key] > 0)
+    .map(([key, cn, en]) => (zh ? cn : en) + ' ' + formatAbsoluteTime(row[key])).join('\n')
+}
+
+export function activityBadges(row, status) {
+  const badges = []
+  const zh = currentLanguage() === 'zh'
+  const label = (cls, text) => badges.push({ cls, text })
+  if (row.hasDraft) label(CLS.TAG_DRAFT, row.editing ? (zh ? '编辑中' : 'Editing') : (zh ? '草稿' : 'Draft'))
+  if (row.waitingSelf || (row.waiting && !row.waitingSubagent && !row.subagentPendingInteraction)) {
+    label(CLS.TAG_WARN, waitingKindLabel(status ?? { pendingInteraction: row.pendingInteraction }))
+  }
+  if (row.subagentPendingInteraction) {
+    label(CLS.TAG_WARN, (zh ? '子代理' : 'Agent · ') + waitingKindLabel({ pendingInteraction: row.subagentPendingInteraction }))
+  }
+  if ((row.selfRunning && !row.waitingSelf) || (row.selfRunning == null && row.running && !row.backgroundWaiting && !row.waiting)) {
+    label(CLS.TAG_RUN, getMessage('msg.status.running'))
+  }
+  if (row.bgJobCount > 0) label(CLS.TAG_BG, (zh ? '后台 ' : 'Tasks ') + row.bgJobCount)
+  if (row.subagentRunningCount > 0) label(CLS.TAG_BG, (zh ? '子代理 ' : 'Agents ') + row.subagentRunningCount)
+  if (row.jobFailed) label(CLS.TAG_ERR, zh ? '后台出错' : 'Task failed')
+  if (row.subagentFailedCount) label(CLS.TAG_ERR, zh ? '子代理出错' : 'Agent failed')
+  if (row.turnFailed || (row.failed && !row.jobFailed && !row.subagentFailedCount)) label(CLS.TAG_ERR, getMessage('msg.status.failed'))
+  if (row.unread) label(CLS.TAG_UNREAD, getMessage('msg.status.unread'))
+  return badges
 }
 
 function buildCountClauses({ waiting = 0, running = 0, unread = 0, recentDone = false }) {
@@ -424,17 +470,24 @@ export function ViewSwitcher({
 }
 
 /** Trailing dual-count indicator rendered inside each native workspace row. */
-export function WorkspaceRowTail({ running = 0, bgWaiting = 0, unread = 0, waiting = 0, failed = 0, recentDone = false }) {
-  if (waiting <= 0 && running <= 0 && bgWaiting <= 0 && unread <= 0 && failed <= 0 && !recentDone) return null
+export function WorkspaceRowTail({ dimensions, running = 0, bgWaiting = 0, unread = 0, waiting = 0, failed = 0, recentDone = false }) {
+  if (waiting <= 0 && running <= 0 && bgWaiting <= 0 && unread <= 0 && failed <= 0 && !recentDone && !dimensions?.drafts) return null
   const sep = getMessage('activity.listSeparator')
   const clauses = buildCountClauses({ waiting, running, unread, recentDone })
-  if (bgWaiting > 0) clauses.push(`后台等待 ${bgWaiting}`)
-  if (failed > 0) clauses.push(`出错 ${failed}`)
+  const zh = currentLanguage() === 'zh'
+  if (dimensions?.jobs) clauses.push((zh ? '后台任务运行中 ' : 'With active tasks ') + dimensions.jobs)
+  if (dimensions?.agents) clauses.push((zh ? '子代理运行中 ' : 'With active agents ') + dimensions.agents)
+  if (dimensions?.drafts) clauses.push((zh ? '有草稿 ' : 'With drafts ') + dimensions.drafts)
+  if (failed > 0) clauses.push(getMessage('activity.failed', { n: failed }))
   const srText = clauses.join(sep)
 
   return h(
     'span',
     { className: CLS.WS_TAIL, title: srText },
+    Boolean(dimensions?.drafts) && running + bgWaiting + unread + waiting + failed === 0 && h(
+      'span', { className: `${CLS.WS_PILL} ${CLS.TAG_DRAFT}`, 'aria-hidden': 'true' },
+      (zh ? '草稿 ' : 'Drafts ') + formatCompactCount(dimensions.drafts),
+    ),
     failed > 0 && h('span', { className: CLS.WS_ERR, 'aria-hidden': 'true' }),
     waiting > 0 && h('span', { className: CLS.WS_WAIT, 'aria-hidden': 'true' }),
     running > 0 && h(
@@ -446,7 +499,7 @@ export function WorkspaceRowTail({ running = 0, bgWaiting = 0, unread = 0, waiti
     bgWaiting > 0 && h(
       'span',
       { className: `${CLS.WS_PILL} ${CLS.WS_PILL_BG}`, 'aria-hidden': 'true' },
-      h('span', null, `后台 ${formatCompactCount(bgWaiting)}`),
+      h('span', null, (dimensions?.agents && !dimensions?.jobs ? (zh ? '子代理 ' : 'Agents ') : (zh ? '后台 ' : 'Background ')) + formatCompactCount(bgWaiting)),
     ),
     unread > 0
       ? h(
@@ -557,32 +610,16 @@ function renderMessageRow({ row, session, status, currentId, now, onSelectSessio
   const wsTitle = typeof row.workspaceTitle === 'string' && row.workspaceTitle.trim() !== ''
     ? row.workspaceTitle.trim()
     : getMessage('activity.unnamed')
-  const displayTime = row.sortAt || row.updatedAt
+  const displayTime = row.sortAt ?? row.updatedAt
   const relTime = formatRelativeTime(displayTime, now)
-  const absTime = formatAbsoluteTime(displayTime)
+  const absTime = activityTimeTitle(row) || formatAbsoluteTime(displayTime)
   const summary = row.failed && row.errorText
     ? row.errorText
     : extractNativeSummary(row, session, title)
 
-  const badges = []
-  if (row.origin === 'side') badges.push({ cls: CLS.TAG_BG, text: '侧聊' })
-  if (row.waiting) {
-    const effectiveStatus = row.waitingSubagent && row.subagentPendingInteraction
-      ? { pendingInteraction: row.subagentPendingInteraction }
-      : status
-    const label = waitingKindLabel(effectiveStatus)
-    badges.push({ cls: CLS.TAG_WARN, text: row.waitingSubagent ? `子代理${label}` : label })
-  }
-  if (row.backgroundWaiting) {
-    const parts = []
-    if (row.subagentRunningCount > 0) parts.push(`${row.subagentRunningCount} 子代理`)
-    if (row.bgJobCount > 0) parts.push(`${row.bgJobCount} 任务`)
-    badges.push({ cls: CLS.TAG_BG, text: parts.length ? `等待后台 · ${parts.join(' / ')}` : '等待后台' })
-  } else if (row.running && !row.waiting) {
-    badges.push({ cls: CLS.TAG_RUN, text: getMessage('msg.status.running') })
-  }
-  if (row.failed) badges.push({ cls: CLS.TAG_ERR, text: getMessage('msg.status.failed') })
-  else if (row.unread) badges.push({ cls: CLS.TAG_UNREAD, text: getMessage('msg.status.unread') })
+  const badges = activityBadges(row, status)
+  if (row.origin === 'side') badges.unshift({ cls: CLS.TAG_BG, text: currentLanguage() === 'zh' ? '侧聊' : 'Side chat' })
+  const edited = row.hasDraft && row.lastInputAt > 0 && row.lastInputAt === displayTime
 
   const rowClasses = [CLS.MSG_ROW]
   if (isCurrent) rowClasses.push(CLS.MSG_ROW_ACTIVE)
@@ -612,6 +649,7 @@ function renderMessageRow({ row, session, status, currentId, now, onSelectSessio
         'data-dswb-msg-id': row.id,
         'aria-current': isCurrent ? 'true' : undefined,
         'aria-label': ariaLabel,
+        'data-activity': row.group,
         onClick: () => onSelectSession(row.id),
       },
       h('span', { className: CLS.MSG_RAIL, 'aria-hidden': 'true' }, renderRailIndicator(row)),
@@ -622,22 +660,8 @@ function renderMessageRow({ row, session, status, currentId, now, onSelectSessio
           'span',
           { className: CLS.MSG_TOP },
           h('span', { className: CLS.MSG_TITLE, title }, title),
-          row.hasDraft && h(
-            'span',
-            {
-              className: 'dswb-draft-ico',
-              title: getMessage('msg.section.drafting'),
-              'aria-label': getMessage('msg.section.drafting'),
-              style: { display: 'inline-flex', alignItems: 'center', flex: 'none', color: 'var(--dsw-alias-label-secondary)', opacity: 0.9 },
-            },
-            h(
-              'svg',
-              { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
-              h('path', { d: 'M11.2 2.4a1.45 1.45 0 0 1 2.05 2.05L6.1 11.6l-2.75.7.7-2.75 7.15-7.15Z', stroke: 'currentColor', strokeWidth: '1.35', strokeLinejoin: 'round' }),
-              h('path', { d: 'M9.8 3.8l2.05 2.05M8.8 13.4h4.7', stroke: 'currentColor', strokeWidth: '1.35', strokeLinecap: 'round' }),
-            ),
-          ),
-          relTime !== '' && h('span', { className: CLS.MSG_TIME, title: absTime || undefined }, relTime),
+          relTime !== '' && h('span', { className: CLS.MSG_TIME, title: absTime || undefined },
+            edited ? (currentLanguage() === 'zh' ? '编辑 · ' : 'Edited ') + relTime : relTime),
         ),
         h(
           'span',
@@ -739,7 +763,9 @@ function renderFinishedSection({
 
 /** Switchable sidebar inbox list grouped into Running, Waiting, and Completed (unread first). */
 export function MessagesView({
-  rows,
+  rows: allRows,
+  activityView = 'grouped',
+  onActivityView,
   sessions,
   statuses,
   currentId,
@@ -752,9 +778,11 @@ export function MessagesView({
   listContainerRef,
   onReturnToTabs,
 }) {
+  const grouped = activityView === 'grouped'
+  const rows = activityViewRows(allRows, activityView)
   const { totals, slices, shownCount, expandedTotal, remaining } = partitionMessageRows(rows, {
     visibleLimit,
-    readCollapsed,
+    readCollapsed: grouped && readCollapsed,
   })
 
   const sep = getMessage('activity.listSeparator')
@@ -768,7 +796,7 @@ export function MessagesView({
     : getMessage('msg.summary.total', { n: totals.total })
 
   const onPanelKeyDown = (event) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.target?.tagName === 'SELECT') return
     const root = listContainerRef?.current
     if (!root) return
     const focusables = Array.from(root.querySelectorAll(`.${CLS.MSG_ROW}, .${CLS.MSG_READ_TOGGLE}, .${CLS.LOAD_MORE}`))
@@ -805,26 +833,26 @@ export function MessagesView({
       className: CLS.MSG_ROOT,
       onKeyDown: onPanelKeyDown,
     },
+    h('div', { className: CLS.MSG_BAR },
+      onActivityView && h('select', {
+        className: 'dswb-activity-view', value: activityView,
+        'aria-label': currentLanguage() === 'zh' ? '消息视图' : 'Message view',
+        onChange: e => onActivityView(e.target.value),
+      }, activityViews.map(([id, zh, en]) => h('option', { value: id, key: id }, currentLanguage() === 'zh' ? zh : en))),
+      h('span', { className: CLS.MSG_BAR_META, title: summaryText }, grouped ? summaryText : getMessage('msg.summary.total', { n: rows.length })),
+      remaining > 0 && h('span', { className: CLS.MSG_BAR_COUNT }, getMessage('msg.summary.progress', { shown: shownCount, total: expandedTotal })),
+    ),
     totals.total === 0
       ? h(
         'div',
         { className: CLS.EMPTY },
         EmptyInboxIcon(),
-        h('div', { className: CLS.EMPTY_TITLE }, getMessage('msg.empty')),
+        h('div', { className: CLS.EMPTY_TITLE }, grouped ? getMessage('msg.empty') : currentLanguage() === 'zh' ? '没有符合条件的会话' : 'No matching sessions'),
       )
       : h(
         React.Fragment,
         null,
-        h(
-          'div',
-          { className: CLS.MSG_BAR },
-          h('span', { className: CLS.MSG_BAR_META }, summaryText),
-          remaining > 0 && h(
-            'span',
-            { className: CLS.MSG_BAR_COUNT },
-            getMessage('msg.summary.progress', { shown: shownCount, total: expandedTotal }),
-          ),
-        ),
+        !grouped ? renderRowList(rows.slice(0, shownCount), rowContext) : h(React.Fragment, null,
         renderSection(getMessage('msg.section.drafting'), totals.drafting, slices.drafting, rowContext),
         renderSection(getMessage('msg.section.running'), totals.running, slices.running, rowContext),
         renderSection(getMessage('msg.section.waiting'), totals.waiting, slices.waiting, rowContext),
@@ -835,7 +863,7 @@ export function MessagesView({
           readCollapsed,
           onToggleReadCollapsed,
           context: rowContext,
-        }),
+        })),
         remaining > 0 && h(
           'button',
           {

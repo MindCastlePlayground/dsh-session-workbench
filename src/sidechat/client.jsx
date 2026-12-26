@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { requestSidechat as request } from './navigation.js'
 
 const style = `
 .dswb-side-btn{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 6px;border:0;border-radius:8px;background:none;font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}
@@ -26,16 +27,6 @@ const style = `
 .dswb-side-panel :focus-visible,.dswb-side-btn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4386e1);outline-offset:2px}
 @media(max-width:780px){.dswb-side-btn span{display:none}.dswb-side-panel footer,.dswb-side-panel .dswb-side-model{padding:10px 12px;gap:6px}.dswb-side-panel footer button{flex:auto}}
 `
-
-async function request(sessionId, data, signal) {
-  const res = await fetch('/archived-sessions/sidechat', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, signal,
-    body: JSON.stringify({ sessionId, ...data }),
-  })
-  const result = await res.json()
-  if (!res.ok || result.error) throw new Error(result.error || '无法读取侧聊')
-  return result
-}
 
 function SideTools({ ctx, sessionId, parentId }) {
   const dialog = useRef(null)

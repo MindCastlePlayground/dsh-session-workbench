@@ -1,7 +1,10 @@
 import { createDiskIndex, MIN_INDEX_BYTES } from './disk-index.js'
-import { ftsClauseWords, matchesTextForField, parseSearchQuery } from './query-syntax.js'
+import { ftsClauseWords, matchingSearchClauses, matchesTextForField, parseSearchQuery } from './query-syntax.js'
 import { actionGroup } from '../tools.js'
 import { normalizeWorkspacePath } from '../manager/client/logic.js'
+import { mainDirectory, workspaceLookup } from '../manager/compat/workspaces.js'
+import { hasSideUsage } from '../sidechat/usage.js'
+import { extractSessionTurns } from '../manager/fork-family-tree.js'
 import { createHash } from 'node:crypto'
 import { promises as fsPromises } from 'node:fs'
 import os from 'node:os'
@@ -100,7 +103,7 @@ export function apply(ctx, { deletedSessionIds, readMetadata } = {}) {
   const filters = createFilterStore(directory)
   /** Identical search results, keyed by query/scope/filters/index version. */
   const responseCache = new Map()
-  const search = (payload, started) => executeSearch(index, recent, filters, responseCache, readMetadata, payload, started)
+  const search = (payload, started) => executeSearch(index, recent, filters, responseCache, readMetadata, payload, started, ctx.get('workspaceRegistry'))
   ctx.effect(
     () =>
       ctx.webServer.register({
@@ -252,14 +255,22 @@ async function sidebarSearch(query, index, raw, archivedSessionIds = []) {
   const items = []
   for await (const entry of snapshot.scan([term], false)) {
     if (!entry || !visible.has(entry.id) || entry.deleted) continue
-    if (entry.origin === 'side' && !visible.has(entry.parentSession)) continue
+    if (entry.origin === 'side' && (entry.sideUsed !== true || !visible.has(entry.parentSession))) continue
     for (const question of entry.questions) {
       const match = [...question.parts, ...question.paragraphs].find(row =>
         row.surface === 'current' && (!row.kind || row.kind === 'text') && row.text.toLowerCase().includes(term))
       if (!match) continue
       if (items.length === DEFAULT_RESULT_SESSIONS) return { items, hasMore: true }
+      const isInput = question.parts.includes(match)
+      const target = {
+        seq: match.seq, turn: question.turn,
+        ...(question.logicalTurn != null && { logicalTurn: question.logicalTurn }),
+        kind: isInput ? 'question' : 'paragraph',
+        anchor: match.text.slice(0, ANCHOR_CHARS),
+        ...(!isInput && { index: question.paragraphs.slice(0, question.paragraphs.indexOf(match) + 1).filter(p => p.kind === 'text').length }),
+      }
       items.push({ sessionId: entry.id, ...(entry.origin === 'side' ? { origin: 'side', parentSession: entry.parentSession } : {}),
-        deleted: entry.deleted, snippet: snippetOf(match.text, [term], SNIPPET_CHARS) })
+        deleted: entry.deleted, snippet: snippetOf(match.text, [term], SNIPPET_CHARS), target })
       break
     }
   }
@@ -284,11 +295,12 @@ async function refreshIndex(index) {
   }
 }
 
-async function executeSearch(index, recent, filters, responseCache, readMetadata, payload, started = Date.now()) {
+async function executeSearch(index, recent, filters, responseCache, readMetadata, payload, started = Date.now(), registry) {
   const query = typeof payload.query === 'string' ? payload.query : ''
   const scope = typeof payload.scope === 'string' && Object.hasOwn(SCOPES, payload.scope) ? payload.scope : 'all'
   const fields = normalizeFields(payload.fields)
-  const spec = { ...resolveScopeSpec(scope, fields) }
+  const spec = { session: false, question: false, paragraph: false, file: false, error: false,
+    summary: false, output: false, note: false, tag: false, ...resolveScopeSpec(scope, fields) }
   const surface = ['current', 'shadowed', 'log-only'].includes(payload.surface) ? payload.surface : 'all'
   const order = payload.order === 'relevance' ? 'relevance' : 'time'
   if (surface !== 'all') Object.assign(spec, { session: false, tag: false, note: false })
@@ -304,16 +316,22 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     ? Math.min(payload.pageSize, MAX_RESULT_SESSIONS)
     : DEFAULT_RESULT_SESSIONS
   const parsed = parseSearchQuery(query)
-  // Explicit syntax can opt into extra fields without changing saved checkboxes.
-  if (scope === 'all') {
-    for (const field of ['summary', 'output']) {
-      if (parsed.clauses.some(c => c.positives.some(term => term.field === field))) spec[field] = true
+  const fieldName = field => field === 'session' ? 'title' : field
+  const defaultFileSearch = spec.file
+  const unqualifiedFields = Object.keys(spec).filter(field => spec[field]).map(fieldName)
+  // Question scope also searches names of attachments on user messages.
+  if (spec.question && !unqualifiedFields.includes('file')) unqualifiedFields.push('file')
+  // Explicit fields override the default selection for their own terms only.
+  for (const clause of parsed.clauses) {
+    for (const term of [...clause.positives, ...clause.negatives]) {
+      const field = term.field === 'title' ? 'session' : term.field
+      if (field && Object.hasOwn(spec, field) && (surface === 'all' || !['session', 'note', 'tag'].includes(field))) spec[field] = true
     }
   }
   if (payload.refresh && !offset && !payload.agent) await refreshIndex(index)
   // Existing Web clients only render title/body matches and a final empty state.
   const showMetadata = scope !== 'all' || payload.agent || payload.includeMetadata === true || parsed.hasSyntax
-  const matches = showMetadata ? await metadataMatches(readMetadata, spec, parsed) : new Map()
+  const metadata = showMetadata ? await searchMetadata(readMetadata, spec, parsed) : new Map()
   const snapshot = await index.snapshot({ partial: !payload.agent && payload.allowPartial === true })
   const { revision, buildMs } = snapshot
   const { progress, stages, coreReady, toolsEnabled, outputsEnabled, error: indexError } = await index.status()
@@ -321,15 +339,29 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   if (outputDisabled) spec.output = false
   const partial = (progress.active && !coreReady) || indexError !== null
   /* An identical search inside the TTL reuses the folded result; the index version keys it. */
-  const metadataKey = matches.size ? createHash('sha256').update(JSON.stringify([...matches])).digest('hex') : ''
-  const cacheKey = JSON.stringify([revision, progress.active, progress.done, query, scope, fields, surface, order, outputsEnabled, active, pageSize, metadataKey])
+  const metadataKey = metadata.size ? createHash('sha256').update(JSON.stringify([...metadata])).digest('hex') : ''
+  // Resolve membership at query time. Moving a workspace does not invalidate
+  // the indexed message content, even when its directory is shared.
+  const scoped = active.workspaceId || active.workspacePath !== undefined || parsed.workspaceTerms.length || parsed.negWorkspaceTerms.length
+  const workspaces = scoped && registry?.list ? registry.list() : []
+  const owner = scoped && registry?.list ? workspaceLookup(registry) : undefined
+  const workspaceKey = scoped ? createHash('sha256').update(JSON.stringify(workspaces.map(w => [
+    w.id, mainDirectory(registry, w), w.sessionIds,
+  ]))).digest('hex') : ''
+  const membership = owner ? entry => {
+    const w = owner(entry.id, entry.cwd)
+    return { id: w?.id, path: mainDirectory(registry, w) ?? (registry.resolveBySession ? '' : entry.cwd) }
+  } : undefined
+  const cacheKey = JSON.stringify([revision, workspaceKey, progress.active, progress.done, query, scope, fields, surface, order, outputsEnabled, active, pageSize, metadataKey])
   let cached = responseCache.get(cacheKey)
   const fresh = cached === undefined || Date.now() - cached.at >= RESPONSE_TTL_MS
   if (fresh) {
     const metadataOnly = !spec.session && !spec.question && !spec.paragraph && !spec.file && !spec.error && !spec.summary && !spec.output && (spec.note || spec.tag)
+      && parsed.clauses.every(clause => clause.positives.length > 0)
     const scanTerms = ftsClauseWords(parsed)
-    const candidates = snapshot.scan(scanTerms, active.includeDeleted, undefined, [...matches.keys()], metadataOnly)
-    cached = { at: Date.now(), snapshot, pending: searchCorpus(candidates, query, scope, spec, parsed, started, active, pageSize, matches, surface, order) }
+    const metadataIds = [...metadata].filter(([, fields]) => metadataCouldMatch(fields, parsed)).map(([id]) => id)
+    const candidates = snapshot.scan(scanTerms, active.includeDeleted, undefined, metadataIds, metadataOnly)
+    cached = { at: Date.now(), snapshot, pending: searchCorpus(candidates, query, scope, spec, parsed, started, active, pageSize, metadata, surface, order, membership, unqualifiedFields, defaultFileSearch) }
     responseCache.set(cacheKey, cached)
     if (responseCache.size > MAX_RESPONSE_CACHE) {
       responseCache.delete(responseCache.keys().next().value)
@@ -346,7 +378,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   let sessions = base.sessions
   if (offset > 0 || order === 'relevance') {
     const pageIds = base.ids.slice(offset, offset + pageSize)
-    const page = await searchCorpus(cached.snapshot.scan([], active.includeDeleted, pageIds), query, scope, spec, parsed, started, active, pageSize, matches, surface, 'time')
+    const page = await searchCorpus(cached.snapshot.scan([], active.includeDeleted, pageIds), query, scope, spec, parsed, started, active, pageSize, metadata, surface, 'time', membership, unqualifiedFields, defaultFileSearch)
     const rows = new Map(page.sessions.map(row => [row.id, row]))
     sessions = pageIds.map(id => rows.get(id)).filter(Boolean)
   }
@@ -384,10 +416,11 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
 
 const SEARCH_QUERY = { type: 'string', minLength: 1, maxLength: 512 }
 const DATE = { type: 'string', minLength: 1, maxLength: 10 }
+const WORKSPACE_ID = { type: 'string', minLength: 1, maxLength: 256 }
 const WORKSPACE_PATH = { anyOf: [{ type: 'string', minLength: 0, maxLength: 4096 }, { type: 'null' }] }
 
 export function registerSearchTools(ctx, search) {
-  const group = actionGroup(ctx, 'search', 'Full-text session search, Web search preferences and local index maintenance. Use workbench_project (action=list) for workspace paths.')
+  const group = actionGroup(ctx, 'search', 'Full-text session search, Web search preferences and local index maintenance. Use workbench_project (action=list) for project IDs. Pass workspace_id to distinguish projects sharing a directory.')
   group.add('query',
     'Search titles, notes, tags and messages. Use scope note, tag, summary or output (opt-in). Surface filters affect events only. include_deleted searches retained snapshots.',
     { query: SEARCH_QUERY, scope: { type: 'string', minLength: 1, maxLength: 32 },
@@ -395,7 +428,7 @@ export function registerSearchTools(ctx, search) {
       order: { type: 'string', enum: ['time', 'relevance'] },
       since: DATE, until: DATE, last_turns: { type: 'integer', minimum: 0, maximum: 5000 },
       offset: { type: 'integer', minimum: 0 }, page_size: { type: 'integer', minimum: 1, maximum: 30 },
-      include_deleted: { type: 'boolean' }, workspace_path: WORKSPACE_PATH, revision: { type: 'integer', minimum: 1 },
+      include_deleted: { type: 'boolean' }, workspace_path: WORKSPACE_PATH, workspace_id: WORKSPACE_ID, revision: { type: 'integer', minimum: 1 },
     }, ['query'], async (args, _caller, signal) => {
       if (!args.offset && !args.revision) {
         await refreshIndex(search)
@@ -404,7 +437,7 @@ export function registerSearchTools(ctx, search) {
       return search.search({
         agent: true, query: args.query, scope: args.scope, offset: args.offset,
         pageSize: args.page_size, revision: args.revision, surface: args.surface, order: args.order,
-        filters: { since: args.since, until: args.until, turns: args.last_turns ?? 0, includeDeleted: args.include_deleted, workspacePath: args.workspace_path },
+        filters: { since: args.since, until: args.until, turns: args.last_turns ?? 0, includeDeleted: args.include_deleted, workspacePath: args.workspace_path, workspaceId: args.workspace_id },
       })
     })
   group.add('preferences', 'Read Web search history and filters. Supplied fields update defaults.',
@@ -638,9 +671,10 @@ function normalizeFilters(input) {
       savedOn = until
     }
   }
+  const workspaceId = typeof input.workspaceId === 'string' ? input.workspaceId.trim() : ''
   const workspacePath = input.workspacePath === null ? null
     : typeof input.workspacePath === 'string' && input.workspacePath.length <= 4096 ? input.workspacePath.trim() : ''
-  return rollFilters({ since, until, turns: input.turns === 0 ? 0 : turnCount(input.turns), rolling, savedOn, includeDeleted: input.includeDeleted === true, ...(workspacePath !== '' ? { workspacePath } : {}) })
+  return rollFilters({ since, until, turns: input.turns === 0 ? 0 : turnCount(input.turns), rolling, savedOn, includeDeleted: input.includeDeleted === true, ...(workspacePath !== '' ? { workspacePath } : {}), ...(workspaceId ? { workspaceId } : {}) })
 }
 
 function dayStartMs(value) {
@@ -721,17 +755,33 @@ function createIndex(ctx, directory, deletedSessionIds) {
   async function readLog(header, liveEvents) {
     if (liveEvents !== undefined) {
       const session = ctx.get('sessions')?.get?.(header.id)
-      return { events: liveEvents, inheritedEventCount: session?.inheritedEventCount ?? 0 }
+      return { events: liveEvents, inheritedEventCount: session?.inheritedEventCount }
     }
     return ctx.get('sessionQuery').readSession(header.id)
   }
 
   function ownedEvents(header, log) {
-    return header.origin === 'side' ? log.events.slice(log.inheritedEventCount ?? 0) : log.events
+    if (header.origin !== 'side') return log.events
+    const boundary = log.inheritedEventCount
+    return Number.isSafeInteger(boundary) && boundary >= 0 && boundary <= log.events.length
+      ? log.events.slice(boundary) : []
+  }
+
+  function markSideUsage(entry, header, log) {
+    if (header.origin !== 'side') return entry
+    const boundary = log.inheritedEventCount
+    entry.sideUsed = Number.isSafeInteger(boundary) && boundary >= 0 && boundary <= log.events.length
+      && hasSideUsage(log.events, boundary)
+    return entry
   }
 
   return createDiskIndex({
-    contentVersion: 2,
+    contentVersion: 4,
+    // Only side sessions need their own displayed turn numbers in v4.
+    canReuseContent: ({ fromVersion, toVersion, record, entry }) =>
+      toVersion === 4 && [1, 2, 3].includes(fromVersion) &&
+      entry.id === record.header.id && Array.isArray(entry.questions) &&
+      record.header.origin !== 'side' && entry.origin !== 'side',
     filename: path.join(directory, 'sessions-v1.sqlite'),
     async catalog() {
       const persistence = ctx.get('sessionPersistence')
@@ -756,7 +806,7 @@ function createIndex(ctx, directory, deletedSessionIds) {
     async read(record, events) {
       const { header } = record
       const log = await readLog(header, events)
-      return parseSession(header.id, header, ownedEvents(header, log))
+      return markSideUsage(parseSession(header.id, header, ownedEvents(header, log)), header, log)
     },
     async readStage(record, events, stage, baseEntry, cachedExtras, options) {
       const query = ctx.get('sessionQuery')
@@ -767,7 +817,9 @@ function createIndex(ctx, directory, deletedSessionIds) {
       const log = await readLog(header, events)
       const own = ownedEvents(header, log)
       if (stage === 'core') {
-        return parseSessionCoreAndExtras(header.id, header, own, await surfaceMap(query, header.id, log.events))
+        const result = parseSessionCoreAndExtras(header.id, header, own, await surfaceMap(query, header.id, log.events))
+        markSideUsage(result.entry, header, log)
+        return result
       }
       if (stage === 'extras') {
         const { entry, extras } = parseSessionCoreAndExtras(header.id, header, own, await surfaceMap(query, header.id, log.events))
@@ -782,7 +834,7 @@ function createIndex(ctx, directory, deletedSessionIds) {
         const core = parseSessionCoreAndExtras(header.id, header, own, surfaces)
         return { entry: mergeToolsIntoEntry(mergeExtrasIntoEntry(core.entry, core.extras), toolRows) }
       }
-      return { entry: parseSession(header.id, header, own) }
+      return { entry: markSideUsage(parseSession(header.id, header, own), header, log) }
     },
     reportError(id, error) {
       ctx.logger?.warn?.('conversation-search: session ' + id + ': ' + messageOf(error))
@@ -955,6 +1007,17 @@ function parseSessionCoreAndExtras(id, header, events, surfaces = new Map()) {
   }
 
   const kept = questions.filter((question) => question.parts.length > 0 || question.paragraphs.length > 0)
+  // Keep the host turn for landing. Display the same local numbering as
+  // the tree, including automatic continuations grouped with their input.
+  if (header.origin === 'side' && hasTurnBoundary) {
+    const turns = extractSessionTurns(events)
+    let index = 0
+    for (const q of kept) {
+      while (index < turns.length && turns[index].endSeq < q.seq) index++
+      const turn = turns[index]
+      if (turn && q.seq >= turn.startSeq) q.logicalTurn = turn.turn
+    }
+  }
   let displayTitle = title
   if (displayTitle === '') {
     for (const question of kept) {
@@ -1444,39 +1507,44 @@ function containsAll(text, words) {
   return true
 }
 
-async function metadataMatches(readMetadata, spec, parsed) {
+async function searchMetadata(readMetadata, spec, parsed) {
   const matches = new Map()
   if (!readMetadata || (!spec.note && !spec.tag) || !parsed || parsed.clauses.length === 0) return matches
   const { notes, tags, assignments } = await readMetadata()
-  const words = parsed.highlightWords
   if (spec.note) {
     for (const [id, note] of Object.entries(notes ?? {})) {
-      if (matchesTextForField(note, parsed, 'note')) matches.set(id, { noteMatch: snippetOf(note, words, SNIPPET_CHARS) })
+      if (typeof note === 'string' && note) matches.set(id, { note })
     }
   }
   if (spec.tag) {
-    const names = new Map(tags.filter(tag => matchesTextForField(tag.name, parsed, 'tag')).map(tag => [tag.id, tag.name]))
-    if (names.size) {
-      for (const [id, ids] of Object.entries(assignments)) {
-        const tagMatches = ids.map(tag => names.get(tag)).filter(Boolean)
-        if (tagMatches.length) matches.set(id, { ...matches.get(id), tagMatches })
-      }
+    const names = new Map((tags ?? []).map(tag => [tag.id, tag.name]))
+    for (const [id, ids] of Object.entries(assignments ?? {})) {
+      const tag = ids.map(tag => names.get(tag)).filter(Boolean)
+      if (tag.length) matches.set(id, { ...matches.get(id), tag })
     }
   }
   return matches
 }
 
+// Metadata is outside the body index. Include any possible positive hit so a
+// branch combining a note or tag with a body field cannot disappear.
+function metadataCouldMatch(fields, parsed) {
+  return parsed.clauses.some(clause => clause.positives.some(term =>
+    Object.entries(fields).some(([field, value]) => (term.field === null || term.field === field) &&
+      (Array.isArray(value) ? value : [value]).some(text => text.toLowerCase().includes(term.text)))))
+}
+
 /** The file names (or full paths) that satisfy the parsed query. */
-function matchesFiles(files, parsed, filePaths = []) {
+function matchesFiles(files, parsed, filePaths = [], options = {}) {
   const out = []
   if (Array.isArray(files)) {
     for (const name of files) {
-      if (matchesTextForField(name, parsed, 'file')) pushUnique(out, name, MAX_FILES)
+      if (matchesTextForField(name, parsed, 'file', options)) pushUnique(out, name, MAX_FILES)
     }
   }
   if (Array.isArray(filePaths)) {
     for (const fullPath of filePaths) {
-      if (matchesTextForField(fullPath, parsed, 'file')) {
+      if (matchesTextForField(fullPath, parsed, 'file', options)) {
         const base = basename(fullPath) || fullPath
         pushUnique(out, base, MAX_FILES)
       }
@@ -1549,11 +1617,10 @@ function emptyResult(query, scope, started) {
  * Every returned Session keeps only the questions and paragraphs that matched (plus the
  * containers needed to place them), each flagged with which layer actually hit the keywords.
  */
-async function searchCorpus(corpus, query, scope, spec, parsed, started, filters, pageSize, metadata, surface, order) {
+async function searchCorpus(corpus, query, scope, spec, originalParsed, started, filters, pageSize, metadata, surface, order, membership, unqualifiedFields, defaultFileSearch) {
   const matchStarted = Date.now()
-  const words = parsed.highlightWords
-  const effSince = parsed.since !== '' ? parsed.since : filters.since
-  const effUntil = parsed.until !== '' ? parsed.until : filters.until
+  const effSince = originalParsed.since !== '' ? originalParsed.since : filters.since
+  const effUntil = originalParsed.until !== '' ? originalParsed.until : filters.until
   const sinceMs = dayStartMs(effSince)
   const untilMs = dayEndMs(effUntil)
   const turnLimit = filters.turns > 0 ? filters.turns : 0
@@ -1571,25 +1638,66 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
   let limited = 0
   let truncated = false
   const hasTurnScope = Boolean(spec.question || spec.paragraph || spec.file || spec.error || spec.summary || spec.output)
-  const filterOnlyQuery = parsed.clauses.length === 0 && (parsed.workspaceTerms.length > 0 || parsed.negWorkspaceTerms.length > 0 || parsed.since !== '' || parsed.until !== '' || parsed.side !== null)
+  const filterOnlyQuery = originalParsed.clauses.length === 0 && !originalParsed.empty
 
-  if (!parsed.empty) {
+  if (!originalParsed.empty) {
     for await (const entry of corpus) {
       if (!entry) { unreadable++; continue }
-      if ((workspace || filters.workspacePath === null) && normalizeWorkspacePath(entry.cwd) !== workspace) continue
-      if (!matchesWorkspaceTerms(entry.cwd, parsed)) continue
-      if (parsed.side !== null && (entry.origin === 'side') !== parsed.side) continue
-      if (parsed.side === true && entry.questions.length === 0) continue
+      // Older retained snapshots have no verified usage marker. Hide them until
+      // rebuilt, including during a partial or capacity-limited update.
+      if (entry.origin === 'side' && entry.sideUsed !== true) continue
+      const project = membership?.(entry)
+      if (filters.workspaceId && project?.id !== filters.workspaceId) continue
+      const directory = project?.path ?? entry.cwd
+      if ((workspace || filters.workspacePath === null) && normalizeWorkspacePath(directory) !== workspace) continue
+      if (!matchesWorkspaceTerms(directory, originalParsed)) continue
+      if (originalParsed.side !== null && (entry.origin === 'side') !== originalParsed.side) continue
       indexed++
       if (entry.limited) limited++
-      const titleMatched = Boolean(spec.session && (filterOnlyQuery ? true : matchesTextForField(entry.title, parsed, 'title')))
-      const fieldsMatched = metadata.get(entry.id)
-      const questions = []
       /* Only the last N Turns of each Session are candidates; the date window narrows further.
          The window is computed from Turn NUMBERS, exactly like the panel's maxTurn - N + 1, so a
          Turn gap (an aborted Turn yields no row) cannot shift the two windows apart. */
       const lastTurn = entry.questions.length === 0 ? -1 : entry.questions[entry.questions.length - 1].turn
       const minTurn = turnLimit > 0 && lastTurn >= 0 ? lastTurn - turnLimit + 1 : Number.NEGATIVE_INFINITY
+      const eligibleQuestions = entry.questions.filter(q => q.turn >= minTurn && inWindow(q.time, sinceMs, untilMs))
+      const values = { ...metadata.get(entry.id) }
+      const inputFiles = []
+      if (spec.session) values.title = entry.title
+      const add = (field, ...texts) => {
+        if (!values[field]) values[field] = []
+        values[field].push(...texts.filter(text => typeof text === 'string' && text !== ''))
+      }
+      for (const question of eligibleQuestions) {
+        for (const part of question.parts.filter(accepts)) {
+          if (spec.question) add('question', part.text)
+          if (spec.question || spec.file) add('file', ...part.files)
+          inputFiles.push(...part.files)
+        }
+        for (const row of question.paragraphs.filter(accepts)) {
+          if (row.kind === 'file') {
+            if (spec.file) add('file', ...row.files, ...(row.filePaths ?? []))
+          } else {
+            const field = row.kind === 'text' ? 'paragraph' : row.kind
+            if (spec[field]) add(field, row.text)
+          }
+        }
+      }
+      const unqualifiedValues = defaultFileSearch ? undefined : { file: inputFiles }
+      const clauses = matchingSearchClauses(values, originalParsed, { unqualifiedFields, unqualifiedValues })
+      if (!filterOnlyQuery && clauses.length === 0) continue
+      const words = [...new Set(clauses.flatMap(c => c.positives.map(t => t.text)))]
+      const parsed = { ...originalParsed, clauses, highlightWords: words }
+      const rowOptions = { unqualifiedFields, partial: true }
+      const titleMatched = Boolean(spec.session && (filterOnlyQuery ? true : matchesTextForField(entry.title, parsed, 'title', rowOptions)))
+      const meta = metadata.get(entry.id)
+      const fieldsMatched = {}
+      if (meta?.note && matchesTextForField(meta.note, parsed, 'note', rowOptions)) {
+        fieldsMatched.noteMatch = snippetOf(meta.note, words, SNIPPET_CHARS)
+      }
+      const tagMatches = meta?.tag?.filter(tag => matchesTextForField(tag, parsed, 'tag', rowOptions))
+      if (tagMatches?.length) fieldsMatched.tagMatches = tagMatches
+      const hasMetadataMatch = Boolean(fieldsMatched.noteMatch || fieldsMatched.tagMatches?.length)
+      const questions = []
       for (const question of (hasTurnScope && !filterOnlyQuery ? entry.questions : [])) {
         if (question.turn < minTurn) continue
         if (!inWindow(question.time, sinceMs, untilMs)) continue
@@ -1597,10 +1705,10 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
         const questionNumber = question.turn
         const parts = question.parts.filter(accepts)
         const partTextHit = spec.question
-          ? parts.find((part) => part.text !== '' && matchesTextForField(part.text, parsed, 'question'))
+          ? parts.find((part) => part.text !== '' && matchesTextForField(part.text, parsed, 'question', rowOptions))
           : undefined
         const partFileHit = (spec.question || spec.file)
-          ? parts.find((part) => matchesFiles(part.files, parsed).length > 0)
+          ? parts.find((part) => matchesFiles(part.files, parsed, [], rowOptions).length > 0)
           : undefined
         const matchedPart = partTextHit !== undefined ? partTextHit : partFileHit
         const questionMatched = matchedPart !== undefined
@@ -1614,7 +1722,7 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
         const anchorText = anchorPart === undefined ? '' : anchorPart.text
         const anchor = anchorText !== '' ? anchorText.slice(0, ANCHOR_CHARS) : anchorPart === undefined ? '' : anchorPart.files[0] || ''
         const questionSeq = anchorPart === undefined ? question.seq : anchorPart.seq
-        const matchedFiles = matchedPart !== undefined && (spec.question || spec.file) ? matchesFiles(matchedPart.files, parsed) : []
+        const matchedFiles = matchedPart !== undefined && (spec.question || spec.file) ? matchesFiles(matchedPart.files, parsed, [], rowOptions) : []
         const paragraphs = []
         /* File and error rows are not numbered paragraphs, so "第 N 段" stays aligned with DSH chat. */
         let paragraphIndex = 0
@@ -1629,8 +1737,9 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
           }
           if (!accepts(paragraph)) continue
           const field = isText ? 'paragraph' : paragraph.kind
-          const textMatched = !isFile && spec[field] && matchesTextForField(paragraph.text, parsed, field)
-          const fileHits = spec.file && isFile ? matchesFiles(paragraph.files, parsed, paragraph.filePaths) : []
+          const textMatched = !isFile && spec[field] && matchesTextForField(paragraph.text, parsed, field, rowOptions)
+          const fileOptions = defaultFileSearch ? rowOptions : { ...rowOptions, unqualifiedFields: unqualifiedFields.filter(f => f !== 'file') }
+          const fileHits = spec.file && isFile ? matchesFiles(paragraph.files, parsed, paragraph.filePaths, fileOptions) : []
           if (!textMatched && fileHits.length === 0) continue
           paragraphCount += 1
           paragraphs.push({
@@ -1656,6 +1765,7 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
           seq: questionSeq,
           surface: anchorPart?.surface,
           number: questionNumber,
+          ...(question.logicalTurn != null && { logicalTurn: question.logicalTurn }),
           anchor,
           text: anchorText === '' ? '' : snippetOf(anchorText, words, QUESTION_CHARS),
           matched: questionMatched,
@@ -1667,7 +1777,8 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
         })
         questionCount += 1
       }
-      if (!titleMatched && !fieldsMatched && questions.length === 0) continue
+      const exclusionOnlyMatch = clauses.some(clause => clause.positives.length === 0)
+      if (!titleMatched && !hasMetadataMatch && questions.length === 0 && !filterOnlyQuery && !exclusionOnlyMatch) continue
       const hasContent = questions.length > 0
       const ids = hasContent ? contentIds : titleIds
       const page = hasContent ? contentPage : titlePage
@@ -1675,7 +1786,7 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
       if (questions.length > MAX_RESULT_QUESTIONS) truncated = true
       if (order === 'relevance') {
         // Keep scores, not unbounded result payloads. Ties retain the normal order.
-        let score = (titleMatched ? 6 : 0) + (fieldsMatched ? 3 : 0)
+        let score = (titleMatched ? 6 : 0) + (hasMetadataMatch ? 3 : 0)
         for (const q of questions) {
           if (q.matched) score += 3
           for (const p of q.paragraphs) score += Math.min(5, p.hits || 1)
@@ -1686,11 +1797,13 @@ async function searchCorpus(corpus, query, scope, spec, parsed, started, filters
       if (page.length >= pageSize) continue
       page.push({
         id: entry.id,
+        highlightWords: words,
         deleted: entry.deleted,
         ...(entry.origin === 'side' ? { origin: 'side', parentSession: entry.parentSession } : {}),
         title: entry.title,
         displayTitle: entry.displayTitle === '' ? entry.title : entry.displayTitle,
         cwd: entry.cwd,
+        ...(project?.id ? { workspaceId: project.id } : {}),
         createdAt: entry.createdAt,
         matched: titleMatched,
         ...fieldsMatched,

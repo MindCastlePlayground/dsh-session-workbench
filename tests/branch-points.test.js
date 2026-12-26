@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 
 let root
 let call
+let sendFirstSideMessage
 
 before(async () => {
   root = await mkdtemp(join(tmpdir(), 'dsm-branch-points-'))
@@ -58,7 +59,16 @@ before(async () => {
     { seq: 7, type: 'session/end-seed', data: { inherited: true } },
   ]
 
+  const main = [nativeSource[0], { ...nativeSource[1], data: { turn: 1, message: { id: 'side-main-msg' } } }, nativeSource[2]]
+  const blank = [...main, nativeSeed[3], { seq: 4, type: 'session/title', data: { title: '侧边对话' } }]
+  const side = [...blank, { seq: 5, type: 'turn/start', data: { turn: 2 } },
+    { seq: 6, type: 'user/message', data: { id: 'side-private' } },
+    { seq: 7, type: 'turn/end', data: { turn: 2 } }]
   const logs = {
+    'side-main': { inheritedEventCount: 0, events: main },
+    'side-used': { inheritedEventCount: 3, events: side },
+    'side-empty': { inheritedEventCount: 3, events: blank },
+    'side-saved': { inheritedEventCount: 8, events: [...side, { ...nativeSeed[3], seq: 8 }] },
     'root-a': { inheritedEventCount: 0, events: [...eventsA, { seq: 6, type: 'session/title', data: { title: 'Root A' } }] },
     'fork-b': { inheritedEventCount: 3, events: [...eventsB, { seq: 6, type: 'session/title', data: { title: 'Fork B' } }] },
     'fork-c': { inheritedEventCount: 3, events: [...eventsB.slice(0, 3), { seq: 3, type: 'session/title', data: { title: 'Fork C' } }] },
@@ -78,6 +88,22 @@ before(async () => {
     ] },
   }
 
+  const locationTurn = (seq, turn, id) => [
+    { seq, type: 'user/message', data: { id: `u-${id}`, source: { kind: 'user' }, content: [{ type: 'text', text: id }] } },
+    { seq: seq + 1, type: 'turn/start', data: { turn } },
+    { seq: seq + 2, type: 'assistant/message', data: { turn, message: { id: `a-${id}` } } },
+    { seq: seq + 3, type: 'turn/end', data: { turn } },
+  ]
+  const locMain = [...locationTurn(0, 1, 'main first'), ...locationTurn(4, 2, 'main second')]
+  const seed = seq => ({ seq, type: 'session/end-seed', data: { inherited: true } })
+  logs['loc-main'] = { inheritedEventCount: 0, events: locMain }
+  logs['loc-empty'] = { inheritedEventCount: 4, events: [...locMain.slice(0, 4), seed(4),
+    { seq: 5, type: 'session/title', data: { title: 'renamed' } }, { seq: 6, type: 'model/change' }] }
+  logs['loc-used'] = { inheritedEventCount: 8, events: [...locMain, seed(8),
+    ...locationTurn(9, 3, 'side first'), ...locationTurn(13, 4, 'side second')] }
+  logs['loc-archived'] = structuredClone(logs['loc-used'])
+  logs['loc-fork'] = { inheritedEventCount: 4, events: [...locMain.slice(0, 4), seed(4)] }
+
   const mk = (id, extra = {}) => ({
     header: { id, cwd: root, createdAt: Date.now(), isSeeded: Boolean(extra.parentSession), delegationDepth: 0, ...extra },
     revision: `rev-${id}`,
@@ -85,6 +111,15 @@ before(async () => {
   })
 
   const snapshots = [
+    mk('loc-main', { createdAt: 1 }),
+    mk('loc-empty', { createdAt: 2, parentSession: 'loc-main', origin: 'side' }),
+    mk('loc-used', { createdAt: 3, parentSession: 'loc-main', origin: 'side' }),
+    mk('loc-archived', { createdAt: 4, parentSession: 'loc-main', origin: 'side' }),
+    mk('loc-fork', { createdAt: 5, parentSession: 'loc-main' }),
+    mk('side-main', { createdAt: 1 }),
+    mk('side-used', { createdAt: 2, parentSession: 'side-main', origin: 'side' }),
+    mk('side-empty', { createdAt: 3, parentSession: 'side-main', origin: 'side' }),
+    mk('side-saved', { createdAt: 4, isSeeded: true }),
     mk('root-a', { createdAt: 1 }),
     mk('fork-b', { parentSession: 'root-a', createdAt: 2 }),
     mk('fork-c', { parentSession: 'fork-b', createdAt: 3 }),
@@ -102,13 +137,22 @@ before(async () => {
     mk('unrelated-native', { createdAt: 23, isSeeded: true }),
   ]
 
+  sendFirstSideMessage = () => {
+    logs['loc-empty'].events.push(...locationTurn(7, 2, 'first sent'))
+    snapshots.find(x => x.header.id === 'loc-empty').revision = 'rev-loc-empty-used'
+  }
+
   const sessions = { get: () => undefined, list: () => [], flush: async () => true, store: new Map() }
   const ctx = {
-    workspaceRegistry: { list: () => [{ id: 'ws-1', path: root }], state: { archivedSessionIds: [] }, archiveSession: async () => {} },
+    workspaceRegistry: { list: () => [{ id: 'ws-1', path: root }], archivedSessionIds: ['loc-archived'], state: { archivedSessionIds: [] }, archiveSession: async () => {} },
     sessionPersistence: {
       list: async () => snapshots,
-      open: async () => ({ read: async () => [], close: async () => {} }),
-      stat: async () => undefined,
+      open: async id => ({
+        inheritedEventCount: logs[id]?.inheritedEventCount,
+        read: async (offset, length) => (logs[id]?.events ?? []).slice(offset, offset + length),
+        close: async () => {},
+      }),
+      stat: async id => id === 'loc-used' ? { revision: 'headerless' } : undefined,
     },
     sessionQuery: {
       readTitleSnapshots: async () => [],
@@ -128,6 +172,7 @@ before(async () => {
 
   call = async (path, body = {}) => {
     const req = Readable.from([Buffer.from(JSON.stringify(body))])
+    req.method = 'POST'
     let status = 200
     let text = ''
     const res = { writeHead: (value) => { status = value }, end: (value) => { text += value || '' } }
@@ -138,6 +183,44 @@ before(async () => {
 
 after(async () => {
   await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
+})
+
+test('empty sides and side-derived copies do not leak into the main branch button', async () => {
+  const res = await call('/archived-sessions/branch-points', { sessionId: 'side-main' })
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.body.points, [])
+  assert.deepEqual(res.body.unanchored, [])
+  assert.deepEqual(res.body.sidePoints.map(point => point.children.map(x => x.id)), [['side-used']])
+  const state = await call('/archived-sessions/sidebar-state')
+  assert.equal(state.body.lineage['side-empty'].empty, true)
+  assert.equal(state.body.lineage['side-used'].empty, false)
+})
+
+test('family tree and location use source cuts and own side turns, refreshing after first send', async () => {
+  const tree = async sessionId => (await call('/archived-sessions/fork-family-tree', { sessionId })).body
+  const location = async sessionId => (await call('/archived-sessions/sidechat', { action: 'location', sessionId })).body
+  const initial = await tree('loc-main')
+  assert.deepEqual(initial.sideChats.map(s => s.id), ['loc-used'])
+  assert.deepEqual(initial.root.children.map(s => s.id), ['loc-fork'])
+  assert.equal(initial.stats.branchPointCount, 1)
+  const used = initial.sideChats[0]
+  assert.equal(used.parentSession, 'loc-main')
+  assert.equal(used.sourceTurn.turn, 2)
+  assert.deepEqual(used.turns.map(t => [t.turn, t.rawTurn, t.preview]), [[1, 3, 'side first'], [2, 4, 'side second']])
+  assert.deepEqual(await location('loc-used'), { parentSession: 'loc-main', sourceTurn: used.sourceTurn })
+  assert.deepEqual(await location('loc-archived'), { parentSession: null, sourceTurn: null })
+  assert.deepEqual(await location('loc-fork'), { parentSession: null, sourceTurn: null })
+  assert.equal((await location('loc-empty')).sourceTurn.turn, 1)
+  assert.equal((await tree('loc-empty')).currentSessionId, 'loc-main')
+  assert.deepEqual((await tree('loc-empty')).sideChats.map(s => s.id), ['loc-used'])
+  sendFirstSideMessage()
+  const updated = await tree('loc-main')
+  assert.deepEqual(updated.sideChats.map(s => s.id).sort(), ['loc-empty', 'loc-used'])
+  const first = updated.sideChats.find(s => s.id === 'loc-empty')
+  assert.equal(first.sourceTurn.turn, 1)
+  assert.deepEqual(first.turns.map(t => [t.turn, t.rawTurn]), [[1, 2]])
+  assert.deepEqual(updated.root.children.map(s => s.id), ['loc-fork'])
+  assert.equal(updated.stats.branchPointCount, 1)
 })
 
 test('branch-points route links all sessions across the fork family at the same reply message', async () => {

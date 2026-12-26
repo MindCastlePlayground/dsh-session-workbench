@@ -1,3 +1,4 @@
+import { installNavigation } from './navigation.jsx'
 import { applySideTools } from './sidechat/client.jsx'
 import { applyCompactionClient } from './compaction/client.jsx'
 import React from 'react'
@@ -16,9 +17,10 @@ export const inject = [...new Set([...managerServices, ...search.inject, ...work
 
 export function apply(ctx) {
   applyPerfClient(ctx)
-  applyManager(ctx)
+  applyManager(ctx, search.openSideTarget)
   ctx.inject(['sessions', 'slots', 'remote', 'remote.models', 'conversation', 'uiWorkspace', 'sidebarRight', 'workspaces'], applySideTools)
-  search.apply(ctx)
+  const navigation = installNavigation(ctx)
+  search.apply(ctx, navigation)
   applyWorkspaceStatus(ctx)
   applyMessageEdit(ctx)
   applyDiagrams(ctx)
