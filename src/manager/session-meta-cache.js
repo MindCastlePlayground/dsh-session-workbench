@@ -148,6 +148,12 @@ export function createSessionMetaCache(opts = {}) {
     partition(ids, statsById) {
       return partitionByCache(ids, statsById, map, Date.now(), ttlMs)
     },
+    revisionChanged(id, stat) {
+      const previous = map.get(String(id))?.fingerprint
+      if (!previous?.startsWith(REVISION_PREFIX)) return false
+      const current = fingerprintOf(stat)
+      return Boolean(current?.startsWith(REVISION_PREFIX) && previous !== current)
+    },
     invalidate(id) {
       if (id == null) return false
       const key = String(id)

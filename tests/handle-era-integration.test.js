@@ -69,7 +69,8 @@ before(async () => {
     sessionQuery: {
       readTitleSnapshots: async (ids) => {
         projectedIds.push(...ids.map(String))
-        return ids.map(() => ({ status: 'fulfilled', value: { session: header, title: { title: 'Handle era session' } } }))
+        const title = revision === 'rev-1' ? 'Handle era session' : 'Handle era updated'
+        return ids.map(() => ({ status: 'fulfilled', value: { session: header, title: { title } } }))
       },
     },
     storageDomain: { get: () => ({ global: { get: () => ({ archivedSessionIds: [] }), set: async () => {} } }) },
@@ -95,7 +96,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function waitForProjection(expectedLength) {
   for (let i = 0; i < 200; i++) {
-    if (projectedIds.length >= expectedLength) return
+    // The projection callback runs before the background writer commits its index.
+    if (projectedIds.length >= expectedLength) {
+      const result = await call('/archived-sessions/sessions')
+      assert.equal(result.status, 200)
+      if (!result.body.warmPending) return result
+    }
     await sleep(25)
   }
   assert.fail(`expected ${expectedLength} projections, got ${projectedIds.length}: ${JSON.stringify(projectedIds)}`)
@@ -108,8 +114,7 @@ test('cold list serves placeholders with zero log reads; titles arrive via backg
   assert.equal(openCount, 0, 'listing must never open a SessionHandle / decode the log')
   assert.equal(first.body.items[0].title, null, 'uncached title is a placeholder until warm finishes')
   assert.equal(first.body.items[0].workspacePath, root, 'cwd comes from snapshot.header even before titles arrive')
-  await waitForProjection(1)
-  const warm = await call('/archived-sessions/sessions', {})
+  const warm = await waitForProjection(1)
   assert.equal(warm.body.items[0].title, 'Handle era session')
   assert.equal(warm.body.items[0].sessionId, 'h-1')
 })
@@ -127,17 +132,17 @@ test('a revision bump re-projects only that session — in the background, still
   const again = await call('/archived-sessions/sessions', {})
   assert.equal(again.status, 200)
   assert.equal(openCount, 0, 'revision bumps never trigger a log read in the request path')
-  await waitForProjection(2)
+  assert.notEqual(again.body.items[0].title, 'Handle era session', 'an old size match cannot override a known revision change')
+  const warm = await waitForProjection(2)
   assert.deepEqual(projectedIds, ['h-1', 'h-1'])
-  const warm = await call('/archived-sessions/sessions', {})
-  assert.equal(warm.body.items[0].title, 'Handle era session')
+  assert.equal(warm.body.items[0].title, 'Handle era updated')
 })
 
 test('handle-era fingerprints persist as sz:sizeBytes, never rev: (issue #8)', async () => {
-  await waitForProjection(2)
   const stored = JSON.parse(await readFile(join(process.env.DSH_SESSIONS_MANAGER_TRASH_DIR, 'title-index.json'), 'utf8'))
   const entry = stored.entries['h-1']
   assert.ok(entry, 'handle-era metadata must now be persisted across restarts (issue #8)')
+  assert.equal(entry.title, 'Handle era updated')
   assert.equal(entry.fingerprint, 'sz:123', 'sizeBytes is the cross-restart change token on the handle era')
   assert.doesNotMatch(entry.fingerprint, /^rev:/, 'revision is instance-scoped and must never be persisted')
 })

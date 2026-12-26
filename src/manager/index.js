@@ -228,6 +228,8 @@ export function apply(ctx) {
       const stat = statsById.get(id)
       const entry = store && store[id]
       if (!stat || !entry) continue
+      // 同一进程中 revision 变更比跨重启的文件大小更可靠。等长改名也要刷新标题。
+      if (metaCache.revisionChanged(id, stat)) continue
       // 持久索引只认可跨重启的指纹（legacy 的文件指纹 / handle 世代的 sz 指纹，
       // 见 session-meta-cache.persistFingerprintOf——issue #8 之前 handle 世代
       // 从不落盘，导致每次重启都全量重新解码）。
