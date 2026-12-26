@@ -175,6 +175,7 @@ function pointHeadingLabel(point) {
 
 export function installBranchPointsIntegration(ctx, {
   openSideTarget,
+  landTreeTurn,
   postJSON,
   openSessionById,
   notify,
@@ -718,7 +719,7 @@ export function installBranchPointsIntegration(ctx, {
 
       const tryScroll = (nodeKey) => {
         if (cancelled || store.pendingJump !== pending) return
-        if (scrollToAnchoredNode(nodeKey)) {
+        if (pending.treeTurn ? landTreeTurn(sid, nodeKey) : scrollToAnchoredNode(nodeKey)) {
           if (store.pendingJump === pending) store.pendingJump = null
           return
         }

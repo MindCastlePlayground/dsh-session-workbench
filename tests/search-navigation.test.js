@@ -57,6 +57,24 @@ test('landing waits for DSH to reveal a folded message and ignores sidebar copie
   }
 })
 
+test('a side landing uses the native conversation even without a tools button', () => {
+  const row = {
+    closest: () => null, getAttribute: () => null, hasAttribute: () => false,
+    getBoundingClientRect: () => ({ width: 400, height: 60 }),
+  }
+  const save = { document: globalThis.document, CSS: globalThis.CSS }
+  try {
+    globalThis.CSS = { escape: x => x }
+    globalThis.document = { querySelectorAll(selector) {
+      assert.equal(selector, '[data-sidechat] [data-conversation-session="child"] [data-chat-node-key="shared"]')
+      return [{ closest: selector => selector === '[inert]' }, row]
+    } }
+    assert.equal(searchRow('child', 'shared', true), row)
+  } finally {
+    Object.assign(globalThis, save)
+  }
+})
+
 test('a search jump and its automatic sidebar opening return to the same result list in one step', () => {
   const history = createHistory()
   const branch = { sessionId: 's1', view: 'dswb-fork-family-tree' }

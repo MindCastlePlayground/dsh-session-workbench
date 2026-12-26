@@ -823,7 +823,7 @@ export function createSearchClient(React) {
     '.dsh-csearch-file{max-width:100%;padding:1px 7px;border:.5px solid var(--dsw-alias-border-l1);border-radius:999px;color:var(--dsw-alias-label-secondary);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '::highlight(dsh-chat-search){background-color:rgba(255,199,0,.5);color:inherit}',
     '.dsh-csearch-rail{position:fixed;width:3px;border-radius:2px;background:rgba(74,144,255,.7);box-shadow:0 0 6px rgba(74,144,255,.45);pointer-events:none;z-index:10}',
-    '.dswb-side-origin,.dswb-side-target{box-shadow:inset 3px 0 var(--dsw-alias-state-business-primary,#4785dc);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4785dc) 7%,transparent)}',
+    '.dswb-side-origin,.dswb-side-target,.dswb-tree-target{box-shadow:inset 3px 0 var(--dsw-alias-state-business-primary,#4785dc);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4785dc) 7%,transparent)}',
     '.dsh-cg-locate{display:none}@media(max-width:767px){.dsh-cg-para:not(:disabled) .dsh-cg-locate{display:inline;margin-right:3px}}',
     '.dsh-csearch-highlight-layer{position:fixed;inset:0;z-index:900;pointer-events:none;overflow:hidden}',
     '.dsh-csearch-highlight{position:absolute;border-radius:2px;background:rgba(255,199,0,.5)}',
@@ -2134,7 +2134,7 @@ export function createSearchClient(React) {
     clearNativeSelection()
     clearRail()
     selectedAnchor = ''
-    selectedRow?.classList?.remove('dswb-side-target')
+    selectedRow?.classList?.remove('dswb-side-target', 'dswb-tree-target')
     selectedRow = null
   }
 
@@ -2331,8 +2331,7 @@ export function createSearchClient(React) {
     if (Math.abs(delta) > 2) scroller.scrollTop += delta
   }
 
-  function jumpToNode(sessionId, target, words) {
-    const row = searchRow(sessionId, target.key, target.side)
+  function jumpToNode(sessionId, target, words, row = searchRow(sessionId, target.key, target.side)) {
     if (!row) return false
     // The two panes lay out independently. The parent must never replace the
     // side's text selection or cancel its pending scroll corrections.
@@ -2353,7 +2352,8 @@ export function createSearchClient(React) {
     const inner = row.closest('[data-step-process-body]')
     if (inner) inner.scrollIntoView({ block: 'nearest', behavior: 'instant' })
     let ranges = scrollAndPaint(row, words, anchor)
-    if (target.side && !words?.length) row.classList.add('dswb-side-target')
+    const marker = target.treeTurn ? 'dswb-tree-target' : target.side && !words?.length ? 'dswb-side-target' : null
+    if (marker) row.classList.add(marker)
     jumpTiming.lastMs = Date.now() - (jumpTiming.requestedAt || Date.now())
     jumpTiming.requestedAt = 0
     // DSH may replace nodes or restore its reading position after mounting.
@@ -2365,7 +2365,7 @@ export function createSearchClient(React) {
         if (!current) return
         if (current !== selectedRow || !rangesAlive(ranges)) {
           ranges = paintHighlight(current, words, conversationScrollerOf(current), anchor)
-          if (target.side && !words?.length) current.classList.add('dswb-side-target')
+          if (marker) current.classList.add(marker)
         }
         reassertLanding(current, anchor, delay)
       }, delay)
@@ -2375,6 +2375,17 @@ export function createSearchClient(React) {
   }
 
   // #endregion
+
+  // A freshly mounted chat can restore its tail position after the first frame.
+  // Tree picks use the same scoped scroll and cancellable corrections as search.
+  function landTreeTurn(sessionId, key) {
+    const row = searchRow(sessionId, key)
+    if (!row) return false
+    cancelPendingJump()
+    clearHighlight()
+    const anchor = row.textContent.trim().slice(0, PARAGRAPH_ANCHOR_CHARS)
+    return jumpToNode(sessionId, { key, anchor, occurrence: 0, treeTurn: true }, [], row)
+  }
 
   // #region Right sidebar entry points
 
@@ -6077,6 +6088,7 @@ export function createSearchClient(React) {
   return {
     inject: ['slots', 'locale'],
     openSideTarget,
+    landTreeTurn,
     apply,
     build: BUILD,
     highlight: HIGHLIGHT,

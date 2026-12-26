@@ -17,8 +17,8 @@ export const inject = [...new Set([...managerServices, ...search.inject, ...work
 
 export function apply(ctx) {
   applyPerfClient(ctx)
-  applyManager(ctx, search.openSideTarget)
-  ctx.inject(['sessions', 'slots', 'remote', 'remote.models', 'conversation', 'uiWorkspace', 'sidebarRight', 'workspaces'], applySideTools)
+  applyManager(ctx, search)
+  ctx.inject(['sessions', 'slots', 'conversation', 'uiWorkspace', 'sidebarRight', 'workspaces'], applySideTools)
   const navigation = installNavigation(ctx)
   search.apply(ctx, navigation)
   applyWorkspaceStatus(ctx)

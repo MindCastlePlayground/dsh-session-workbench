@@ -23,11 +23,10 @@ export function resolveSearchNode(order, nodes, target, textOf, turnOf) {
 
 export function searchRow(sessionId, key, side = false) {
   const escape = value => CSS.escape(String(value))
-  const selector = '[data-chat-node-key="' + escape(key) + '"]'
-  const rows = side
-    ? document.querySelector('[data-dswb-side="' + escape(sessionId) + '"]')?.closest('[data-sidechat]')?.querySelectorAll(selector)
-    : document.querySelectorAll('[data-conversation-session="' + escape(sessionId) + '"] ' + selector)
-  for (const row of rows ?? []) {
+  // Both panes carry the native Session id, even when composer tools aren't mounted.
+  const pane = (side ? '[data-sidechat] ' : '') + '[data-conversation-session="' + escape(sessionId) + '"]'
+  const rows = document.querySelectorAll(pane + ' [data-chat-node-key="' + escape(key) + '"]')
+  for (const row of rows) {
     if (row.closest(side ? '[inert]' : '[data-sidebar-right-tab], [data-sidechat], [inert]')) continue
     // DSH listens for the same reveal event used by the browser's Find command.
     for (let parent = row; parent; parent = parent.parentElement) {

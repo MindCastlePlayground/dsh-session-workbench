@@ -47,7 +47,9 @@ dsh plugin --profile web add ./dsh-session-workbench-<version>.tgz
 
 安装后刷新页面并确认已出现工作台入口。首次安装时，未启用配置热加载的宿主需要重新启动才能加载插件。如果同一 profile 已启用 `dsh-sessions-manager` 或 `dsh-chat-search`，先停用旧插件以避免路由、菜单或快捷键重复。工作台沿用原有的管理数据和搜索设置目录，无需复制会话文件。
 
-**DSH 0.3 与 0.4**　工作台 2.2.0 可以在升级宿主前后安装。0.3 继续按目录分组，0.4 按工作区 ID 区分同目录的项目。旧筛选仍按路径匹配，在面板重新选择工作区后按 ID 保存。导入和移动时，若多个工作区共用目录，请从列表选择具体项目。同目录切换只转移归属，已有的环境绑定不同时追加一条变更记录。
+**DSH 0.2.x**　推荐使用工作台 2.2.1 或更新版本。旧客户端没有右栏全屏功能时，也能从命中消息返回搜索结果。双击分支树中的轮次会滚动到目标消息并高亮。0.2.2-rc.5 可直接使用主会话功能，0.2.3-alpha.3 还能配合对应版本的官方侧聊插件定位右栏消息。
+
+**DSH 0.3 与 0.4**　工作台 2.2 系列可以在升级宿主前后安装。0.3 继续按目录分组，0.4 按工作区 ID 区分同目录的项目。旧筛选仍按路径匹配，在面板重新选择工作区后按 ID 保存。导入和移动时，若多个工作区共用目录，请从列表选择具体项目。同目录切换只转移归属，已有的环境绑定不同时追加一条变更记录。
 
 首次启动 DSH 0.4 前，请在所有宿主退出后备份 DSH_HOME 下的 `storages/workspace.json` 和 `storages/schedule.json`。使用 SQLite 存储时备份对应数据库。旧宿主无法读取 v3 存储和带 `environment/change` 的原始日志。回到旧版时使用独立目录，通过工作台导出和导入单个会话。导入到 0.3 时会把环境标识保留为历史信息，额外目录权限不随档案迁移，原始数据保持不变。
 
@@ -109,11 +111,11 @@ try {
 
 ## 官方侧边对话
 
-工作台 2.1.1 识别 DSH 的 `origin: 'side'` 会话。创建和显示右侧标签页需要另行启用官方实验插件。请在使用工作台的同一个 profile 安装与宿主版本匹配的插件。以下命令适用于 DSH 0.4.0-alpha.1，两个 profile 选其一。使用旧宿主时将版本替换为对应的 `0.3.0-rc.4` 或 `0.3.0-rc.5`。
+工作台识别 DSH 的 `origin: 'side'` 会话。创建和显示右侧标签页需要另行启用官方实验插件。请在使用工作台的同一个 profile 安装与宿主版本匹配的插件。以下命令适用于 DSH 0.4.0-alpha.2，两个 profile 选其一。其他宿主请替换为对应版本，例如 `0.2.3-alpha.3`、`0.3.0-rc.4` 或 `0.3.0-rc.5`。
 
 ```sh
-dsh plugin --profile desktop add @deepseek-ai/dsh-client-ui-sidechat@0.4.0-alpha.1
-dsh plugin --profile web add @deepseek-ai/dsh-client-ui-sidechat@0.4.0-alpha.1
+dsh plugin --profile desktop add @deepseek-ai/dsh-client-ui-sidechat@0.4.0-alpha.2
+dsh plugin --profile web add @deepseek-ai/dsh-client-ui-sidechat@0.4.0-alpha.2
 ```
 
 在已开始对话的主会话输入 `/side`，或按 Windows 的 `Ctrl+Alt+S`、macOS 的 `⌥⌘S`。选中正文再点「侧边对话」可以带上所选文字。官方插件不支持从空白会话、子代理或侧聊再开侧聊。

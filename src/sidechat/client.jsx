@@ -61,8 +61,15 @@ function SideTools({ ctx, sessionId, parentId }) {
       setBefore(result.before)
     }).catch(e => { if (!signal.aborted) setError(e.message) })
       .finally(() => { if (!signal.aborted) setBusy(false) })
-    const remote = ctx.get('remote')?.models
-    if (remote) remote.catalog().then(result => {
+    // Through 0.2.3-alpha.3 the catalog belonged to the Session service.
+    const loadCatalog = async () => {
+      const models = ctx.get('remote.models')
+      if (typeof models?.catalog === 'function') return models.catalog()
+      const session = ctx.get('remote.session')
+      if (typeof session?.modelCatalog === 'function') return session.modelCatalog()
+      throw new Error('当前客户端未提供模型目录')
+    }
+    loadCatalog().then(result => {
       if (signal.aborted) return
       if (!result.ok) throw result.error
       setModels(result.value.groups.flatMap(group => group.models.map(m => ({

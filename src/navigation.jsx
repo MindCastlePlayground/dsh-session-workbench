@@ -76,7 +76,8 @@ export function installNavigation(ctx) {
     const bar = right()
     if (bar && bar.mounted?.getSnapshot() === pending.sessionId) {
       if (side && activeSidechatId(bar) !== side) return
-      if (chatOnly && !side && bar.isFullscreen()) {
+      // DSH 0.2.2 has a right pane without the fullscreen API.
+      if (chatOnly && !side && bar.isFullscreen?.()) {
         if (fromPanel) fromSearch = true
         bar.toggleExpanded()
       }
@@ -84,8 +85,8 @@ export function installNavigation(ctx) {
         if (tab) {
           bar.focus(tab.id)
           if (!bar.isExpanded()) bar.toggleExpanded()
-          if (fullscreen && !bar.isFullscreen()) bar.enterFullscreen()
-          if (!fullscreen && bar.isFullscreen()) bar.exitFullscreen()
+          if (fullscreen && !bar.isFullscreen?.()) bar.enterFullscreen?.()
+          if (!fullscreen && bar.isFullscreen?.()) bar.exitFullscreen?.()
         } else if (bar.isExpanded()) bar.toggleExpanded()
       }
     }

@@ -663,9 +663,9 @@ let dsmLastActiveReport = { id: null, at: 0 }
  */
 async function reportActiveSession(force) {
   const id = dsmActiveSessionId()
-  const sideSessionIds = [...document.querySelectorAll('[data-sidechat] [data-dswb-side]')]
-    .filter(button => button.getClientRects().length > 0)
-    .map(button => button.dataset.dswbSide)
+  const sideSessionIds = [...document.querySelectorAll('[data-sidechat] [data-conversation-session]')]
+    .filter(pane => pane.getClientRects().length > 0 && !pane.closest('[inert]'))
+    .map(pane => pane.dataset.conversationSession)
   const now = Date.now()
   const key = JSON.stringify([id, ...sideSessionIds])
   if (!force && key === dsmLastActiveReport.id && now - dsmLastActiveReport.at < DSM_ACTIVE_MIN_REPORT_MS) return
@@ -6610,7 +6610,7 @@ function installSidebarDragAutoScroll() {
   return dispose
 }
 
-export function apply(ctx, openSideTarget) {
+export function apply(ctx, { openSideTarget, landTreeTurn } = {}) {
   dsmClientCtx = ctx
   dsmLoadCapabilities()
   // 活跃会话心跳：页面隐藏时不发（用户没在看；host 侧 TTL 到期后自然失效，
@@ -6654,6 +6654,7 @@ export function apply(ctx, openSideTarget) {
   if (disposeDragAutoScroll) ctx.effect(() => disposeDragAutoScroll)
   const branchNavigation = installBranchPointsIntegration(ctx, {
     openSideTarget,
+    landTreeTurn,
     postJSON,
     openSessionById: dsmOpenSessionById,
     notify: dsmNotify,
