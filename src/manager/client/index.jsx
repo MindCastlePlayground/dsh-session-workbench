@@ -5877,12 +5877,14 @@ function installSidebarStatusDots() {
         existingDraftIco.remove()
       }
       // 收集本行所属的列表容器用于草稿排序（使用 CSS order 不破坏 React DOM 顺序）
-      // rc.4 wraps each Session in a span. Expanded agents are siblings of
-      // the row inside that wrapper and must move with it.
+      // HoverCard adds a live region next to the row while its preview is open.
+      // Keep sorting the same wrapper through hover and subagent expansion.
       const wrapper = row.parentElement
+      let sibling = row.nextElementSibling
+      while (sibling?.matches('[role="status"],[data-dsm-subs]')) sibling = sibling.nextElementSibling
       const rowItemEl = wrapper?.matches('span,div') && !wrapper.hasAttribute('role')
         && wrapper.firstElementChild === row && !wrapper.matches('[class*="_groupSection"]')
-        && (!row.nextElementSibling || row.nextElementSibling.hasAttribute('data-dsm-subs'))
+        && !sibling
         ? wrapper : row
       const listContainer = rowItemEl && rowItemEl.parentElement
       if (listContainer && listContainer !== document.body) {

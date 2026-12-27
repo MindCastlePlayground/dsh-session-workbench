@@ -369,9 +369,18 @@ export function WorkspaceStatus({
       else header.removeAttribute(DOM_ATTRS.HEADER_HIDDEN)
     }
     const targetTop = savedScrollRef.current[mode] ?? 0
+    const suspended = []
     if (listArea) {
-      if (mode === VIEW_MODE.MESSAGES) listArea.setAttribute(DOM_ATTRS.VIEW, DOM_ATTRS.VIEW_MESSAGES)
-      else listArea.removeAttribute(DOM_ATTRS.VIEW)
+      if (mode === VIEW_MODE.MESSAGES) {
+        // Native hover cards live outside the tree. DSH dismisses them when
+        // their anchor's ancestors become inert, before the anchor disappears.
+        for (const child of listArea.children) {
+          if (child.hasAttribute(DOM_ATTRS.MESSAGES_HOST) || child.hasAttribute('inert')) continue
+          child.setAttribute('inert', '')
+          suspended.push(child)
+        }
+        listArea.setAttribute(DOM_ATTRS.VIEW, DOM_ATTRS.VIEW_MESSAGES)
+      } else listArea.removeAttribute(DOM_ATTRS.VIEW)
       if (listArea.scrollTop !== targetTop) listArea.scrollTop = targetTop
     }
     stickyRef.current?.sync(listArea, isWide && mode === VIEW_MODE.WORKSPACES)
@@ -391,6 +400,7 @@ export function WorkspaceStatus({
     }
 
     return () => {
+      for (const child of suspended) child.removeAttribute('inert')
       if (rafId !== 0 && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(rafId)
       }

@@ -9,6 +9,8 @@ const CSS = `
 .dswb-back:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dswb-back:active{background:var(--dsw-alias-interactive-bg-active)}
 .dswb-back:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
+/* The slot uses display:contents. Its flex parent must fit other full-width actions too. */
+div:has(> [data-slot="sidebar.footer.action"] .dswb-back){flex-wrap:wrap;max-width:100%}
 .dswb-back--sidebar{width:100%;height:34px;justify-content:flex-start;gap:9px;padding:0 9px}
 .dswb-back kbd{margin-left:auto;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px}
 .dswb-back--result{color:var(--dsw-alias-state-business-primary);background:color-mix(in srgb,currentColor 8%,transparent)}

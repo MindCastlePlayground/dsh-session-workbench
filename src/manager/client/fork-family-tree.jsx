@@ -174,9 +174,9 @@ const FORK_TREE_CSS = `
 .dswb-fft-jump input{width:66px;padding:0 8px;height:28px;color:inherit;font:inherit;font-variant-numeric:tabular-nums;background:var(--dsw-alias-bg-base,transparent);border:0;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3,#8885);border-radius:var(--dsw-radius-sm,8px)}
 @media(max-width:640px){.dswb-fft-footer{flex-wrap:wrap;gap:6px}.dswb-fft-preview-text{flex-basis:100%!important}.dswb-fft-host .dswb-fft-btn{min-height:32px}.dswb-fft-tb-right{gap:4px}}
 .dswb-fft-node{position:absolute;box-sizing:border-box;user-select:none}
-.dswb-fft-branch-card{position:relative;display:flex;flex-direction:column;justify-content:center;gap:3px;width:100%;height:100%;padding:6px 10px 6px 13px;border-radius:10px;border:1px solid var(--fft-border);background:var(--dsw-alias-bg-layer-1,#161b26);box-shadow:0 2px 10px rgba(0,0,0,.12);color:var(--dsw-alias-label-primary,inherit);cursor:pointer;transition:transform .14s ease,box-shadow .14s ease,border-color .14s ease;overflow:hidden;text-align:left}
+.dswb-fft-branch-card{position:relative;display:flex;flex-direction:column;justify-content:center;gap:3px;width:100%;height:100%;padding:6px 10px 6px 13px;border-radius:10px;border:1px solid var(--fft-border);background:var(--dsw-alias-bg-layer-1,#161b26);box-shadow:0 2px 10px rgba(0,0,0,.12);color:var(--dsw-alias-label-primary,inherit);cursor:pointer;transition:box-shadow .14s ease,border-color .14s ease;overflow:hidden;text-align:left}
 .dswb-fft-branch-card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3.5px;background:var(--fft-stroke)}
-@media (hover:hover){.dswb-fft-branch-card:hover{transform:translateY(-1px);box-shadow:0 5px 16px rgba(0,0,0,.2)}}
+@media (hover:hover){.dswb-fft-branch-card:hover{box-shadow:0 5px 16px rgba(0,0,0,.2)}}
 .dswb-fft-branch-card.is-current{background:color-mix(in srgb,var(--fft-stroke) 12%,var(--dsw-alias-bg-layer-1,#161b26));box-shadow:0 0 0 1.5px var(--fft-stroke),0 6px 18px rgba(0,0,0,.2)}
 .dswb-fft-branch-card.is-selected{outline:2px solid var(--dsw-alias-state-business-primary,#5b7cfa);outline-offset:1px}
 .dswb-fft-branch-top{display:flex;align-items:center;gap:5px;min-width:0;width:100%}
@@ -184,8 +184,8 @@ const FORK_TREE_CSS = `
 .dswb-fft-branch-title{flex:1;min-width:0;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dswb-fft-branch-meta{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#8b95a7);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .dswb-fft-cur-tag{flex:none;font-size:10px;font-weight:600;padding:1px 5px;border-radius:4px;background:var(--dsw-alias-state-business-primary,#5b7cfa);color:var(--dsw-alias-label-on-color,#fff)}
-.dswb-fft-fork-card{position:relative;display:flex;flex-direction:column;justify-content:center;gap:3px;width:100%;height:100%;padding:5px 9px;border-radius:10px;border:1.5px solid var(--fft-stroke);background:color-mix(in srgb,var(--fft-stroke) 10%,var(--dsw-alias-bg-layer-1,#161b26));color:var(--dsw-alias-label-primary,inherit);cursor:pointer;transition:transform .14s ease,box-shadow .14s ease,border-color .14s ease;overflow:hidden;text-align:left}
-@media (hover:hover){.dswb-fft-fork-card:hover{transform:translateY(-1px);box-shadow:0 4px 14px color-mix(in srgb,var(--fft-stroke) 22%,transparent)}}
+.dswb-fft-fork-card{position:relative;display:flex;flex-direction:column;justify-content:center;gap:3px;width:100%;height:100%;padding:5px 9px;border-radius:10px;border:1.5px solid var(--fft-stroke);background:color-mix(in srgb,var(--fft-stroke) 10%,var(--dsw-alias-bg-layer-1,#161b26));color:var(--dsw-alias-label-primary,inherit);cursor:pointer;transition:box-shadow .14s ease,border-color .14s ease;overflow:hidden;text-align:left}
+@media (hover:hover){.dswb-fft-fork-card:hover{box-shadow:0 4px 14px color-mix(in srgb,var(--fft-stroke) 22%,transparent)}}
 .dswb-fft-fork-card.is-selected{box-shadow:0 0 0 2.5px var(--dsw-alias-state-business-primary,#5b7cfa)}
 .dswb-fft-fork-top{display:flex;align-items:center;justify-content:space-between;gap:5px;width:100%}
 .dswb-fft-fork-turn{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;font-weight:700;color:var(--fft-text)}
@@ -202,8 +202,8 @@ const FORK_TREE_CSS = `
 .dswb-fft-fork-prev{font-size:11px;line-height:1.3;color:var(--dsw-alias-label-primary,inherit);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}
 .dswb-fft-fork-group{position:absolute;border-radius:12px;border:1px dashed color-mix(in srgb,var(--fft-stroke) 32%,transparent);background:color-mix(in srgb,var(--fft-stroke) 4%,transparent);pointer-events:none;box-sizing:border-box}
 .dswb-fft-fork-group-lbl{position:absolute;top:-9px;left:12px;padding:0 6px;border-radius:4px;background:var(--dsw-alias-bg-base,#111520);color:var(--fft-text);font-size:10px;font-weight:600;letter-spacing:.01em;font-variant-numeric:tabular-nums}
-.dswb-fft-turn-card{display:flex;flex-direction:column;justify-content:center;gap:2px;width:100%;height:100%;padding:5px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.24));background:var(--dsw-alias-bg-layer-1,#161b26);color:var(--dsw-alias-label-primary,inherit);cursor:pointer;transition:border-color .14s ease,transform .14s ease,background-color .14s ease;overflow:hidden;text-align:left}
-@media (hover:hover){.dswb-fft-turn-card:hover{border-color:var(--fft-stroke);transform:translateY(-1px)}}
+.dswb-fft-turn-card{display:flex;flex-direction:column;justify-content:center;gap:2px;width:100%;height:100%;padding:5px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.24));background:var(--dsw-alias-bg-layer-1,#161b26);color:var(--dsw-alias-label-primary,inherit);cursor:pointer;transition:border-color .14s ease,background-color .14s ease;overflow:hidden;text-align:left}
+@media (hover:hover){.dswb-fft-turn-card:hover{border-color:var(--fft-stroke)}}
 .dswb-fft-turn-card.is-selected{border-color:var(--dsw-alias-state-business-primary,#5b7cfa);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 26%,transparent)}
 .dswb-fft-turn-head{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:10px;color:var(--dsw-alias-label-tertiary,#8b95a7);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .dswb-fft-turn-badges{display:inline-flex;align-items:center;gap:4px;min-width:0}
