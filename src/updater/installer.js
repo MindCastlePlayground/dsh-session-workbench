@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { GITHUB_DEFAULTS, INSTALL_SOURCE, UPDATER_ENV, UPDATER_ERROR_CODE, UPDATER_LIMITS } from './constants.js'
-import { UpdaterError } from './github.js'
+import { hashFileSha256, UpdaterError } from './github.js'
 import { normalizeVersion } from './semver.js'
 
 export function classifyInstallSource(spec) {
@@ -105,6 +105,7 @@ export function detectProfileEnvironment(ctx, options = {}) {
   return {
     profileDir,
     profileName,
+    pluginManager: profileCtx?.dir && ctx?.get?.('pluginManager'),
     packageManager,
     installSource,
     installSpec,
@@ -221,7 +222,7 @@ export function runCommandCapture(command, args, options = {}) {
 export function readInstalledVersionInProfile(profileDir) {
   const pkgPath = join(profileDir, 'node_modules', GITHUB_DEFAULTS.PACKAGE_NAME, 'package.json')
   const pkg = readJsonSafe(pkgPath)
-  return pkg && typeof pkg.version === 'string' ? normalizeVersion(pkg.version) : null
+  return pkg?.name === GITHUB_DEFAULTS.PACKAGE_NAME && typeof pkg.version === 'string' ? normalizeVersion(pkg.version) : null
 }
 
 export async function installDownloadedTarball(tgzPath, expectedVersion, profileEnv, options = {}) {
@@ -233,6 +234,32 @@ export async function installDownloadedTarball(tgzPath, expectedVersion, profile
   }
   if (!tgzPath || !existsSync(tgzPath)) {
     throw new UpdaterError(UPDATER_ERROR_CODE.NO_ASSET, '安装包文件不存在，请重新下载')
+  }
+
+  if (options.sha256 && await hashFileSha256(tgzPath) !== options.sha256) {
+    throw new UpdaterError(UPDATER_ERROR_CODE.INSTALL_FAILED, '安装包在下载后已改变，请重新下载')
+  }
+  const manager = profileEnv.pluginManager
+  if (typeof manager?.installBundle === 'function') {
+    const name = GITHUB_DEFAULTS.PACKAGE_NAME
+    const version = normalizeVersion(expectedVersion)
+    if (!version || basename(tgzPath) !== name + '-' + version + '.tgz' ||
+        readInstalledVersionInProfile(profileEnv.profileDir) !== options.currentVersion) {
+      throw new UpdaterError(UPDATER_ERROR_CODE.VERSION_MISMATCH, '安装包或当前配置中的工作台版本不匹配，请重新检查更新')
+    }
+    let result
+    try {
+      result = await manager.installBundle(tgzPath, { enabled: true, expected: { name, version } })
+    } catch (error) {
+      throw new UpdaterError(UPDATER_ERROR_CODE.INSTALL_FAILED, error.message || 'DSH 未能安装工作台')
+    }
+    if (!['applied', 'restart-required'].includes(result?.application)) {
+      throw new UpdaterError(UPDATER_ERROR_CODE.INSTALL_FAILED, 'DSH 未确认安装结果')
+    }
+    if (readInstalledVersionInProfile(profileEnv.profileDir) !== version) {
+      throw new UpdaterError(UPDATER_ERROR_CODE.VERSION_MISMATCH, '已安装的工作台版本与目标版本不一致')
+    }
+    return { installedVersion: version, restartRequired: result.application === 'restart-required' }
   }
 
   const cmdSpec = resolveInstallCommand(profileEnv, tgzPath, options)

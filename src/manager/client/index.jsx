@@ -1776,8 +1776,7 @@ function SessionPanel({ workspacesSvc, close }) {
         setSessions(visible)
         setWorkspaces(works.items || [])
         setCapabilities(caps || null)
-        // 构建指纹打到控制台：面板行为与源码不一致时，第一件事就是核对这行——
-        // host 端只在宿主启动时加载一次，不重启宿主看到的永远是旧代码。
+        // 插件热更新时，页面可能先于宿主完成替换。
         if (caps && caps.buildStamp) console.info('[dsh-sessions-manager] host build:', caps.buildStamp)
         if (keepSelection) {
           const visibleIds = new Set(visible.map((x) => String(x.sessionId)))
@@ -1819,6 +1818,13 @@ function SessionPanel({ workspacesSvc, close }) {
   // 不引入任何周期性刷新。
   const refreshRef = useRef(null)
   refreshRef.current = refresh
+  const installedBuild = updater.status?.state === 'installed' && !updater.status.restartRequired
+    ? updater.status.buildStamp : null
+  useEffect(() => {
+    if (installedBuild && capabilities?.buildStamp && installedBuild !== capabilities.buildStamp) {
+      refreshRef.current({ keepSelection: true })
+    }
+  }, [installedBuild, capabilities?.buildStamp])
   useEffect(() => dsmOnWarmDone(() => { if (refreshRef.current) refreshRef.current() }), [])
   // T2：侧栏适配器停用（或宿主未装侧栏）时，排队移动通知走面板 toast 通道。
   useEffect(() => dsmOnNotice((text, kind) => showToast(text, kind)), [])

@@ -129,9 +129,12 @@ async function findReusableDownload(release, updateDir) {
   }
 }
 
+// installBundle disposes the old routes and mounts the new ones before resolving.
+const activeInstalls = globalThis[Symbol.for('dsh-session-workbench.installing')] ??= new Map()
+
 export function createUpdaterController(ctx, options = {}) {
-  const currentVersion = resolveCurrentVersion(options.currentVersion)
-  const buildStamp = options.buildStamp || BUILD_STAMP
+  let currentVersion = resolveCurrentVersion(options.currentVersion)
+  let buildStamp = options.buildStamp || BUILD_STAMP
   const repo = resolveRepo(options.repo)
   const updateDir = resolveUpdateDir(options.updateDir)
   const profileEnv = options.profileEnv || detectProfileEnvironment(ctx, options)
@@ -150,6 +153,22 @@ export function createUpdaterController(ctx, options = {}) {
   let lastError = null
   let activeAbort = null
   let activeTask = null
+
+  const pending = activeInstalls.get(profileEnv.profileDir)
+  if (pending) {
+    state = UPDATER_STATE.INSTALLING
+    latestRelease = pending.release
+    checkedAt = pending.checkedAt
+    pending.runtime = { currentVersion, buildStamp }
+    pending.finish = result => {
+      state = result.state
+      installedVersion = result.installedVersion
+      restartRequired = result.restartRequired
+      installLog = result.installLog
+      lastError = result.error
+      hasUpdate = result.hasUpdate
+    }
+  }
 
   function createTraceRecorder(actionLabel) {
     const startedAt = Date.now()
@@ -206,7 +225,8 @@ export function createUpdaterController(ctx, options = {}) {
   }
 
   function isBusy() {
-    return state === UPDATER_STATE.CHECKING || state === UPDATER_STATE.DOWNLOADING || state === UPDATER_STATE.INSTALLING
+    return state === UPDATER_STATE.CHECKING || state === UPDATER_STATE.DOWNLOADING ||
+      state === UPDATER_STATE.INSTALLING || activeInstalls.has(profileEnv.profileDir)
   }
 
   async function check() {
@@ -239,9 +259,9 @@ export function createUpdaterController(ctx, options = {}) {
       checkedAt = new Date().toISOString()
       hasUpdate = isNewerVersion(release.version, currentVersion)
 
-      if (installedVersion && release.version === installedVersion) {
+      if (restartRequired && release.version === installedVersion) {
         state = UPDATER_STATE.INSTALLED
-        restartRequired = true
+        hasUpdate = false
         return snapshot()
       }
 
@@ -280,8 +300,12 @@ export function createUpdaterController(ctx, options = {}) {
     state = UPDATER_STATE.INSTALLING
     lastError = null
     installLog = ''
+    const handoff = { release: latestRelease, checkedAt }
+    activeInstalls.set(profileEnv.profileDir, handoff)
     try {
       const result = await installDownloadedTarball(downloaded.filePath, downloaded.version, profileEnv, {
+        currentVersion,
+        sha256: downloaded.sha256,
         runCommand: options.runCommand,
         timeoutMs: options.installTimeoutMs,
         skipVersionVerify: options.skipVersionVerify,
@@ -289,8 +313,10 @@ export function createUpdaterController(ctx, options = {}) {
         env: options.env,
         pnpmCommand: options.pnpmCommand,
       })
+      if (handoff.runtime) ({ currentVersion, buildStamp } = handoff.runtime)
       installedVersion = result.installedVersion
-      restartRequired = Boolean(result.restartRequired)
+      restartRequired = result.restartRequired || currentVersion !== installedVersion
+      hasUpdate = false
       installLog = result.output || ''
       state = UPDATER_STATE.INSTALLED
       return snapshot()
@@ -301,6 +327,9 @@ export function createUpdaterController(ctx, options = {}) {
       }
       state = UPDATER_STATE.ERROR
       return snapshot()
+    } finally {
+      activeInstalls.delete(profileEnv.profileDir)
+      handoff.finish?.(snapshot())
     }
   }
 
@@ -308,7 +337,7 @@ export function createUpdaterController(ctx, options = {}) {
     if (isBusy()) {
       throw new UpdaterError(UPDATER_ERROR_CODE.BUSY, '当前已有更新操作正在进行中')
     }
-    if (!latestRelease) {
+    if (!latestRelease || !hasUpdate) {
       throw new UpdaterError(UPDATER_ERROR_CODE.INVALID_STATE, '请先检查更新')
     }
     if (!latestRelease.downloadUrl || !latestRelease.assetName) {
@@ -382,6 +411,9 @@ export function createUpdaterController(ctx, options = {}) {
     if (!downloaded || !downloaded.filePath) {
       throw new UpdaterError(UPDATER_ERROR_CODE.INVALID_STATE, '尚未下载安装包，请先下载更新')
     }
+    if (!hasUpdate || latestRelease?.version !== downloaded.version) {
+      throw new UpdaterError(UPDATER_ERROR_CODE.INVALID_STATE, '请重新检查可用更新')
+    }
     if (!profileEnv.canInstall) {
       throw new UpdaterError(UPDATER_ERROR_CODE.PROFILE_NOT_FOUND, profileEnv.installBlockedReason || '当前环境不支持自动安装')
     }
@@ -407,7 +439,7 @@ export function createUpdaterController(ctx, options = {}) {
   }
 
   function dispose() {
-    if (activeAbort) {
+    if (activeAbort && state !== UPDATER_STATE.INSTALLING) {
       try { activeAbort.abort() } catch { /* ignore */ }
       activeAbort = null
     }

@@ -4,27 +4,49 @@ import { activeSidechatId } from './sidechat/navigation.js'
 import { createHistory, sidebarSearchHistory } from './navigation.js'
 
 const CSS = `
-.dswb-back{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;gap:6px;min-width:28px;height:28px;padding:0 6px;border:0;border-radius:var(--dsw-radius-sm,7px);font:inherit;font-size:13px;white-space:nowrap;color:var(--dsw-alias-label-primary);background:transparent;cursor:pointer;-webkit-app-region:no-drag}
-.dswb-back svg{width:16px;height:16px;flex:none}
-.dswb-back:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.dswb-back:active{background:var(--dsw-alias-interactive-bg-active)}
-.dswb-back:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
-/* The slot uses display:contents. Its flex parent must fit other full-width actions too. */
-div:has(> [data-slot="sidebar.footer.action"] .dswb-back){flex-wrap:wrap;max-width:100%}
-.dswb-back--sidebar{width:100%;height:34px;justify-content:flex-start;gap:9px;padding:0 9px}
-.dswb-back kbd{margin-left:auto;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px}
-.dswb-back--result{color:var(--dsw-alias-state-business-primary);background:color-mix(in srgb,currentColor 8%,transparent)}
-.dswb-back--strip{order:-1;align-self:center;margin-right:4px}
-.dswb-back .dswb-back-short{display:none}
-@media(max-width:900px){
-  .dswb-back .dswb-back-long{display:none}
-  .dswb-back .dswb-back-short{display:inline}
-  .dswb-back:has(.dswb-back-short){gap:2px;font-size:12px;padding:0 4px}
-}
+.dswb-nav{display:inline-flex;align-items:center;flex:none;gap:2px;-webkit-app-region:no-drag}
+.dswb-nav button{appearance:none;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--dsw-radius-sm,7px);color:var(--dsw-alias-label-primary);background:transparent;cursor:pointer;-webkit-app-region:no-drag}
+.dswb-nav button:disabled{opacity:.32;cursor:default}
+.dswb-nav button:enabled:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dswb-nav button:enabled:active{background:var(--dsw-alias-interactive-bg-active)}
+.dswb-nav button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
+.dswb-nav--strip{order:-1;align-self:center;margin-right:4px}
+[data-window-drag]:has(> .dswb-nav--logo) > [data-sidebar-toggle]{order:1}
+html:not([data-windows-titlebar]) [data-sidebar-collapsed]:not([data-sidebar-drawer]) [data-window-drag]:has(> .dswb-nav--logo){flex-direction:column;height:auto;gap:4px}
+[data-sidebar-collapsed]:not([data-sidebar-drawer]) [data-window-drag]:has(> .dswb-nav--logo) > [data-sidebar-toggle]{order:0}
+html:not([data-windows-titlebar]) [data-sidebar-collapsed]:not([data-sidebar-drawer]) .dswb-nav--logo{flex-direction:column}
+/* Windows collapses the sidebar to zero and moves its two native actions into the caption. */
+html[data-windows-titlebar]:has([data-sidebar-collapsed]:not([data-sidebar-drawer]) .dswb-nav--logo){--dsh-windows-menu-start:150px}
+[data-windows-titlebar] [data-sidebar-collapsed]:not([data-sidebar-drawer]) .dswb-nav--logo{position:fixed;left:84px;top:calc((var(--dsh-windows-titlebar-height) - 28px)/2);z-index:30}
 `
 
+// The brand slots are inside the host's New Session button. Mount a sibling
+// in the same drag row so a history click cannot start a session.
+function logoRow() {
+  const bar = document.querySelector('[data-slot="sidebar"]')
+  const brand = bar?.querySelector('[data-slot="sidebar.brand.name"]') ?? bar?.querySelector('[data-sidebar-toggle]')
+  return brand?.closest('[data-window-drag]') ?? bar?.querySelector('[data-window-drag]')
+}
+function watchLogo(notify) {
+  const observer = new MutationObserver(() => { observe(); notify() })
+  function observe() {
+    observer.disconnect()
+    const row = logoRow()
+    if (!row) {
+      observer.observe(document.querySelector('[data-slot="sidebar"]') ?? document.body, { childList: true, subtree: true })
+      return
+    }
+    // Only observe the mounting path. Streaming messages and hover changes
+    // inside the session list do not change the navigation target.
+    for (let node = row.parentElement; node; node = node.parentElement) observer.observe(node, { childList: true })
+  }
+  observe()
+  return () => observer.disconnect()
+}
+
 export function installNavigation(ctx) {
-  const history = createHistory()
+  const key = Symbol.for('dsh-session-workbench.navigation')
+  const history = createHistory(window[key] ??= { stack: [], future: [] })
   const listeners = new Set()
   const subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn) }
   const publish = () => { for (const fn of listeners) fn() }
@@ -112,15 +134,13 @@ export function installNavigation(ctx) {
     }
     restoreFrame = requestAnimationFrame(run)
   }
-  const back = () => {
-    let dest
+  const navigate = direction => {
     const leavingSidebar = history.current?.search
     const archived = ctx.get('workspaces')?.list?.getSnapshot?.().archivedSessionIds
-    do {
-      dest = history.back()
-      if (!dest) { publish(); return false }
-    } while ((dest.panel && !entries('main').some(entry => entry.options.key === dest.panel)) ||
-      (dest.sessionId && archived?.includes(dest.sessionId)))
+    const dest = history[direction](route =>
+      (!route.panel || entries('main').some(entry => entry.options.key === route.panel)) &&
+      (!route.sessionId || !archived?.includes(route.sessionId)) && (route.settings == null || settings?.actions))
+    if (!dest) { publish(); return false }
     pending = undefined
     fromSearch = false
     sidebarQuery = undefined
@@ -141,35 +161,41 @@ export function installNavigation(ctx) {
     publish()
     return true
   }
+  const back = () => navigate('back')
+  const forward = () => navigate('forward')
   const getPrevious = () => history.previous
+  const getNext = () => history.next
   const getCurrent = () => history.current
-  function BackButton({ wide, place = 'header' }) {
+  function Navigation({ place }) {
     const previous = useSyncExternalStore(subscribe, getPrevious)
-    if (!previous) return null
-    const toResults = previous.panel === 'global-search' || Boolean(previous.search)
-    const toFind = previous.tab?.kind === 'conversation-search'
-    const label = toResults ? '返回搜索结果' : previous.view === 'dswb-fork-family-tree' && !previous.settings
-      ? '返回分支树' : toFind ? '返回会话搜索' : '返回'
-    const sidebarWide = place === 'sidebar' && wide
-    const compact = (toResults || toFind) && place === 'header'
-    return <button type="button" data-window-drag-exclude="true" className={'dswb-back' + (toResults || compact ? ' dswb-back--result' : '') +
-      (sidebarWide ? ' dswb-back--sidebar' : place === 'strip' ? ' dswb-back--strip' : '')}
-      title={label + ' (Alt + ←)'} aria-label={label} aria-keyshortcuts="Alt+ArrowLeft" onClick={back}>
-      <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M7.3 3 2.4 8l4.9 5M3 8h10.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-      {compact && <><span className="dswb-back-long">{label}</span><span className="dswb-back-short">{toResults ? '结果' : '搜索'}</span></>}
-      {sidebarWide && <><span>{label}</span><kbd>Alt ←</kbd></>}
-    </button>
+    const next = useSyncExternalStore(subscribe, getNext)
+    const label = previous?.panel === 'global-search' || previous?.search ? '返回搜索结果'
+      : previous?.view === 'dswb-fork-family-tree' && !previous.settings ? '返回分支树'
+      : previous?.tab?.kind === 'conversation-search' ? '返回会话搜索' : '返回'
+    return <div className={'dswb-nav dswb-nav--' + place} role="group" aria-label="浏览记录" data-window-drag-exclude="true">
+      <button type="button" className="dswb-back" disabled={!previous} title={label + ' (Alt + ←)'} aria-label={label}
+        aria-keyshortcuts="Alt+ArrowLeft" onClick={back}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M7.3 3 2.4 8l4.9 5M3 8h10.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+      <button type="button" className="dswb-forward" disabled={!next} title="前进 (Alt + →)" aria-label="前进"
+        aria-keyshortcuts="Alt+ArrowRight" onClick={forward}>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8.7 3l4.9 5-4.9 5M13 8H2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+    </div>
   }
   function Frame({ usePanelInfo, useSessions }) {
     const active = usePanelInfo(s => s.activePanelId)
     const main = useSessions(s => Object.keys(s.byId).find(id => s.byId[id]?.retainedBy?.mainView))
     const current = useSyncExternalStore(subscribe, getCurrent)
+    const logo = useSyncExternalStore(watchLogo, logoRow)
     useLayoutEffect(schedule, [active, main])
     // The native fullscreen right pane is above shell.overlay. Join its tab
     // strip so Back stays clickable and never covers the last search result.
     const strip = current?.fullscreen && !current.settings &&
       document.querySelector('[data-sidebar-right-panel="fullscreen"] [data-dockkit-strip]')
-    return <><style>{CSS}</style>{strip && createPortal(<BackButton place="strip" />, strip)}</>
+    const target = strip || logo
+    return <><style>{CSS}</style>{target && current?.settings == null &&
+      createPortal(<Navigation place={strip ? 'strip' : 'logo'} />, target)}</>
   }
   function View({ sessionId, useStore, selectView }) {
     const view = useStore(state => state.view) ?? 'chat'
@@ -179,7 +205,7 @@ export function installNavigation(ctx) {
       schedule()
       return () => { if (session === seat) session = undefined }
     }, [sessionId, view, selectView])
-    return <BackButton />
+    return null
   }
   function Right({ sessionId, useStore }) {
     const surface = useStore(state => state.bySession[sessionId]?.layout)
@@ -193,14 +219,12 @@ export function installNavigation(ctx) {
   }
   const register = (name, id, Component, options = {}) => slots.register({ name, id: 'dswb-back-' + id, order: -100, ...options }, Component)
   ctx.effect(() => slots.inject('shell.overlay', () => register('shell.overlay', 'frame', Frame)), 'workbench: navigation')
-  ctx.effect(() => slots.inject('sidebar.footer.action', () => register('sidebar.footer.action', 'sidebar',
-    props => <BackButton wide={props.wide} place="sidebar" />)), 'workbench: sidebar back')
   // Reuse the host's mounted store handles. This also covers unpinned views
   // that have no visible tab button, and leaves draft persistence to DSH.
   const utilities = 'conversation.session.header.utilities'
   ctx.effect(() => slots.inject(utilities, () => {
     const owner = entries('conversation.session.header')[0]
-    if (!owner?.store || !owner.inject) return register(utilities, 'button', BackButton)
+    if (!owner?.store || !owner.inject) return
     return register(utilities, 'view', View, {
       store: owner.store,
       inject: (id, actions) => ({ selectView: owner.inject(id, actions).selectView }),
@@ -214,7 +238,7 @@ export function installNavigation(ctx) {
     const store = entries('sidebar.settings')[0]?.store
     if (!store) return
     const seat = register('shell.overlay', 'settings', Settings, { store })
-    const button = register('settings.action', 'settings', () => <BackButton place="settings" />)
+    const button = register('settings.action', 'settings', () => <Navigation place="settings" />)
     return () => { seat(); button(); settings = undefined }
   }), 'workbench: settings history')
   ctx.effect(() => {
@@ -227,28 +251,43 @@ export function installNavigation(ctx) {
     }, () => {
       if (history.dismissSearch()) publish()
     })
-    const keydown = event => {
-      if (event.defaultPrevented || event.isComposing || event.key !== 'ArrowLeft' ||
-        !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+    const shortcut = (event, direction) => {
       const dialog = document.querySelectorAll('[role="dialog"][aria-modal="true"]:not([inert])')
       const top = dialog[dialog.length - 1]
       if (top && !top.matches('[data-shortcut-modal="settings"],[data-shortcut-modal="sidebar"]')) {
-        event.preventDefault()
-        top.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
-      } else if (history.previous && back()) event.preventDefault()
+        if (direction === 'back') {
+          event.preventDefault()
+          top.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
+        }
+      } else if (navigate(direction)) event.preventDefault()
     }
+    const keydown = event => {
+      if (event.defaultPrevented || event.isComposing || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+      if (event.key === 'ArrowLeft') shortcut(event, 'back')
+      if (event.key === 'ArrowRight') shortcut(event, 'forward')
+    }
+    // A single side-button gesture produces down, up and auxclick. Consume
+    // the browser navigation default but move only on the initial press.
+    const sideButton = event => {
+      if (event.defaultPrevented || (event.button !== 3 && event.button !== 4)) return
+      event.preventDefault()
+      if (event.type === 'mousedown') shortcut(event, event.button === 3 ? 'back' : 'forward')
+    }
+    const mouseEvents = ['mousedown', 'mouseup', 'auxclick']
+    for (const name of mouseEvents) document.addEventListener(name, sideButton, true)
     document.addEventListener('keydown', keydown)
     const dispose = right()?.mounted?.subscribe(schedule)
     return () => {
       dispose?.()
       sidebar.dispose()
+      for (const name of mouseEvents) document.removeEventListener(name, sideButton, true)
       document.removeEventListener('keydown', keydown)
       cancelAnimationFrame(frame)
       cancelAnimationFrame(restoreFrame)
     }
   }, 'workbench: back shortcut')
   return {
-    BackButton, back,
+    back, forward,
     onSidebarHit(handler) {
       openSidebarHit = handler
       return () => { openSidebarHit = undefined }

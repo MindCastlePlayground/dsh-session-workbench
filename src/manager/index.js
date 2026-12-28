@@ -40,8 +40,7 @@ import { trackAgentHandles } from './agent-handles.js'
 import { createPerfCollector } from '../perf/host.js'
 
 // 构建指纹：build.mjs 以 define 在编译期注入；直接以源码运行（测试）时为 'dev'。
-// 用途：capabilities 带出 buildStamp，一眼判断「运行中的 host 是不是这份构建」——
-// 插件 host 端只在宿主启动时加载一次，改完 lib 不重启宿主等于白改。
+// capabilities 返回运行中的宿主插件构建号，供设置页核对热更新结果。
 const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? __BUILD_STAMP__ : 'dev'
 
 
@@ -174,6 +173,7 @@ function getActiveSessionIds(context, tracker) {
 // 移除；标题折叠逻辑的权威实现现在是 runtime 投影（src/index.js projectTitlesStatus）。
 
 export function apply(ctx) {
+  let disposed = false
   const w = ctx.workspaceRegistry
   const sp = ctx.sessionPersistence
   const persistence = createPersistenceAdapter(sp)
@@ -454,7 +454,7 @@ export function apply(ctx) {
   // 退避到点的条目由一个 unref 定时器重新入队（每轮只挂最近的一个）。
   let warmRetryTimer = null
   function scheduleWarmRetry() {
-    if (warmRetryTimer) return
+    if (disposed || warmRetryTimer) return
     let soonest = 0
     for (const rec of warmFail.values()) {
       const wait = rec.nextAt - Date.now()
@@ -464,6 +464,7 @@ export function apply(ctx) {
     if (!soonest) return
     warmRetryTimer = setTimeout(() => {
       warmRetryTimer = null
+      if (disposed) return
       // 到点的条目重新入队（enqueue 时会重新校验 blocked/fp）。
       const now = Date.now()
       for (const [id, rec] of warmFail) {
@@ -475,14 +476,14 @@ export function apply(ctx) {
   }
 
   function scheduleWarm() {
-    if (warmKickTimer || warmRunning) return
+    if (disposed || warmKickTimer || warmRunning) return
     warmKickTimer = setTimeout(() => { warmKickTimer = null; runWarm() }, 25)
     // unref：预热绝不反过来把宿主进程钉住（与 autoArchive「无定时器」同一原则）。
     if (typeof warmKickTimer.unref === 'function') warmKickTimer.unref()
   }
 
   function enqueueWarm(ids, statsById, entryById) {
-    if (!ids || !ids.length) return
+    if (disposed || !ids || !ids.length) return
     // 无投影 API 的 runtime：预热注定无果，不入队（占位行为退回「列表不带标题」
     // 的诚实形态，而不是让退避定时器永远转下去）。
     if (!warmHasApi) return
@@ -530,15 +531,16 @@ export function apply(ctx) {
   }
 
   async function runWarm() {
-    if (warmRunning) return
+    if (disposed || warmRunning) return
     warmRunning = true
     try {
-      while (warmQueue.size) {
+      while (!disposed && warmQueue.size) {
         const batch = [...warmQueue.entries()].slice(0, WARM_CHUNK)
         for (const [id] of batch) warmQueue.delete(id)
         try {
           const ids = batch.map(([id]) => id)
           const resultById = await projectTitlesStatus(ids)
+          if (disposed) break
           const decoded = new Map()
           const statsById = new Map()
           for (const [id, desc] of batch) {
@@ -561,6 +563,7 @@ export function apply(ctx) {
             decoded.set(id, { meta, resolved: true })
           }
           await persistDecoded(decoded, statsById)
+          if (disposed) break
           // #7：回收站条目删除时可能没有标题（软删除只记录）；预热解出来后补写。
           await backfillTrashTitles(decoded)
         } catch (e) { /* 单批失败不影响后续批次：索引/缓存只是加速器 */ }
@@ -2267,13 +2270,13 @@ export function apply(ctx) {
   }
 
   function scheduleRefine() {
-    if (refineKickTimer || refineRunning || !refineQueue.size) return
+    if (disposed || refineKickTimer || refineRunning || !refineQueue.size) return
     refineKickTimer = setTimeout(() => { refineKickTimer = null; runRefine() }, 25)
     if (typeof refineKickTimer.unref === 'function') refineKickTimer.unref()
   }
 
   function enqueueRefine(items) {
-    if (!items || !items.length || !refineCapable()) return
+    if (disposed || !items || !items.length || !refineCapable()) return
     for (const { id, sizeBytes } of items) {
       if (emptyScanCache.has(id) && emptyScanCache.get(id).sizeBytes === sizeBytes) continue
       refineQueue.set(id, { sizeBytes })
@@ -2282,14 +2285,15 @@ export function apply(ctx) {
   }
 
   async function runRefine() {
-    if (refineRunning) return
+    if (disposed || refineRunning) return
     refineRunning = true
     try {
-      while (refineQueue.size) {
+      while (!disposed && refineQueue.size) {
         const batch = [...refineQueue.entries()].slice(0, REFINE_CHUNK)
         for (const [id] of batch) refineQueue.delete(id)
         const persistBatch = {}
         for (const [id, desc] of batch) {
+          if (disposed) break
           try {
             // issue #18 第 5 条：只收事件类型会把「插件注入上下文」的会话误判成
             // 有内容。`agent/inbox/spliced` 需要看插入项来源，这里只留判定所需的
@@ -2314,14 +2318,17 @@ export function apply(ctx) {
                 })
               }
             } })
+            if (disposed) break
             const isEmpty = isEmptyEventTypes(events)
             emptyScanCache.set(id, { sizeBytes: desc.sizeBytes, empty: isEmpty })
             persistBatch[id] = { empty: isEmpty ? 1 : 0, fingerprint: `sz:${desc.sizeBytes}`, updatedAt: Date.now() }
           } catch (e) {
+            if (disposed) break
             // 失败兜底：非空（止 churn），但只进内存，不落盘。
             emptyScanCache.set(id, { sizeBytes: desc.sizeBytes, empty: false })
           }
         }
+        if (disposed) break
         if (Object.keys(persistBatch).length) {
           try { await emptyIndex.merge(persistBatch) } catch (e) { /* 持久层只是加速器 */ }
         }
@@ -4631,7 +4638,16 @@ export function apply(ctx) {
       },
     }))
 
-    return () => { for (const d of disposers) d() }
+    return () => {
+      disposed = true
+      clearTimeout(warmRetryTimer)
+      clearTimeout(warmKickTimer)
+      clearTimeout(refineKickTimer)
+      warmRetryTimer = warmKickTimer = refineKickTimer = null
+      warmQueue.clear()
+      refineQueue.clear()
+      for (const d of disposers) d()
+    }
   }, 'dsh-sessions-manager: routes')
 
   return {

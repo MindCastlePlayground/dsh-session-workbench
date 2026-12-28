@@ -702,3 +702,20 @@ export function createProxyFetch(proxyOptions = {}) {
 }
 
 export const defaultProxyFetch = createProxyFetch()
+
+// The Node 24 runtime in Desktop can abort the entire host in undici's
+// Parser.finish when a peer closes while a large response is backpressured.
+// Use the same IncomingMessage stream for direct and proxied package downloads.
+export const assetProxyFetch = createProxyFetch({
+  directFetch(url, { method, headers, signal }) {
+    return new Promise((resolve, reject) => {
+      const target = new URL(url)
+      const transport = target.protocol === 'https:' ? https : http
+      const request = transport.request(target, { method, headers, signal, agent: false }, response => {
+        resolve(makeResponseWrapper(response, url, signal))
+      })
+      request.on('error', reject)
+      request.end()
+    })
+  },
+})

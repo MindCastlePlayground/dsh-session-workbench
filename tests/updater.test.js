@@ -31,7 +31,7 @@ import {
   installDownloadedTarball,
   resolveInstallCommand,
 } from '../src/updater/installer.js'
-import { applyUpdater, createUpdaterHandlers } from '../src/updater/host.js'
+import { applyUpdater, createUpdaterController, createUpdaterHandlers } from '../src/updater/host.js'
 import {
   INSTALL_SOURCE,
   UPDATER_ERROR_CODE,
@@ -428,6 +428,56 @@ test('host routes: never auto-checks GitHub on startup or GET /status', async ()
   }
 })
 
+test('direct package downloads handle a fast peer closing with a full response', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dswb-upd-direct-'))
+  const data = gzipSync(Buffer.alloc(2_520_000, 7), { level: 0 })
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Length': data.length, Connection: 'close' })
+    res.end(data)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const previous = process.env.NO_PROXY
+  const request = t.mock.method(http, 'request')
+  try {
+    process.env.NO_PROXY = '127.0.0.1'
+    const result = await downloadReleaseAsset({
+      version: '2.3.0', assetName: 'dsh-session-workbench-2.3.0.tgz', assetSize: data.length,
+      downloadUrl: `http://127.0.0.1:${server.address().port}/workbench.tgz`, expectedSha256: sha256Hex(data),
+    }, dir)
+    assert.equal(request.mock.callCount(), 1)
+    assert.equal(result.size, data.length)
+  } finally {
+    if (previous === undefined) delete process.env.NO_PROXY
+    else process.env.NO_PROXY = previous
+    await new Promise(resolve => server.close(resolve))
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('downloading many full chunks does not accumulate write stream listeners', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dswb-upd-chunks-'))
+  const warnings = []
+  const onWarning = warning => {
+    if (warning.name === 'MaxListenersExceededWarning' && warning.emitter?.path?.startsWith(dir)) warnings.push(warning)
+  }
+  process.on('warning', onWarning)
+  try {
+    const data = gzipSync(Buffer.alloc(2_520_000, 7), { level: 0 })
+    const body = (async function* () {
+      for (let i = 0; i < data.length; i += 65536) yield data.subarray(i, i + 65536)
+    })()
+    const result = await downloadReleaseAsset({
+      version: '2.3.0', assetName: 'dsh-session-workbench-2.3.0.tgz', assetSize: data.length,
+      downloadUrl: 'https://example.test/workbench.tgz', expectedSha256: sha256Hex(data),
+    }, dir, { fetchImpl: async () => ({ ok: true, status: 200, body }) })
+    assert.equal(result.size, data.length)
+    assert.deepEqual(warnings, [])
+  } finally {
+    process.off('warning', onWarning)
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('github: retains .part on download failure, resumes same version via Range, and cleans stale .part before different-version download', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dswb-upd-resume-'))
   try {
@@ -690,3 +740,176 @@ for (const api of ['create', 'createSession']) {
     assert.ok(followedUp[0].msg.content[0].text.includes('simulated proxy failure'))
   })
 }
+
+async function createHotUpdateFixture() {
+  const dir = await mkdtemp(join(tmpdir(), 'dswb-upd-hot-'))
+  const profileDir = join(dir, 'profile')
+  const packageDir = join(profileDir, 'node_modules', 'dsh-session-workbench')
+  const packagePath = join(packageDir, 'package.json')
+  await mkdir(packageDir, { recursive: true })
+  await writeFile(join(profileDir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-web',
+    dependencies: { 'dsh-session-workbench': 'file:/old/dsh-session-workbench-1.15.0.tgz' },
+    dsh: { profile: { bundles: ['dsh-session-workbench'] } },
+  }))
+  async function writeVersion(version) {
+    await writeFile(packagePath, JSON.stringify({ name: 'dsh-session-workbench', version }))
+  }
+  await writeVersion('1.15.0')
+  const archive = makeFakeGzipBuffer('workbench-1.16.0-hot-update')
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/releases/latest')) {
+      return new Response(JSON.stringify({
+        tag_name: 'v1.16.0',
+        assets: [{
+          name: 'dsh-session-workbench-1.16.0.tgz',
+          size: archive.length,
+          browser_download_url: 'https://downloads.example.test/dsh-session-workbench-1.16.0.tgz',
+          digest: `sha256:${sha256Hex(archive)}`,
+        }],
+      }), { status: 200 })
+    }
+    if (String(url).endsWith('dsh-session-workbench-1.16.0.tgz')) {
+      return new Response(archive, { status: 200, headers: { 'content-length': String(archive.length) } })
+    }
+    throw new Error(`Unexpected fetch: ${url}`)
+  }
+  let installBundle
+  const ctx = {
+    get(name) {
+      if (name === 'profileContext') return { name: 'web', dir: profileDir }
+      if (name === 'pluginManager') return { installBundle: (...args) => installBundle(...args) }
+      return undefined
+    },
+  }
+  const options = { currentVersion: '1.15.0', updateDir: join(dir, 'updates'), fetchImpl }
+  return {
+    ctx, options, writeVersion,
+    setInstallBundle(fn) { installBundle = fn },
+    cleanup: () => rm(dir, { recursive: true, force: true }),
+  }
+}
+
+test('hot update transfers installed state to the replacement controller', async () => {
+  const fixture = await createHotUpdateFixture()
+  let oldController
+  let newController
+  let calls = 0
+  try {
+    fixture.setInstallBundle(async (file, options) => {
+      calls++
+      assert.match(file, /dsh-session-workbench-1\.16\.0\.tgz$/)
+      assert.deepEqual(options, { enabled: true, expected: { name: 'dsh-session-workbench', version: '1.16.0' } })
+      await fixture.writeVersion('1.16.0')
+      oldController.dispose()
+      newController = createUpdaterController(fixture.ctx, { ...fixture.options, currentVersion: '1.16.0' })
+      return { application: 'applied' }
+    })
+    oldController = createUpdaterController(fixture.ctx, fixture.options)
+    assert.equal((await oldController.check()).state, UPDATER_STATE.AVAILABLE)
+    const result = await oldController.startDownload({ autoInstall: true })
+    assert.equal(calls, 1)
+    for (const snapshot of [result, oldController.snapshot(), newController.snapshot()]) {
+      assert.equal(snapshot.state, UPDATER_STATE.INSTALLED)
+      assert.equal(snapshot.currentVersion, '1.16.0')
+      assert.equal(snapshot.installedVersion, '1.16.0')
+      assert.equal(snapshot.restartRequired, false)
+      assert.equal(snapshot.hasUpdate, false)
+    }
+    const checked = await newController.check()
+    assert.equal(checked.state, UPDATER_STATE.UP_TO_DATE)
+    assert.equal(checked.restartRequired, false)
+    assert.throws(() => newController.startDownload({ autoInstall: true }), /检查更新/)
+  } finally {
+    oldController?.dispose()
+    newController?.dispose()
+    await fixture.cleanup()
+  }
+})
+
+test('a changed package on disk alone cannot establish a hot update', async () => {
+  const fixture = await createHotUpdateFixture()
+  let controller
+  try {
+    fixture.setInstallBundle(async () => {
+      await fixture.writeVersion('1.16.0')
+      return { application: 'applied' }
+    })
+    controller = createUpdaterController(fixture.ctx, fixture.options)
+    await controller.check()
+    const result = await controller.startDownload({ autoInstall: true })
+    assert.ok(result.state !== UPDATER_STATE.INSTALLED || result.restartRequired === true)
+  } finally {
+    controller?.dispose()
+    await fixture.cleanup()
+  }
+})
+
+test('plugin manager restart-required result is reported honestly', async () => {
+  const fixture = await createHotUpdateFixture()
+  let controller
+  try {
+    fixture.setInstallBundle(async () => {
+      await fixture.writeVersion('1.16.0')
+      return { application: 'restart-required' }
+    })
+    controller = createUpdaterController(fixture.ctx, fixture.options)
+    await controller.check()
+    const result = await controller.startDownload({ autoInstall: true })
+    assert.equal(result.state, UPDATER_STATE.INSTALLED)
+    assert.equal(result.installedVersion, '1.16.0')
+    assert.equal(result.restartRequired, true)
+    assert.equal(result.currentVersion, '1.15.0')
+  } finally {
+    controller?.dispose()
+    await fixture.cleanup()
+  }
+})
+
+test('plugin manager failure does not report a successful hot update', async () => {
+  const fixture = await createHotUpdateFixture()
+  let controller
+  let calls = 0
+  try {
+    fixture.setInstallBundle(async () => {
+      calls++
+      throw new Error('simulated bundle failure')
+    })
+    controller = createUpdaterController(fixture.ctx, fixture.options)
+    await controller.check()
+    const result = await controller.startDownload({ autoInstall: true })
+    assert.equal(calls, 1)
+    assert.equal(result.state, UPDATER_STATE.ERROR)
+    assert.match(result.error.message, /simulated bundle failure/)
+    assert.equal(result.currentVersion, '1.15.0')
+    assert.equal(result.installedVersion, null)
+  } finally {
+    controller?.dispose()
+    await fixture.cleanup()
+  }
+})
+
+test('a tampered downloaded file is rejected before invoking the plugin manager', async () => {
+  const fixture = await createHotUpdateFixture()
+  let controller
+  let calls = 0
+  try {
+    fixture.setInstallBundle(async () => {
+      calls++
+      return { application: 'applied' }
+    })
+    controller = createUpdaterController(fixture.ctx, fixture.options)
+    await controller.check()
+    const downloaded = await controller.startDownload()
+    assert.equal(downloaded.state, UPDATER_STATE.DOWNLOADED)
+    await writeFile(downloaded.downloaded.filePath, makeFakeGzipBuffer('tampered'))
+    const result = await controller.startInstall()
+    assert.equal(calls, 0)
+    assert.equal(result.state, UPDATER_STATE.ERROR)
+    assert.equal(result.installedVersion, null)
+    assert.equal(result.currentVersion, '1.15.0')
+  } finally {
+    controller?.dispose()
+    await fixture.cleanup()
+  }
+})

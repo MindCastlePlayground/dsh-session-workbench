@@ -3,6 +3,26 @@ import assert from 'node:assert/strict'
 import { createHistory } from '../src/navigation.js'
 import { landingExcerpt, nextMatch, resolveSearchNode, searchRow } from '../src/search/landing.js'
 
+test('navigation preserves both directions across hot replacement and branches only on a new visit', () => {
+  const data = { stack: [], future: [] }
+  let history = createHistory(data)
+  const a = { sessionId: 'a', view: 'chat' }
+  const b = { sessionId: 'b', view: 'chat' }
+  const c = { ...b, view: 'trace' }
+  for (const dest of [a, b, c]) history.visit(dest)
+  assert.equal(history.back(), b)
+  history = createHistory(data)
+  assert.equal(history.visit({ ...b }), false)
+  assert.equal(history.next, c)
+  assert.equal(history.forward(), c)
+  assert.equal(history.forward(), undefined)
+  assert.equal(history.back(dest => dest !== b), a)
+  assert.equal(history.next, c)
+  history.visit({ panel: 'global-search' })
+  assert.equal(history.forward(), undefined)
+  assert.equal(history.back(), a)
+})
+
 test('a long question lands near its hit, while a repeated paragraph keeps its exact occurrence', () => {
   const parts = ['开头', '重复', '长段'.repeat(500) + '蓝鲸', '重复']
   const hit = landingExcerpt(parts, undefined, '开头', ['蓝鲸'], String)

@@ -94,7 +94,9 @@ export function useWorkbenchUpdater() {
     try {
       const data = await apiJson(UPDATER_ROUTES.STATUS, 'GET')
       if (data && data.ok) {
-        setStatus(data)
+        const loadingClient = data.state === UPDATER_STATE.INSTALLED && !data.restartRequired &&
+          typeof __PLUGIN_VERSION__ !== 'undefined' && data.currentVersion !== __PLUGIN_VERSION__
+        setStatus(loadingClient ? { ...data, state: UPDATER_STATE.INSTALLING } : data)
         setReqError(null)
         if (
           data.state === UPDATER_STATE.DOWNLOADING
@@ -267,7 +269,7 @@ export function UpdaterTrigger({ updater }) {
     label = '安装中…'
     cls += ' dswb-upd-btn-accent'
   } else if (state === UPDATER_STATE.INSTALLED) {
-    label = `已安装 v${(status && status.installedVersion) || latestVer || ''} · 需重启`
+    label = status.restartRequired ? `已安装 v${status.installedVersion} · 需重启` : `已更新 v${status.installedVersion}`
     cls += ' dswb-upd-btn-ok'
   } else if (state === UPDATER_STATE.ERROR) {
     label = '更新失败'
@@ -286,6 +288,7 @@ export function UpdaterTrigger({ updater }) {
     <button
       type="button"
       className={cls}
+      data-client-version={typeof __PLUGIN_VERSION__ !== 'undefined' ? __PLUGIN_VERSION__ : undefined}
       disabled={state === UPDATER_STATE.CHECKING}
       aria-expanded={open}
       title="手动从 GitHub Releases 检查、下载并安装更新"
@@ -455,7 +458,7 @@ export function UpdaterPanel({ updater, onCopy, onOpenSession, currentSessionId 
 
       {state === UPDATER_STATE.INSTALLED && (
         <p className="dswb-upd-desc">
-          更新已安装到 {status.profileName || '当前'} Profile。请重启 DSH 宿主并刷新页面以加载新版本。
+          {status.restartRequired ? '新版本已安装，当前宿主需要重启才能加载。' : '新版本已生效，无需重启或刷新页面。'}
         </p>
       )}
 

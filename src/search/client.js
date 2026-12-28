@@ -96,7 +96,7 @@ export function createSearchClient(React) {
    */
   function installProbe() {
     if (typeof window === 'undefined') return
-    window.__dshChatSearchProbe = () => {
+    const probe = () => {
       let pickedRuleLoaded = false
       try {
         const sheets = document.styleSheets || []
@@ -136,6 +136,10 @@ export function createSearchClient(React) {
           visibility: getComputedStyle(railElement).visibility,
         },
       }
+    }
+    window.__dshChatSearchProbe = probe
+    return () => {
+      if (window.__dshChatSearchProbe === probe) delete window.__dshChatSearchProbe
     }
   }
   /** Any deliberate scroll after a jump cancels the landing replays. */
@@ -5296,8 +5300,7 @@ export function createSearchClient(React) {
         h(
           'div',
           { className: 'dsh-cg-head-text' },
-          h('h1', { className: 'dsh-cg-title' },
-            navigation && h(navigation.BackButton, { place: 'page' }), t('global.title')),
+          h('h1', { className: 'dsh-cg-title' }, t('global.title')),
           h('p', { className: 'dsh-cg-sub' }, t('global.subtitle')),
         ),
       ),

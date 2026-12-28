@@ -3,11 +3,11 @@
  */
 import { createHash } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
-import { createWriteStream } from 'node:fs'
 import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { GITHUB_DEFAULTS, UPDATER_ENV, UPDATER_ERROR_CODE, UPDATER_LIMITS } from './constants.js'
 import {
+  assetProxyFetch,
   collectProxyEnvironmentSnapshot,
   defaultProxyFetch,
   formatDetailedError,
@@ -437,7 +437,7 @@ function parseContentRange(header) {
 }
 
 export async function downloadReleaseAsset(release, destDir, options = {}) {
-  const fetchImpl = options.fetchImpl || defaultProxyFetch
+  const fetchImpl = options.fetchImpl || assetProxyFetch
   if (typeof fetchImpl !== 'function') {
     throw new UpdaterError(UPDATER_ERROR_CODE.NETWORK_ERROR, '当前宿主不支持 fetch 请求')
   }
@@ -483,7 +483,7 @@ export async function downloadReleaseAsset(release, destDir, options = {}) {
   }
   const timer = setTimeout(() => ac.abort(), timeoutMs)
 
-  let ws = null
+  let file
   const finalizePartial = async () => {
     const sha256 = await hashFileSha256(partPath)
     if (release.expectedSha256 && sha256 !== release.expectedSha256) {
@@ -584,7 +584,7 @@ export async function downloadReleaseAsset(release, destDir, options = {}) {
     }
 
     await mkdir(dirname(partPath), { recursive: true })
-    ws = createWriteStream(partPath, { flags: resumed ? 'a' : 'w' })
+    file = await open(partPath, resumed ? 'a' : 'w')
     let downloadedBytes = resumed ? existingBytes : 0
 
     if (resumed && typeof options.onProgress === 'function') {
@@ -596,15 +596,11 @@ export async function downloadReleaseAsset(release, destDir, options = {}) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
       downloadedBytes += buf.length
       if (downloadedBytes > maxBytes) {
-        await rm(partPath, { force: true }).catch(() => {})
         throw new UpdaterError(UPDATER_ERROR_CODE.DOWNLOAD_TOO_LARGE, `下载内容超过上限（${Math.round(maxBytes / 1024 / 1024)} MB）`)
       }
-      if (!ws.write(buf)) {
-        await new Promise((resolve, reject) => {
-          ws.once('drain', resolve)
-          ws.once('error', reject)
-        })
-      }
+      // Write one complete chunk at a time. Never accumulate drain/error
+      // listeners or promote a .part file before Windows releases its handle.
+      await file.writeFile(buf)
       if (typeof options.onProgress === 'function') {
         const percent = totalBytes ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : null
         options.onProgress({ downloadedBytes, totalBytes, percent, resumed })
@@ -631,28 +627,18 @@ export async function downloadReleaseAsset(release, destDir, options = {}) {
       if (arr.byteLength > 0) await writeChunk(Buffer.from(arr))
     }
 
-    await new Promise((resolve, reject) => {
-      ws.end((err) => (err ? reject(err) : resolve()))
-    })
-    ws = null
+    await file.close()
+    file = null
 
     const finalized = await finalizePartial()
     return { ...finalized, resumed }
   } catch (error) {
-    if (ws) {
-      // Flush/close cleanly without deleting partPath so same-version downloads can resume later.
-      await new Promise((resolve) => {
-        try {
-          ws.end(() => resolve())
-        } catch {
-          try { ws.destroy() } catch { /* ignore */ }
-          resolve()
-        }
-      })
-      ws = null
+    if (file) {
+      await file.close()
+      if (error?.code === UPDATER_ERROR_CODE.DOWNLOAD_TOO_LARGE) await rm(partPath, { force: true })
     }
     if (error instanceof UpdaterError) throw error
-    if (error && error.name === 'AbortError') {
+    if (ac.signal.aborted || error?.name === 'AbortError') {
       if (options.signal && options.signal.aborted) {
         throw new UpdaterError(UPDATER_ERROR_CODE.CANCELLED, '已取消下载')
       }

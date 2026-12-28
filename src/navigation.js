@@ -1,21 +1,32 @@
 // One DSH navigation can change the session, panel and sidebar in one render.
 // Keep only committed destinations, never transcript data or draft text.
-export function createHistory() {
-  const stack = []
-  let current
+export function createHistory(state = { stack: [], future: [] }) {
+  const { stack, future } = state
+  const move = (from, to, valid) => {
+    while (from.length) {
+      const dest = from.pop()
+      if (valid && !valid(dest)) continue
+      to.push(state.current)
+      state.current = dest
+      return dest
+    }
+  }
   const same = (a, b) => a && b && a.panel === b.panel && a.sessionId === b.sessionId &&
     a.view === b.view && a.tab?.id === b.tab?.id && a.fullscreen === b.fullscreen &&
     a.settings === b.settings && a.search === b.search
   return {
-    get current() { return current },
+    get current() { return state.current },
     get previous() { return stack.at(-1) },
+    get next() { return future.at(-1) },
     visit(next, replace = false, fromSearch = false) {
+      const { current } = state
       if (same(current, next)) return false
       if (current?.search && same({ ...current, search: undefined }, next) && !fromSearch) {
         // The workspace re-renders while its search field is being restored.
         return false
       }
       if (!replace && current) {
+        future.length = 0
         if (current.settings != null && next.settings == null) {
           while (stack.at(-1)?.settings != null) stack.pop()
           if (same(stack.at(-1), next)) stack.pop()
@@ -26,18 +37,15 @@ export function createHistory() {
           if (stack.length > 80) stack.shift()
         }
       }
-      current = next
+      state.current = next
       return true
     },
-    back() {
-      if (!stack.length) return
-      current = stack.pop()
-      return current
-    },
+    back(valid) { return move(stack, future, valid) },
+    forward(valid) { return move(future, stack, valid) },
     dismissSearch() {
-      if (!current?.search) return false
-      current = { ...current, search: undefined }
-      if (same(stack.at(-1), current)) stack.pop()
+      if (!state.current?.search) return false
+      state.current = { ...state.current, search: undefined }
+      if (same(stack.at(-1), state.current)) stack.pop()
       return true
     },
   }
