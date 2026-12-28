@@ -357,7 +357,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   const fresh = cached === undefined || Date.now() - cached.at >= RESPONSE_TTL_MS
   if (fresh) {
     const metadataOnly = !spec.session && !spec.question && !spec.paragraph && !spec.file && !spec.error && !spec.summary && !spec.output && (spec.note || spec.tag)
-      && parsed.clauses.every(clause => clause.positives.length > 0)
+      && parsed.clauses.length > 0 && parsed.clauses.every(clause => clause.positives.length > 0)
     const scanTerms = ftsClauseWords(parsed)
     const metadataIds = [...metadata].filter(([, fields]) => metadataCouldMatch(fields, parsed)).map(([id]) => id)
     const candidates = snapshot.scan(scanTerms, active.includeDeleted, undefined, metadataIds, metadataOnly)

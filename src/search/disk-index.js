@@ -915,8 +915,15 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
           for (const clauseWords of clauseList) {
             const args = []
             const where = includeDeleted ? [] : ['s.deleted=0']
-            const long = clauseWords.filter(word => Array.from(word).length >= 3 && !word.includes('\0'))
-            const short = clauseWords.filter(word => !long.includes(word) && !word.includes('\0'))
+            // SQLite replaces unpaired surrogates when binding UTF-8. Leave those
+            // terms to the JS matcher, keeping even a branch with no usable terms.
+            const long = []
+            const short = []
+            for (const word of clauseWords) {
+              if (word.includes('\0') || !word.isWellFormed()) continue
+              if (Array.from(word).length >= 3) long.push(word)
+              else short.push(word)
+            }
             if (long.length > 0) {
               where.push('body MATCH ?')
               args.push(long.map(word => '"' + word.replaceAll('"', '""') + '"').join(' AND '))

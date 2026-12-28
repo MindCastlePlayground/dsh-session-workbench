@@ -123,7 +123,7 @@ test('host indexes edited file records, turn/end errors, tool/result errors, and
         header: { id: 's-tool-err', cwd: '/work/beta-app', createdAt: now - 500, title: '部署排查' },
         events: [
           { seq: 1, time: now - 450, type: 'turn/start', data: { turn: 1 } },
-          { seq: 2, time: now - 400, type: 'user/message', data: { content: [{ type: 'text', text: '执行构建脚本' }] } },
+          { seq: 2, time: now - 400, type: 'user/message', data: { content: [{ type: 'text', text: '执行构建脚本 😀abc' }] } },
           {
             seq: 3,
             time: now - 350,
@@ -197,6 +197,21 @@ test('host indexes edited file records, turn/end errors, tool/result errors, and
     const wsRes = await api.search({ query: 'ETIMEDOUT OR EACCES in:beta-app', scope: 'all' })
     assert.equal(wsRes.sessions.length, 1)
     assert.equal(wsRes.sessions[0].id, 's-tool-err')
+
+    // A workspace filter has no text to match, even in a metadata-only scope.
+    for (const scope of ['note', 'tag']) {
+      const filtered = await api.search({ query: 'in:beta-app', scope })
+      assert.deepEqual(filtered.sessions.map(s => s.id), ['s-tool-err'])
+    }
+
+    // A UTF-16 slice can start or end inside an emoji. The final JS matcher
+    // must see the original term, including in an OR branch without a safe word.
+    for (const query of ['😀abc', '\ud83d', '\ude00a', '\ude00abc', '不存在 OR \ud83d']) {
+      const sliced = await api.search({ query, scope: 'question' })
+      assert.deepEqual(sliced.sessions.map(s => s.id), ['s-tool-err'], JSON.stringify(query))
+    }
+    const wrongHalf = await api.search({ query: '\ude01abc', scope: 'question' })
+    assert.deepEqual(wrongHalf.sessions, [])
 
     // 6. Negation syntax
     const negRes = await api.search({ query: 'ETIMEDOUT -Upstream', scope: 'all' })
