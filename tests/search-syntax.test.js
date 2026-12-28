@@ -237,3 +237,62 @@ test('host indexes edited file records, turn/end errors, tool/result errors, and
     await fs.rm(dir, { recursive: true, force: true })
   }
 })
+
+test('deletion and restore invalidate the search cache before the next batch completes', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-search-visibility-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const ids = ['a', 'b']
+  const deleted = new Set()
+  let waitForCatalog, waitForRead
+  const sessionQuery = {
+    async listSessions() {
+      await waitForCatalog?.()
+      return ids.map((id, i) => ({ header: { id, cwd: dir, createdAt: 100 - i }, eventCount: 1 }))
+    },
+    async readSession(id) {
+      await waitForRead?.()
+      const title = id === 'a' || id === 'b' ? '命中 ' + id : '其他'
+      return { events: [{ seq: 0, time: 101, type: 'session/title', data: { title } }] }
+    },
+  }
+  const api = applySearch({
+    get: key => ({ profileContext: { dir }, sessionQuery })[key],
+    effect() {},
+  }, { deletedSessionIds: async () => deleted })
+  await api.warm()
+  const search = () => api.search({ agent: true, query: 'title:命中', filters: { turns: 0 } })
+  for (const remove of [true, false]) {
+    if (remove) deleted.add('b')
+    else deleted.delete('b')
+    ids.push('new-' + ids.length)
+    const catalog = Promise.withResolvers(), resumeCatalog = Promise.withResolvers()
+    const read = Promise.withResolvers(), resumeRead = Promise.withResolvers()
+    waitForCatalog = () => { catalog.resolve(); return resumeCatalog.promise }
+    waitForRead = () => { read.resolve(); return resumeRead.promise }
+    const updating = api.warm()
+    const wait = event => Promise.race([event.promise, updating.then(() => assert.fail('missing pause'))])
+    try {
+      await wait(catalog)
+      const before = await search()
+      assert.equal(before.totalMatches, remove ? 2 : 1)
+      resumeCatalog.resolve()
+      await wait(read)
+      const after = await search()
+      assert.equal(after.revision, before.revision)
+      assert.equal(after.coverage.progress.done, before.coverage.progress.done)
+      assert.deepEqual(after.sessions.map(row => row.id), remove ? ['a'] : ['a', 'b'])
+      assert.equal(after.totalMatches, remove ? 1 : 2)
+      assert.equal(after.stats.cached, false)
+      assert.equal((await search()).stats.cached, true)
+    } finally {
+      resumeCatalog.resolve()
+      resumeRead.resolve()
+      await updating
+    }
+  }
+  waitForCatalog = waitForRead = undefined
+  await api.warm()
+  await search()
+  await api.warm()
+  assert.equal((await search()).stats.cached, true)
+})

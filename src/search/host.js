@@ -352,7 +352,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     const w = owner(entry.id, entry.cwd)
     return { id: w?.id, path: mainDirectory(registry, w) ?? (registry.resolveBySession ? '' : entry.cwd) }
   } : undefined
-  const cacheKey = JSON.stringify([revision, workspaceKey, progress.active, progress.done, query, scope, fields, surface, order, outputsEnabled, active, pageSize, metadataKey])
+  const cacheKey = JSON.stringify([revision, snapshot.cacheEpoch, workspaceKey, progress.active, progress.done, query, scope, fields, surface, order, outputsEnabled, active, pageSize, metadataKey])
   let cached = responseCache.get(cacheKey)
   const fresh = cached === undefined || Date.now() - cached.at >= RESPONSE_TTL_MS
   if (fresh) {

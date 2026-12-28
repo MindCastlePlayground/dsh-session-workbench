@@ -175,6 +175,9 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
   let building = null
   let coreBuilding = null
   let revision = 0
+  // The response cache lives in this process. A batch can commit before
+  // the stage publishes its revision, even while progress is still zero.
+  let cacheEpoch = 0
   let buildMs = 0
   let size = 0
   let dbBytes = 0
@@ -342,8 +345,9 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
   function transaction(db, write) {
     db.exec('BEGIN IMMEDIATE')
     try {
-      write()
+      const changed = write()
       db.exec('COMMIT')
+      if (changed !== false) cacheEpoch++
     } catch (error) {
       try { db.exec('ROLLBACK') } catch { /* SQLite can already have rolled back. */ }
       throw error
@@ -427,6 +431,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
         ].join(' ')).run()
         deletionChanged = updateDeleted.changes > 0
         db.exec("INSERT OR IGNORE INTO metadata VALUES ('revision',0),('unreadable',0),('limited_capacity',0)")
+        return deletionChanged
       })
       readable = true
       markReadable()
@@ -1089,7 +1094,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
       const db = await open({ readOnly: true })
       try {
         return {
-          revision, buildMs, scan,
+          revision, cacheEpoch, buildMs, scan,
           indexed: Number(db.prepare('SELECT count(*) AS count FROM sessions').get().count),
           unreadable: Number(db.prepare("SELECT value FROM metadata WHERE key='unreadable'").get()?.value || 0),
         }
