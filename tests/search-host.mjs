@@ -629,6 +629,31 @@ check(
 )
 check('yesterday is before today', yesterday !== dayString(0), yesterday)
 
+/* A two-week interval in a request is explicit. Only old saved defaults were unmarked. */
+const past = { since: dayString(47), until: dayString(34) }
+const historic = await indexTools.get('workbench_search').execute({
+  action: 'query', query: '远古记录的锚点词语', scope: 'question', ...past,
+}, agentRuntime)
+check('an explicit 14-day tool query finds the old Turn',
+  historic.totalMatches === 1 && historic.sessions[0].id === 's4' &&
+  historic.filters.since === past.since && historic.filters.until === past.until,
+  JSON.stringify(historic.filters))
+const manual = (await post({
+  action: 'search', query: '近期记录的独特标记', scope: 'question', filters: past,
+})).body.value
+check('a 14-day API query cannot silently include recent Turns',
+  manual.totalMatches === 0 && manual.filters.rolling === false, JSON.stringify(manual.filters))
+
+const legacyProfile = path.join(profileDir, 'legacy')
+const legacyDirectory = path.join(legacyProfile, 'plugin-data', 'conversation-search')
+fs.mkdirSync(legacyDirectory, { recursive: true })
+fs.writeFileSync(path.join(legacyDirectory, 'filters.json'), JSON.stringify({ ...past, turns: 30 }))
+const legacyApi = apply({ ...ctx, get: name => name === 'profileContext' ? { dir: legacyProfile } : ctx.get(name) })
+const restoredDefault = (await legacyApi.preferences()).filters
+check('an unmarked default in an old filter file still follows today',
+  restoredDefault.rolling && restoredDefault.since === dayString(13) && restoredDefault.until === dayString(0),
+  JSON.stringify(restoredDefault))
+
 /* A fresh plugin instance reads the saved window back. */
 const routes3 = []
 apply({

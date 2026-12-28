@@ -651,7 +651,7 @@ function turnCount(value) {
  * Missing filters mean "use the defaults"; an explicit object means exactly what it says, so a
  * reader can clear both bounds and get the whole corpus back.
  */
-function normalizeFilters(input) {
+function normalizeFilters(input, { fromFile = false } = {}) {
   if (input === undefined || input === null || typeof input !== 'object') return defaultFilters()
   let since = dateString(input.since)
   let until = dateString(input.until)
@@ -664,7 +664,7 @@ function normalizeFilters(input) {
   let savedOn = dateString(input.savedOn)
   /* Legacy file (pre-1.2.4): a default-shaped window that ends in the past was the rolling
      default, so keep it following today instead of freezing on the day it was written. */
-  if (typeof input.rolling !== 'boolean' && savedOn === '') {
+  if (fromFile && typeof input.rolling !== 'boolean' && savedOn === '') {
     const span = since !== '' && until !== '' ? daysBetween(since, until) + 1 : 0
     if (until !== '' && span === DEFAULT_FILTER_DAYS && until < localDate(new Date())) {
       rolling = true
@@ -713,7 +713,7 @@ function createFilterStore(directory) {
     loading = (async () => {
       try {
         const text = await fsPromises.readFile(path.join(directory, FILTER_FILE), 'utf8')
-        loaded = normalizeFilters(JSON.parse(text))
+        loaded = normalizeFilters(JSON.parse(text), { fromFile: true })
       } catch (error) {
         loaded = defaultFilters()
       }
