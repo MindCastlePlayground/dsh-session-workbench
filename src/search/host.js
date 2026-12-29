@@ -357,10 +357,15 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   let cached = responseCache.get(cacheKey)
   const fresh = cached === undefined || Date.now() - cached.at >= RESPONSE_TTL_MS
   if (fresh) {
-    const metadataOnly = !spec.session && !spec.question && !spec.paragraph && !spec.file && !spec.error && !spec.summary && !spec.output && (spec.note || spec.tag)
-      && parsed.clauses.length > 0 && parsed.clauses.every(clause => clause.positives.length > 0)
     const scanTerms = ftsClauseWords(parsed)
     const metadataIds = [...metadata].filter(([, fields]) => metadataCouldMatch(fields, parsed)).map(([id]) => id)
+    // Every OR branch must require a note or tag before we can skip the body
+    // scan. For dense matches, per-ID lookups can cost more than scanning.
+    const onlyMetadataFields = !spec.session && !spec.question && !spec.paragraph && !spec.file && !spec.error && !spec.summary && !spec.output
+    const metadataOnly = (spec.note || spec.tag) && parsed.clauses.length > 0 && (onlyMetadataFields
+      ? parsed.clauses.every(clause => clause.positives.length > 0)
+      : metadataIds.length * 2 <= snapshot.indexed && parsed.clauses.every(clause =>
+          clause.positives.some(term => term.field === 'note' || term.field === 'tag')))
     const candidates = snapshot.scan(scanTerms, active.includeDeleted, undefined, metadataIds, metadataOnly)
     cached = { at: Date.now(), snapshot, pending: searchCorpus(candidates, query, scope, spec, parsed, started, active, pageSize, metadata, surface, order, membership, unqualifiedFields, defaultFileSearch, matchSources) }
     responseCache.set(cacheKey, cached)

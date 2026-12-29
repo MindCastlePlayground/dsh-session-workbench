@@ -295,6 +295,26 @@ check('note scope carries the matching note without message rows', noteHit.sessi
 const tagHit = (await post({ action: 'search', query: 'tag-only', scope: 'tag' })).body.value
 check('tag scope resolves assignments to matching tag names', tagHit.sessions.length === 1 && tagHit.sessions[0].id === 's2' && tagHit.sessions[0].tagMatches?.includes('tag-only metadata beacon'))
 check('tag scope has no message rows', tagHit.sessions[0]?.questions.length === 0)
+{
+  const withDefaults = async (query, extra = {}) => (await post({
+    action: 'search', fields: ['session','question','paragraph','file','error'], query, matchSources: true, ...extra,
+  })).body.value
+  const note = await withDefaults('note:beacon')
+  check('a required note visits only its candidates with the Web default fields', note.stats.indexed === 1 &&
+    note.coverage.indexed === logs.length && note.totalMatches === 1 && note.sessions[0].id === 's1')
+  const both = await withDefaults('note:beacon OR tag:beacon', { order: 'relevance', pageSize: 1 })
+  const next = await withDefaults('note:beacon OR tag:beacon', { order: 'relevance', pageSize: 1, offset: both.nextOffset })
+  check('all branches require metadata, including when paging by relevance', both.stats.indexed === 2 &&
+    both.totalMatches === 2 && both.nextOffset === 1 && next.nextOffset === null &&
+    [both.sessions[0].id, next.sessions[0].id].sort().join() === 's1,s2')
+  const rejected = await withDefaults('note:beacon -q:侧边栏')
+  check('a positive note does not override an input exclusion', rejected.stats.indexed === 1 && rejected.totalMatches === 0)
+  const body = await withDefaults('note:beacon OR title:筛选验证')
+  check('a title-only alternative still admits sessions without notes',
+    body.sessions.map(s => s.id).sort().join() === 's1,s4')
+  const negative = await withDefaults('note:beacon OR -title:侧边栏')
+  check('exclusion-only alternatives must include unannotated sessions', negative.totalMatches === logs.length)
+}
 const noteAsTag = await post({ action: 'search', query: 'note-only', scope: 'tag' })
 check('tag scope excludes note-only hits', noteAsTag.body.value.sessions.length === 0)
 const metadataAll = (await post({ action: 'search', query: 'metadata beacon', scope: 'all', includeMetadata: true })).body.value
