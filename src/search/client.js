@@ -199,15 +199,6 @@ export function createSearchClient(React) {
     if (set.size === 2 && set.has('session') && set.has('question')) return 'session-question'
     return 'all'
   }
-  function fieldsFromLegacyScope(scope) {
-    if (scope === 'session') return ['session']
-    if (scope === 'question') return ['question']
-    if (scope === 'paragraph') return ['paragraph', 'file', 'error']
-    if (scope === 'session-question') return ['session', 'question']
-    if (scope === 'file') return ['file']
-    if (scope === 'error') return ['error']
-    return DEFAULT_GLOBAL_FIELD_IDS.slice()
-  }
   function panelScopeFromFields(fields) {
     const set = new Set(Array.isArray(fields) ? fields : ALL_PANEL_FIELD_IDS)
     if (set.has('question') && set.has('paragraph')) return 'all'
@@ -365,7 +356,9 @@ export function createSearchClient(React) {
     'jump.paraHint': '跳到这一段并高亮命中内容',
     'file.only': '文件',
     'global.refresh': '刷新索引',
-    'global.widen': '在全部范围中搜索',
+    'global.widen': '补全默认检索范围',
+    'global.widenField': '也搜索{field}',
+    'global.useDefaults': '使用默认检索范围',
     'global.recent': '最近搜索',
     'global.firstIndex': '首次检索需要建立索引，可能稍慢',
     'global.progress': '正在建立核心索引（标题 / 输入 / 输出）· {done}/{total} 个会话',
@@ -544,7 +537,9 @@ export function createSearchClient(React) {
     'jump.paraHint': 'Jump to this paragraph and highlight the match',
     'file.only': 'File',
     'global.refresh': 'Refresh index',
-    'global.widen': 'Search all scopes',
+    'global.widen': 'Add default search fields',
+    'global.widenField': 'Also search {field}',
+    'global.useDefaults': 'Use default search fields',
     'global.recent': 'Recent',
     'global.firstIndex': 'The first search builds the index, so it may take a moment',
     'global.progress': 'Building core index (titles / inputs / outputs) · {done}/{total} sessions',
@@ -704,6 +699,7 @@ export function createSearchClient(React) {
     '.dsh-cg-file{max-width:220px;padding:1px 6px;border:.5px solid var(--dsw-alias-border-l1);border-radius:999px;color:var(--dsw-alias-label-secondary);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '.dsh-cg-file[data-kind="in"]{border-style:dashed}',
     '.dsh-cg-state{padding:48px 12px;text-align:center;color:var(--dsw-alias-label-secondary);line-height:1.7}',
+    '.dsh-cg-state .dsh-cg-recover{display:flex;margin:12px auto 0}',
     /* The loading row keeps the spinner and its label on one optical line. */
     '.dsh-cg-state--row{display:flex;align-items:center;justify-content:center;gap:8px;line-height:1}',
     /* First-build progress: the page swaps its whole workspace for this while it runs. */
@@ -4496,12 +4492,25 @@ export function createSearchClient(React) {
       applyScopeFields(inverted)
     }, [scopeFields, applyScopeFields])
 
-    const chooseScope = useCallback(
-      (id) => {
-        applyScopeFields(fieldsFromLegacyScope(id))
-      },
-      [applyScopeFields],
-    )
+    function recoverScope() {
+      // Explicit qualifiers select their own fields. Widening the default set
+      // can only help a search that also contains unqualified words.
+      if (scopeFields.length && !parseSearchQuery(trimmed).clauses.some(clause =>
+        clause.positives.some(term => !term.field))) return null
+      const missing = DEFAULT_GLOBAL_FIELD_IDS.filter(id =>
+        !scopeFields.includes(id) && (id !== 'session' || surface === 'all'))
+      if (!missing.length) return null
+      const labels = missing.map(id => t('global.field.' + id))
+      const label = !scopeFields.length ? t('global.useDefaults')
+        : missing.length === 1 ? t('global.widenField', { field: labels[0] }) : t('global.widen')
+      return h('button', {
+        type: 'button', className: 'dsh-cg-submit dsh-cg-recover', title: labels.join(' · '),
+        onClick: () => {
+          applyScopeFields([...scopeFields, ...missing])
+          inputRef.current?.focus()
+        },
+      }, label)
+    }
 
     const insertSyntaxExample = useCallback(
       (snippet) => {
@@ -5250,6 +5259,9 @@ export function createSearchClient(React) {
     let body
     if (composing) {
       body = h('div', { className: 'dsh-cg-state', role: 'status' }, t('global.composing'))
+    } else if (scopeFields.length === 0) {
+      body = h('div', { className: 'dsh-cg-state', role: 'status' },
+        h('strong', null, t('scope.noneHint')), recoverScope())
     } else if (status === 'idle') {
       body = h(
         'div',
@@ -5288,9 +5300,7 @@ export function createSearchClient(React) {
         { className: 'dsh-cg-state', role: 'status' },
         h('strong', null, t('global.empty')),
         h('span', null, t('global.emptyBody')),
-        scope === 'all'
-          ? null
-          : h('button', { type: 'button', className: 'dsh-cg-submit', onClick: () => chooseScope('all') }, t('global.widen')),
+        recoverScope(),
       )
     } else {
       body = h(
@@ -5737,7 +5747,7 @@ export function createSearchClient(React) {
               stats !== null && stats.truncated && !showPager
                 ? h('span', { className: 'dsh-cg-stats-text' }, t('global.truncated', { count: stats.sessions }))
                 : null,
-              sessions.length === 0
+              contentCount === 0
                 ? null
                 : h(
                     'span',
@@ -5746,7 +5756,7 @@ export function createSearchClient(React) {
                     h('button', { type: 'button', className: 'dsh-cg-link', onClick: collapseAll }, t('collapseAll')),
                   ),
             ),
-        stats === null || sessions.length === 0 ? null : h('div', { className: 'dsh-cg-legend' }, t('global.legend')),
+        stats === null || contentCount === 0 ? null : h('div', { className: 'dsh-cg-legend' }, t('global.legend')),
         indexError
           ? h('div', { className: 'dsh-cg-state', role: 'alert' },
               h('strong', null, t('global.error')),

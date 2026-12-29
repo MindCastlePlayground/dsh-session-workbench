@@ -311,7 +311,9 @@ const zh = {
   'file.only': '文件',
   'global.includeDeleted': '包含已删除会话',
   'global.refresh': '刷新索引',
-  'global.widen': '在全部范围中搜索',
+  'global.widen': '补全默认检索范围',
+  'global.widenField': '也搜索{field}',
+  'global.useDefaults': '使用默认检索范围',
   'global.recent': '最近搜索',
   'global.firstIndex': '首次检索需要建立索引',
 }
@@ -484,6 +486,10 @@ globalThis.fetch = async (url, init) => {
     ],
     stats: { sessions: 1, questions: 1, paragraphs: 1, indexed: 3, truncated: false, tookMs: 7 },
     recent: body.action === 'recent' ? ['侧边栏'] : query === '' ? [] : [query],
+  }
+  if (query === '仅标题命中' && !body.fields?.includes('session')) {
+    value.sessions = []
+    value.stats.sessions = 0
   }
   return { ok: true, status: 200, json: async () => ({ ok: true, value }) }
 }
@@ -767,6 +773,26 @@ if (editing.onCompositionStart) {
   check('pasted text runs on the next timer', lastSearchBody.query === '粘贴')
   currentField().onChange({ target: { value: '侧边栏' } })
   check('a regular edit also retires the previous open button', !findNode(renderSearch(), 'dsh-cg-open'))
+  pageTree = await settle('page', page.Component, pageProps)
+}
+{
+  const toggle = index => findAll(renderSearch(), 'dsh-cg-scope-check')[index].props.children[0].props.onChange()
+  const recover = () => findAllInClass(renderSearch(), 'dsh-cg-recover')[0]
+  currentField().onChange({ target: { value: '仅标题命中' } })
+  toggle(0)
+  toggle(5)
+  await settle('page', page.Component, pageProps)
+  check('mixed custom fields offer just the missing title field', flatten(recover()).includes('也搜索会话标题'))
+  recover().props.onClick()
+  await settle('page', page.Component, pageProps)
+  check('widening keeps selected summaries without adding tool output', lastSearchBody.fields.includes('summary') &&
+    lastSearchBody.fields.includes('session') && !lastSearchBody.fields.includes('output'))
+  for (let i = 0; i < 6; i++) toggle(i)
+  check('no fields offers defaults instead of idle history', flatten(recover()).includes('使用默认检索范围') &&
+    !findNode(renderSearch(), 'dsh-cg-recent'))
+  recover().props.onClick()
+  check('recovering keeps the current query', currentField().value === '仅标题命中')
+  currentField().onChange({ target: { value: '侧边栏' } })
   pageTree = await settle('page', page.Component, pageProps)
 }
 const pageText = flatten(pageTree).join('|')
