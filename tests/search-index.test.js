@@ -99,6 +99,74 @@ test('incremental warm reuses unchanged persisted sessions', async (t) => {
   assert.deepEqual(Object.fromEntries(reads), { one: 1, two: 2 })
 })
 
+test('a failed forced read keeps the last hit and its warning across reloads until retry succeeds', async t => {
+  const rows = [{ id: 'one', revision: 1, text: 'previous words' }]
+  let fail = false
+  let attempts = 0
+  const { index, directory, reopen } = fixture(rows, new Map(), undefined, () => {
+    attempts++
+    if (fail) throw new Error('fixture unavailable')
+  })
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  await index.warm()
+  fail = true
+  await index.warm(true)
+  const saved = await index.snapshot()
+  assert.equal(saved.unreadable, 1)
+  assert.equal(saved.retained, 1)
+  assert.equal((await collect(saved.scan(['previous'], false))).length, 1)
+  const next = reopen()
+  assert.equal((await next.status()).unreadable, 1)
+  await next.warm()
+  assert.equal(attempts, 3)
+  assert.equal((await next.snapshot()).revision, saved.revision)
+  fail = false
+  rows[0].text = 'repaired words'
+  await next.warm()
+  const fixed = await next.snapshot()
+  assert.equal(attempts, 4)
+  assert.equal(fixed.unreadable, 0)
+  assert.equal(fixed.retained, 0)
+  assert.equal((await collect(fixed.scan(['repaired'], false))).length, 1)
+  assert.equal((await collect(fixed.scan(['previous'], false))).length, 0)
+})
+
+for (const failedStage of ['core', 'extras', 'tools']) {
+  test('retry resumes at the failed stage: ' + failedStage, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'search-index-retry-'))
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+    fs.writeFileSync(path.join(directory, 'index-options.json'), JSON.stringify({ includeOutputs: true }))
+    const stages = ['core', 'extras', 'tools']
+    const calls = []
+    let fail = true
+    const index = createDiskIndex({
+      filename: path.join(directory, 'index.sqlite'),
+      catalog: async () => [{ header: { id: 'one', createdAt: 10, cwd: '/test' }, revision: 1 }],
+      readLive: () => undefined,
+      async readStage(record, _events, stage, base) {
+        calls.push(stage)
+        if (fail && stage === failedStage) throw new Error('fixture read failed')
+        return { entry: base ?? { id: record.header.id, createdAt: 10, title: 'test', questions: [] } }
+      },
+    })
+    await index.warm()
+    const position = stages.indexOf(failedStage)
+    assert.deepEqual(calls, stages.slice(0, position + 1))
+    const first = await index.snapshot()
+    assert.equal(first.unreadable, 1)
+    assert.equal(first.retained, position ? 1 : 0)
+    calls.length = 0
+    await index.warm()
+    assert.deepEqual(calls, [failedStage])
+    assert.equal((await index.snapshot()).revision, first.revision)
+    calls.length = 0
+    fail = false
+    await index.warm()
+    assert.deepEqual(calls, stages.slice(position))
+    assert.equal((await index.status()).unreadable, 0)
+  })
+}
+
 test('partial snapshot serves committed rows while an incremental warm is pending', async (t) => {
   const state = [{ id: 'one', revision: 1, deleted: false }]
   let catalogGate

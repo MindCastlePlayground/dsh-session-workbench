@@ -314,6 +314,10 @@ export function createSearchClient(React) {
     'global.loading': '检索中…',
     'global.composing': '选字后搜索',
     'global.empty': '没有匹配的内容',
+    'global.partialEmpty': '已索引的内容中没有匹配项',
+    'global.partialBody': '部分会话未能读取或更新，结果可能不完整。',
+    'global.partialRetry': '重试更新索引',
+    'global.limitedBody': '部分记录已截断，未收录的内容无法检索。',
     'global.emptyBody': '换个关键词，或放宽日期/轮次筛选。',
     'global.error': '检索失败',
     'global.retry': '重试',
@@ -380,6 +384,7 @@ export function createSearchClient(React) {
     'filters.summary.all': '全部范围',
     'global.coverage.ratio': '已索引 {indexed}/{total} 个会话',
     'global.coverage.unreadable': '{count} 未读取',
+    'global.coverage.retained': '{count} 个会话未完整更新，内容可能过时',
     'global.coverage.limited': '{count} 已截断',
     'global.coverage.title': '索引覆盖范围：已索引 {indexed} / 共 {total} 个会话（未读取 {unreadable}，日志截断 {limited}）',
     'global.section.content': '对话内容命中',
@@ -495,6 +500,10 @@ export function createSearchClient(React) {
     'global.loading': 'Searching…',
     'global.composing': 'Search starts when you finish typing',
     'global.empty': 'No matches',
+    'global.partialEmpty': 'No matches in indexed content',
+    'global.partialBody': 'Some sessions could not be read or updated. Results may be incomplete.',
+    'global.partialRetry': 'Retry index update',
+    'global.limitedBody': 'Some logs were truncated. Content outside the index cannot be searched.',
     'global.emptyBody': 'Try another keyword, or widen the date/turn filter.',
     'global.error': 'Search failed',
     'global.retry': 'Retry',
@@ -561,6 +570,7 @@ export function createSearchClient(React) {
     'filters.summary.all': 'All',
     'global.coverage.ratio': '{indexed}/{total} sessions indexed',
     'global.coverage.unreadable': '{count} unreadable',
+    'global.coverage.retained': '{count} incomplete updates, results may be out of date',
     'global.coverage.limited': '{count} truncated',
     'global.coverage.title': 'Index coverage: {indexed} of {total} sessions indexed ({unreadable} unreadable, {limited} truncated logs)',
     'global.section.content': 'Conversation matches',
@@ -2800,6 +2810,7 @@ export function createSearchClient(React) {
   const INDEX_I18N = {
     zh: {
       indexReady: '索引就绪', indexUpdating: '索引更新中', indexFull: '容量已达上限', indexIdle: '待构建',
+      indexIncomplete: '索引未完整更新', indexFailed: '索引更新失败',
       indexUnlimited: '不限', indexLimitLabel: '上限', indexLimitAria: '索引容量上限（MiB）',
       indexBlankHint: '留空不限', indexSave: '保存', indexSaving: '保存中',
       indexUpdate: '更新索引', indexSaved: '已保存', indexMinErr: '请输入 ≥ 1 MiB，或留空不限',
@@ -2812,6 +2823,7 @@ export function createSearchClient(React) {
     },
     en: {
       indexReady: 'Ready', indexUpdating: 'Updating', indexFull: 'Limit reached', indexIdle: 'Not built',
+      indexIncomplete: 'Partially updated', indexFailed: 'Index update failed',
       indexUnlimited: 'Unlimited', indexLimitLabel: 'Limit', indexLimitAria: 'Index capacity limit in MiB',
       indexBlankHint: 'Blank = unlimited', indexSave: 'Save', indexSaving: 'Saving',
       indexUpdate: 'Update index', indexSaved: 'Saved', indexMinErr: 'Enter at least 1 MiB, or leave blank',
@@ -2845,6 +2857,13 @@ export function createSearchClient(React) {
   }
   function isIndexFull(st) {
     return st?.error?.code === 'index-full'
+  }
+  function indexIndicator(st, pending, failed, unreadable, built) {
+    if (pending) return ['active', 'indexUpdating']
+    if (isIndexFull(st)) return ['full', 'indexFull']
+    if (failed || st?.error) return ['err', 'indexFailed']
+    if (Number(unreadable ?? st?.unreadable) > 0) return ['warn', 'indexIncomplete']
+    return built ? ['ready', 'indexReady'] : ['', 'indexIdle']
   }
   function formatIndexBytes(bytes) {
     if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '—'
@@ -2893,7 +2912,7 @@ export function createSearchClient(React) {
     '.dsh-cg-index-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}',
     '.dsh-cg-index-dot{width:6px;height:6px;border-radius:999px;flex-shrink:0;background:color-mix(in srgb,currentColor 35%,transparent)}',
     '.dsh-cg-index-dot--active{background:var(--dsh-cg-accent,#0284c7);animation:dsh-cg-idx-pulse 1.4s ease-in-out infinite}',
-    '.dsh-cg-index-dot--full{background:#d97706}.dsh-cg-index-dot--ready{background:#16a34a}.dsh-cg-index-dot--err{background:#dc2626}',
+    '.dsh-cg-index-dot--full,.dsh-cg-index-dot--warn{background:#d97706}.dsh-cg-index-dot--ready{background:#16a34a}.dsh-cg-index-dot--err{background:#dc2626}',
     '.dsh-cg-index-stat{font-weight:500;letter-spacing:-0.01em}',
     '.dsh-cg-index-size{opacity:.78;font-weight:400}',
     '.dsh-cg-index-msg{font-size:11px;padding:1px 6px;border-radius:999px}',
@@ -4114,7 +4133,7 @@ export function createSearchClient(React) {
     const coreActive = Boolean(stages?.core?.active === true || (build?.active === true && (!stages || build.stage === 'core')))
     const refreshing = !indexBuilt && (startingUpdate || coreActive)
     /* One-shot confirmation after the first build, then it disappears again. */
-    const [readyNotice, setReadyNotice] = useState(null)
+    const [readyNotice, setReadyNotice] = useState(false)
     /* The row whose jump is in flight: it spins in place, so feedback never depends on the overlay. */
     const [pendingRow, setPendingRow] = useState('')
     useEffect(() => onOpeningChange((snapshot) => {
@@ -4322,12 +4341,18 @@ export function createSearchClient(React) {
     useEffect(() => {
       const previous = builtBefore.current
       builtBefore.current = indexBuilt
-      if (previous !== false || indexBuilt !== true) return undefined
-      const count = build !== null && typeof build.total === 'number' ? build.total : 0
-      setReadyNotice(t('global.ready', { count }))
-      const timer = setTimeout(() => setReadyNotice(null), 4000)
+      if (startingUpdate || indexStatus?.error || indexStatus?.unreadable > 0 || result?.coverage?.unreadable > 0) {
+        setReadyNotice(false)
+      } else if (previous === false && indexBuilt === true) {
+        setReadyNotice(true)
+      }
+    }, [indexBuilt, startingUpdate, indexStatus, result?.coverage?.unreadable])
+
+    useEffect(() => {
+      if (!readyNotice) return undefined
+      const timer = setTimeout(() => setReadyNotice(false), 4000)
       return () => clearTimeout(timer)
-    }, [indexBuilt, build, t])
+    }, [readyNotice])
 
     const refreshStorageStats = useCallback((externalSignal) => {
       let signal = externalSignal
@@ -5138,6 +5163,7 @@ export function createSearchClient(React) {
     /* Building the first index replaces the whole workspace: there is nothing useful to type
        into yet. A refresh keeps the results in place and only borrows the header for progress. */
     const building = build !== null && build.active === true
+    const [indexDot, indexLabel] = indexIndicator(indexStatus, building || startingUpdate, indexError, coverage?.unreadable, indexBuilt)
     /* Before the first status answer we do not know whether an index exists, so start in the
        building shape instead of flashing the idle page (and its hint) for one frame. */
     const indexUnknown = indexBuilt === null && build === null
@@ -5194,10 +5220,12 @@ export function createSearchClient(React) {
         ? (() => {
             const indexed = Number(coverage.indexed) || 0
             const total = Number(coverage.total) || indexed
-            const unreadable = Number(coverage.unreadable) || 0
+            const retained = Number(coverage.retained) || 0
+            const unreadable = Math.max(0, (Number(coverage.unreadable) || 0) - retained)
             const limited = Number(coverage.limited) || 0
-            const hasWarn = unreadable > 0 || limited > 0
-            const titleText = t('global.coverage.title', { indexed, total, unreadable, limited })
+            const hasWarn = unreadable > 0 || limited > 0 || retained > 0
+            const warning = retained ? t('global.coverage.retained', { count: retained }) : ''
+            const titleText = [t('global.coverage.title', { indexed, total, unreadable, limited }), warning].filter(Boolean).join(' · ')
             return h(
               'span',
               {
@@ -5210,6 +5238,7 @@ export function createSearchClient(React) {
               unreadable > 0
                 ? h('span', { className: 'dsh-cg-coverage-flag' }, t('global.coverage.unreadable', { count: unreadable }))
                 : null,
+              retained > 0 ? h('span', { className: 'dsh-cg-coverage-flag', role: 'status' }, warning) : null,
               limited > 0
                 ? h('span', { className: 'dsh-cg-coverage-flag' }, t('global.coverage.limited', { count: limited }))
                 : null,
@@ -5294,6 +5323,16 @@ export function createSearchClient(React) {
         h('div', { className: 'dsh-cg-state dsh-cg-state--row' }, spinner(), h('span', null, t('global.loading'))),
         buildBar,
       )
+    } else if (sessions.length === 0 && (coverage?.unreadable > 0 || coverage?.limited > 0)) {
+      const canRetry = coverage.unreadable > 0 && !isIndexFull(indexStatus)
+      body = h('div', { className: 'dsh-cg-state', role: 'status' },
+        h('strong', null, t('global.partialEmpty')),
+        h('span', null, t(coverage.unreadable > 0 ? 'global.partialBody' : 'global.limitedBody')),
+        canRetry ? h('button', {
+          type: 'button', className: 'dsh-cg-submit dsh-cg-recover',
+          disabled: building || startingUpdate || savingCap || savingTools || indexStatus === null,
+          onClick: handleManualUpdate,
+        }, t(building || startingUpdate ? 'indexUpdating' : 'global.partialRetry')) : null)
     } else if (sessions.length === 0) {
       body = h(
         'div',
@@ -5348,9 +5387,10 @@ export function createSearchClient(React) {
     return h(
       'div',
       { className: 'dsh-cg-page', ref: pageRef },
-      readyNotice === null
+      !readyNotice || indexDot !== 'ready' || typeof indexStatus?.sessions !== 'number'
         ? null
-        : h('div', { className: 'dsh-cg-toast', role: 'status', 'aria-live': 'polite' }, readyNotice),
+        : h('div', { className: 'dsh-cg-toast', role: 'status', 'aria-live': 'polite' },
+            t('global.ready', { count: coverage?.indexed ?? indexStatus.sessions })),
       h(
         'div',
         { className: 'dsh-cg-head' },
@@ -5374,10 +5414,10 @@ export function createSearchClient(React) {
               'span',
               { className: 'dsh-cg-storage-chip' },
               h('span', {
-                className: 'dsh-cg-index-dot ' + (building || startingUpdate ? 'dsh-cg-index-dot--active' : capError ? 'dsh-cg-index-dot--err' : isIndexFull(indexStatus) ? 'dsh-cg-index-dot--full' : indexBuilt ? 'dsh-cg-index-dot--ready' : ''),
+                className: 'dsh-cg-index-dot ' + (indexDot ? 'dsh-cg-index-dot--' + indexDot : ''),
                 'aria-hidden': 'true',
               }),
-              h('span', { className: 'dsh-cg-index-stat' }, building || startingUpdate ? t('indexUpdating') : isIndexFull(indexStatus) ? t('indexFull') : indexBuilt ? t('indexReady') : t('indexIdle')),
+              h('span', { className: 'dsh-cg-index-stat' }, t(indexLabel)),
               h('span', { className: 'dsh-cg-index-size' }, indexStatus ? (formatIndexBytes(indexStatus.dbBytes) + ' / ' + (indexStatus.maxBytes === null ? t('indexUnlimited') : formatIndexBytes(indexStatus.maxBytes))) : '—'),
             ),
             h('span', { className: 'dsh-cg-storage-sep', 'aria-hidden': 'true' }, '·'),

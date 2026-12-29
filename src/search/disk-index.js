@@ -180,6 +180,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
   let cacheEpoch = 0
   let buildMs = 0
   let size = 0
+  let unreadable = 0
   let dbBytes = 0
   let error = null
   let blockedAt = 0
@@ -269,6 +270,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
         dbBytes = usage(db)
         size = db.prepare('SELECT count(*) AS count FROM sessions').get().count
         revision = db.prepare("SELECT value FROM metadata WHERE key='revision'").get()?.value || 0
+        unreadable = Number(db.prepare("SELECT value FROM metadata WHERE key='unreadable'").get()?.value || 0)
         const storedVersion = db.prepare("SELECT value FROM metadata WHERE key='content_version'").get()?.value ?? 0
         needsContentRefresh = contentVersion !== 0 && storedVersion !== contentVersion
         blockedAt = db.prepare("SELECT value FROM metadata WHERE key='limited_capacity'").get()?.value || 0
@@ -313,7 +315,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
     if (!progress.active && !error && blockedAt === maxBytes) {
       error = { code: ErrorCode.full, message: capacityError().message }
     }
-    return { sessions: size, builtAt: revision, buildMs, dbBytes, maxBytes, ...activity() }
+    return { sessions: size, unreadable, builtAt: revision, buildMs, dbBytes, maxBytes, ...activity() }
   }
 
   async function open({ readOnly = false } = {}) {
@@ -402,21 +404,40 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
           }
         }
       }
-      const bumpMetadata = (unreadableCount, fullErr) => {
+      const failed = new Set()
+      const retryCore = new Set()
+      unreadable = Number(db.prepare("SELECT value FROM metadata WHERE key='unreadable'").get()?.value || 0)
+      let retainedCount = Number(db.prepare("SELECT value FROM metadata WHERE key='unreadable_retained'").get()?.value || 0)
+      const retainedFailures = () => [...failed].filter(id => previous.has(id)).length
+      const markFailed = (id, reason) => {
+        failed.add(id)
+        reportError?.(id, reason)
+      }
+      const bumpMetadata = fullErr => {
+        const retained = retainedFailures()
         transaction(db, () => {
+          // Keep the last usable payload, but never bless a failed forced
+          // read on the next warm just because the byte count stayed equal.
+          if (retryCore.size) {
+            const invalidate = db.prepare('UPDATE sessions SET signature=NULL WHERE id=? AND signature=?')
+            for (const id of retryCore) invalidate.run(id, previous.get(id).signature)
+          }
           const putMeta = db.prepare('INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
           const lastRevision = Number(db.prepare("SELECT value FROM metadata WHERE key='revision'").get()?.value || 0)
           revision = Math.max(Date.now(), revision + 1, lastRevision + 1)
           buildMs = Date.now() - started
           putMeta.run('revision', revision)
-          putMeta.run('unreadable', unreadableCount)
+          putMeta.run('unreadable', failed.size)
+          putMeta.run('unreadable_retained', retained)
           putMeta.run('limited_capacity', fullErr ? maxBytes : 0)
           size = Number(db.prepare('SELECT count(*) AS count FROM sessions').get().count)
         })
+        retryCore.clear()
+        unreadable = failed.size
+        retainedCount = retained
         dbBytes = usage(db)
       }
 
-      let unreadable = 0
       let full = null
       let deletionChanged = false
 
@@ -545,7 +566,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
           }
 
           if (migratedCount > 0) {
-            bumpMetadata(unreadable, full)
+            bumpMetadata(full)
             coreReady = true
             markCoreReady()
           }
@@ -611,7 +632,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
         }
 
         if (backfillChanged || full) {
-          bumpMetadata(unreadable, full)
+          bumpMetadata(full)
         }
         stages.backfill = {
           status: full ? 'error' : 'done',
@@ -703,8 +724,8 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
                 const entry = await read(record, events)
                 return { entry, signature, stage: STAGE_TOOLS, isNew: !prev, liveKey }
               } catch (err) {
-                unreadable++
-                reportError?.(header.id, err)
+                if (prev?.signature) retryCore.add(header.id)
+                markFailed(header.id, err)
                 return null
               }
             }))
@@ -724,8 +745,8 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
           }
         }
 
-        if (coreChanged || deletionChanged || revision === 0 || full) {
-          bumpMetadata(unreadable, full)
+        if (coreChanged || deletionChanged || revision === 0 || full || retryCore.size || failed.size > unreadable) {
+          bumpMetadata(full)
         }
         coreReady = true
         if (!full) {
@@ -733,7 +754,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
           needsContentRefresh = false
         }
         stages.core = {
-          status: full ? 'error' : 'done',
+          status: full || failed.size ? 'error' : 'done',
           active: false,
           done: coreTargets.length > 0 ? stages.core.done : activeRecords.length,
           total: coreTargets.length > 0 ? coreTargets.length : activeRecords.length,
@@ -746,9 +767,10 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
       if (isStaged && !toolsOnly && !full) {
         const extrasTargets = activeRecords.filter(record => {
           const prev = previous.get(record.header.id)
-          return !prev || prev.stage < STAGE_EXTRAS
+          return prev && prev.stage < STAGE_EXTRAS && !failed.has(record.header.id)
         })
         if (extrasTargets.length > 0) {
+          const beforeExtras = failed.size
           progress = { active: true, done: 0, total: extrasTargets.length, stage: 'extras' }
           stages.extras = { status: 'running', active: true, done: 0, total: extrasTargets.length, completedAt: stages.extras.completedAt }
           let extrasChanged = false
@@ -770,7 +792,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
                 const res = await readStage(record, events, 'extras', baseEntry, cachedExtras)
                 return { entry: res.entry, signature, stage: STAGE_EXTRAS, isNew: !prev, liveKey }
               } catch (err) {
-                reportError?.(header.id, err)
+                markFailed(header.id, err)
                 return null
               }
             }))
@@ -789,11 +811,11 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
             await new Promise(resolve => setImmediate(resolve))
           }
 
-          if (extrasChanged || full) {
-            bumpMetadata(unreadable, full)
+          if (extrasChanged || full || failed.size > unreadable) {
+            bumpMetadata(full)
           }
           stages.extras = {
-            status: full ? 'error' : 'done',
+            status: full || failed.size !== beforeExtras ? 'error' : 'done',
             active: false,
             done: stages.extras.done,
             total: extrasTargets.length,
@@ -814,9 +836,11 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
       if (isStaged && (buildOptions.includeTools || buildOptions.includeOutputs) && !full) {
         const toolsTargets = activeRecords.filter(record => {
           const prev = previous.get(record.header.id)
-          return !prev || prev.stage < STAGE_TOOLS
+          // A failed attachment read must remain eligible on the next warm.
+          return prev?.stage === STAGE_EXTRAS && !failed.has(record.header.id)
         })
         if (toolsTargets.length > 0) {
+          const beforeTools = failed.size
           progress = { active: true, done: 0, total: toolsTargets.length, stage: 'tools' }
           stages.tools = { enabled: true, status: 'running', active: true, done: 0, total: toolsTargets.length, completedAt: stages.tools.completedAt }
           let toolsChanged = false
@@ -836,7 +860,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
                 const res = await readStage(record, events, 'tools', baseEntry, undefined, buildOptions)
                 return { entry: res.entry, signature, stage: STAGE_TOOLS, isNew: !prev, liveKey }
               } catch (err) {
-                reportError?.(header.id, err)
+                markFailed(header.id, err)
                 return null
               }
             }))
@@ -855,12 +879,12 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
             await new Promise(resolve => setImmediate(resolve))
           }
 
-          if (toolsChanged || full) {
-            bumpMetadata(unreadable, full)
+          if (toolsChanged || full || failed.size > unreadable) {
+            bumpMetadata(full)
           }
           stages.tools = {
             enabled: includeTools || includeOutputs,
-            status: full ? 'error' : ((buildOptions.includeTools || buildOptions.includeOutputs) ? 'done' : 'idle'),
+            status: full || failed.size !== beforeTools ? 'error' : ((buildOptions.includeTools || buildOptions.includeOutputs) ? 'done' : 'idle'),
             active: false,
             done: stages.tools.done,
             total: toolsTargets.length,
@@ -884,6 +908,9 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
         markCoreReady()
       }
 
+      // A repeated failure alone does not change the searchable data. Wait
+      // for all stages before clearing a warning from an earlier attempt.
+      if (!full && (unreadable !== failed.size || retainedCount !== retainedFailures())) bumpMetadata(full)
       dbBytes = usage(db)
       blockedAt = full ? maxBytes : 0
       inspected = true
@@ -1097,6 +1124,7 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
           revision, cacheEpoch, buildMs, scan,
           indexed: Number(db.prepare('SELECT count(*) AS count FROM sessions').get().count),
           unreadable: Number(db.prepare("SELECT value FROM metadata WHERE key='unreadable'").get()?.value || 0),
+          retained: Number(db.prepare("SELECT value FROM metadata WHERE key='unreadable_retained'").get()?.value || 0),
         }
       } finally {
         db.close()

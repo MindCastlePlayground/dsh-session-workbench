@@ -337,7 +337,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   const { progress, stages, coreReady, toolsEnabled, outputsEnabled, error: indexError } = await index.status()
   const outputDisabled = !!spec.output && !outputsEnabled
   if (outputDisabled) spec.output = false
-  const partial = (progress.active && !coreReady) || indexError !== null
+  const partial = (progress.active && !coreReady) || indexError !== null || snapshot.unreadable > 0
   /* An identical search inside the TTL reuses the folded result; the index version keys it. */
   const metadataKey = metadata.size ? createHash('sha256').update(JSON.stringify([...metadata])).digest('hex') : ''
   // Resolve membership at query time. Moving a workspace does not invalidate
@@ -396,7 +396,8 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     revision,
     coverage: {
       ...base.coverage, indexed: snapshot.indexed,
-      total: Math.max(snapshot.indexed + snapshot.unreadable, progress.total),
+      total: Math.max(snapshot.indexed + snapshot.unreadable - (snapshot.retained || 0), progress.total),
+      ...(snapshot.retained ? { retained: snapshot.retained } : {}),
       unreadable: snapshot.unreadable, partial, progress, stages, coreReady, toolsEnabled, outputsEnabled, outputDisabled, ...(indexError ? { error: indexError } : {}),
     },
     stats: {
