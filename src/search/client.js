@@ -815,6 +815,17 @@ export function createSearchClient(React) {
     '.dsh-cg-toggle:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4f6ef7));outline-offset:-2px}',
     '.dsh-cg-session-title{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px;font-weight:600;line-height:1.4;letter-spacing:-0.01em}',
     '.dsh-cg-session-sub{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:2px 12px 7px 34px;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:1.4;font-variant-numeric:tabular-nums}',
+    '@media (max-width:520px){',
+    '.dsh-cg-session-heading{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;padding:3px 10px 7px}',
+    '.dsh-cg-session-heading .dsh-cg-session-top{display:contents}',
+    '.dsh-cg-session-heading .dsh-cg-toggle{order:-2;flex:1 1 calc(100% - 58px);min-height:44px}',
+    '.dsh-cg-session-heading .dsh-cg-caret-space{display:none}',
+    '.dsh-cg-session-heading .dsh-cg-open{order:-1;min-height:44px;min-width:48px}',
+    '.dsh-cg-session-heading .dsh-cg-deleted{order:-1;text-align:center}',
+    '.dsh-cg-session-heading .dsh-cg-session-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;text-wrap:balance;overflow-wrap:anywhere}',
+    '.dsh-cg-session-heading .dsh-cg-session-sub{flex:1 1 114px;min-width:0;padding:0;gap:4px}',
+    '.dsh-cg-session-heading .dsh-cg-path{flex:1 1 60px;min-width:0;max-width:100%;direction:rtl;text-align:left}',
+    '}',
     '.dsh-cg-dot{flex:none;width:2px;height:2px;border-radius:50%;background:currentColor;opacity:.6}',
     '.dsh-cg-path{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '.dsh-cg-detail{display:flex;gap:8px;align-items:baseline;padding:0 12px 8px 34px;min-width:0}',
@@ -5105,62 +5116,66 @@ export function createSearchClient(React) {
         },
         h(
           'div',
-          { className: 'dsh-cg-session-top' },
-          canExpand
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dsh-cg-toggle',
-                  'data-csearch-row': '',
-                  'aria-expanded': open,
-                  title: open ? t('collapse') : t('expand'),
-                  onClick: () => toggle(openKey),
-                },
-                pendingRow === 's:' + session.id
-                  ? spinner('sm')
-                  : h(IconCaret, { className: 'dsh-cg-caret', open }),
-                h('span', { className: 'dsh-cg-session-title', title }, headline),
-              )
-            : h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dsh-cg-toggle',
-                  'data-csearch-row': '',
-                  title: t('global.session.open'),
-                  'aria-current': picked === openKey ? 'true' : undefined,
-                  disabled: session.deleted === true,
-                  onClick: () => openSession(session),
-                },
-                pendingRow === 's:' + session.id ? spinner('sm') : h('span', { className: 'dsh-cg-caret-space' }),
-                h('span', { className: 'dsh-cg-session-title', title }, headline),
-              ),
-          session.origin === 'side' ? h('span', { className: 'dsh-cg-kind-pill', title: session.parentSession }, '侧聊') : null,
-          !canExpand && titleHit && !details
-            ? h('span', { className: 'dsh-cg-kind-pill dsh-cg-kind-pill--title' }, t('global.badge.titleOnly'))
-            : null,
-          hits > 0 ? h('span', { className: 'dsh-cg-hits' }, t('global.resultCount', { count: hits })) : null,
-          session.deleted
-            ? h('span', { className: 'dsh-cg-kind-pill' }, t('global.deleted'))
-            : h('button', { type: 'button', className: 'dsh-cg-open', 'aria-current': canExpand && picked === openKey ? 'true' : undefined, onClick: () => openSession(session) }, t('open')),
-        ),
-        h(
-          'div',
-          { className: 'dsh-cg-session-sub' },
-          path === '' ? null : h('span', { className: 'dsh-cg-path', title: session.cwd }, path),
-          path === '' ? null : h('span', { className: 'dsh-cg-dot' }),
+          { className: 'dsh-cg-session-heading' },
           h(
-            'span',
-            null,
-            t('global.session.counts', { questions: session.questionTotal, paragraphs: session.paragraphTotal }),
+            'div',
+            { className: 'dsh-cg-session-top' },
+            canExpand
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-cg-toggle',
+                    'data-csearch-row': '',
+                    'aria-expanded': open,
+                    title: open ? t('collapse') : t('expand'),
+                    onClick: () => toggle(openKey),
+                  },
+                  pendingRow === 's:' + session.id
+                    ? spinner('sm')
+                    : h(IconCaret, { className: 'dsh-cg-caret', open }),
+                  h('span', { className: 'dsh-cg-session-title', title }, headline),
+                )
+              : h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-cg-toggle',
+                    'data-csearch-row': '',
+                    title: t('global.session.open'),
+                    'aria-current': picked === openKey ? 'true' : undefined,
+                    disabled: session.deleted === true,
+                    onClick: () => openSession(session),
+                  },
+                  pendingRow === 's:' + session.id ? spinner('sm') : h('span', { className: 'dsh-cg-caret-space' }),
+                  h('span', { className: 'dsh-cg-session-title', title }, headline),
+                ),
+            session.origin === 'side' ? h('span', { className: 'dsh-cg-kind-pill', title: session.parentSession }, '侧聊') : null,
+            !canExpand && titleHit && !details
+              ? h('span', { className: 'dsh-cg-kind-pill dsh-cg-kind-pill--title' }, t('global.badge.titleOnly'))
+              : null,
+            hits > 0 ? h('span', { className: 'dsh-cg-hits' }, t('global.resultCount', { count: hits })) : null,
+            session.deleted
+              ? h('span', { className: 'dsh-cg-kind-pill dsh-cg-deleted' }, t('global.deleted'))
+              : h('button', { type: 'button', className: 'dsh-cg-open', 'aria-current': canExpand && picked === openKey ? 'true' : undefined, onClick: () => openSession(session) }, t('open')),
           ),
-          canExpand && (questions.length > 0 || snippetCount > 0)
-            ? h('span', { className: 'dsh-cg-dot' })
-            : null,
-          canExpand && (questions.length > 0 || snippetCount > 0)
-            ? h('span', null, t('global.matchSummary', { turns: questions.length, snippets: snippetCount }))
-            : null,
+          h(
+            'div',
+            { className: 'dsh-cg-session-sub' },
+            path === '' ? null : h('span', { className: 'dsh-cg-path', title: session.cwd }, h('bdi', { dir: 'ltr' }, path)),
+            path === '' ? null : h('span', { className: 'dsh-cg-dot' }),
+            h(
+              'span',
+              null,
+              t('global.session.counts', { questions: session.questionTotal, paragraphs: session.paragraphTotal }),
+            ),
+            canExpand && (questions.length > 0 || snippetCount > 0)
+              ? h('span', { className: 'dsh-cg-dot' })
+              : null,
+            canExpand && (questions.length > 0 || snippetCount > 0)
+              ? h('span', null, t('global.matchSummary', { turns: questions.length, snippets: snippetCount }))
+              : null,
+          ),
         ),
         note ? detailRow('global.field.note', note, noteWords) : null,
         tags.length ? detailRow('global.field.tag', tags.join(' · '), tagWords) : null,
