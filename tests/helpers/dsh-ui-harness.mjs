@@ -3,7 +3,7 @@
  *
  * Provides:
  * - Node ESM JSX loader (`esbuild.transformSync` via `node:module` `registerHooks`)
- * - Stateful React hook runtime (`useState`, `useEffect`, `useLayoutEffect`, `useRef`, `useMemo`, `useCallback`, `createPortal`)
+ * - Stateful React hook runtime (`useState`, `useEffect`, `useInsertionEffect`, `useLayoutEffect`, `useRef`, `useMemo`, `useCallback`, `createPortal`)
  * - Lightweight DOM environment (`FakeElement`, `FakeDocument`, `FakeWindow`, `FakeMutationObserver`, rAF)
  * - Mock DSH Cordis client context (`createMockDshClientCtx`) with `slots`, `effect`, `inject`, `locale`, `uiSession`, `uiWorkspace`
  */
@@ -27,11 +27,13 @@ export function createReactHarness() {
         refs: [],
         memos: [],
         effects: [],
+        insertionEffects: [],
         layoutEffects: [],
         stateIdx: 0,
         refIdx: 0,
         memoIdx: 0,
         effectIdx: 0,
+        insertionEffectIdx: 0,
         layoutEffectIdx: 0,
         onStateChange: null,
       }
@@ -117,6 +119,14 @@ export function createReactHarness() {
         inst.effects[idx] = { fn, deps, cleanup: prev ? prev.cleanup : null, pending: true }
       }
     },
+    useInsertionEffect(fn, deps) {
+      const inst = active
+      const idx = inst.insertionEffectIdx++
+      const prev = inst.insertionEffects[idx]
+      if (!prev || depsChanged(prev.deps, deps)) {
+        inst.insertionEffects[idx] = { fn, deps, cleanup: prev ? prev.cleanup : null, pending: true }
+      }
+    },
     useLayoutEffect(fn, deps) {
       const inst = active
       const idx = inst.layoutEffectIdx++
@@ -134,7 +144,7 @@ export function createReactHarness() {
   }
 
   function flushEffects(inst) {
-    for (const item of inst.layoutEffects) {
+    for (const item of [...inst.insertionEffects, ...inst.layoutEffects]) {
       if (item && item.pending) {
         item.pending = false
         if (typeof item.cleanup === 'function') item.cleanup()
@@ -163,6 +173,7 @@ export function createReactHarness() {
       inst.refIdx = 0
       inst.memoIdx = 0
       inst.effectIdx = 0
+      inst.insertionEffectIdx = 0
       inst.layoutEffectIdx = 0
       const prevActive = active
       active = inst
@@ -187,7 +198,7 @@ export function createReactHarness() {
       unmount() {
         mounted = false
         inst.onStateChange = null
-        for (const item of [...inst.layoutEffects, ...inst.effects]) {
+        for (const item of [...inst.insertionEffects, ...inst.layoutEffects, ...inst.effects]) {
           if (item && typeof item.cleanup === 'function') item.cleanup()
         }
         instances.delete(id)
@@ -223,6 +234,7 @@ export function createReactHarness() {
                 export const Fragment = R.Fragment
                 export const useState = (...a) => R.useState(...a)
                 export const useEffect = (...a) => R.useEffect(...a)
+                export const useInsertionEffect = (...a) => R.useInsertionEffect(...a)
                 export const useLayoutEffect = (...a) => R.useLayoutEffect(...a)
                 export const useSyncExternalStore = (...a) => R.useSyncExternalStore(...a)
                 export const useRef = (...a) => R.useRef(...a)
