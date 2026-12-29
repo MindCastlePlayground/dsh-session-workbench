@@ -316,6 +316,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     ? Math.min(payload.pageSize, MAX_RESULT_SESSIONS)
     : DEFAULT_RESULT_SESSIONS
   const parsed = parseSearchQuery(query)
+  const matchSources = payload.matchSources === true && !payload.agent
   const fieldName = field => field === 'session' ? 'title' : field
   const defaultFileSearch = spec.file
   const unqualifiedFields = Object.keys(spec).filter(field => spec[field]).map(fieldName)
@@ -352,7 +353,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     const w = owner(entry.id, entry.cwd)
     return { id: w?.id, path: mainDirectory(registry, w) ?? (registry.resolveBySession ? '' : entry.cwd) }
   } : undefined
-  const cacheKey = JSON.stringify([revision, snapshot.cacheEpoch, workspaceKey, progress.active, progress.done, query, scope, fields, surface, order, outputsEnabled, active, pageSize, metadataKey])
+  const cacheKey = JSON.stringify([revision, snapshot.cacheEpoch, workspaceKey, progress.active, progress.done, query, scope, fields, surface, order, outputsEnabled, active, pageSize, metadataKey, matchSources])
   let cached = responseCache.get(cacheKey)
   const fresh = cached === undefined || Date.now() - cached.at >= RESPONSE_TTL_MS
   if (fresh) {
@@ -361,7 +362,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     const scanTerms = ftsClauseWords(parsed)
     const metadataIds = [...metadata].filter(([, fields]) => metadataCouldMatch(fields, parsed)).map(([id]) => id)
     const candidates = snapshot.scan(scanTerms, active.includeDeleted, undefined, metadataIds, metadataOnly)
-    cached = { at: Date.now(), snapshot, pending: searchCorpus(candidates, query, scope, spec, parsed, started, active, pageSize, metadata, surface, order, membership, unqualifiedFields, defaultFileSearch) }
+    cached = { at: Date.now(), snapshot, pending: searchCorpus(candidates, query, scope, spec, parsed, started, active, pageSize, metadata, surface, order, membership, unqualifiedFields, defaultFileSearch, matchSources) }
     responseCache.set(cacheKey, cached)
     if (responseCache.size > MAX_RESPONSE_CACHE) {
       responseCache.delete(responseCache.keys().next().value)
@@ -383,7 +384,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   let sessions = base.sessions
   if (offset > 0 || order === 'relevance') {
     const pageIds = base.ids.slice(offset, offset + pageSize)
-    const page = await searchCorpus(cached.snapshot.scan([], active.includeDeleted, pageIds), query, scope, spec, parsed, started, active, pageSize, metadata, surface, 'time', membership, unqualifiedFields, defaultFileSearch)
+    const page = await searchCorpus(cached.snapshot.scan([], active.includeDeleted, pageIds), query, scope, spec, parsed, started, active, pageSize, metadata, surface, 'time', membership, unqualifiedFields, defaultFileSearch, matchSources)
     const rows = new Map(page.sessions.map(row => [row.id, row]))
     sessions = pageIds.map(id => rows.get(id)).filter(Boolean)
   }
@@ -1586,8 +1587,45 @@ function countHits(text, words) {
   return total
 }
 
+function sessionMatchSources(title, note, tags, clauses, unqualifiedFields) {
+  // Use only successful clauses. An exclusion can admit a session without
+  // making its note, tags or title a positive hit.
+  const wordsFor = (field, text) => {
+    if (!text) return []
+    const lower = text.toLowerCase()
+    const sources = unqualifiedFields.includes(field) ? [field, null] : [field]
+    const hits = new Set()
+    for (const { positives } of clauses) {
+      for (const source of sources) {
+        const terms = positives.filter(term => term.field === source)
+        if (terms.every(term => lower.includes(term.text))) {
+          for (const term of terms) hits.add(term.text)
+        }
+      }
+    }
+    return [...hits]
+  }
+  const fieldWords = { title: wordsFor('title', title) }
+  const result = { matched: fieldWords.title.length > 0, fieldWords }
+  const noteWords = wordsFor('note', note)
+  if (noteWords.length) {
+    fieldWords.note = noteWords
+    result.noteMatch = snippetOf(note, noteWords, SNIPPET_CHARS, 12)
+  }
+  const tagWords = new Set()
+  for (const tag of tags ?? []) {
+    const words = wordsFor('tag', tag)
+    if (!words.length) continue
+    for (const word of words) tagWords.add(word)
+    result.tagMatches ??= []
+    result.tagMatches.push(tag)
+  }
+  if (tagWords.size) fieldWords.tag = [...tagWords]
+  return result
+}
+
 /** A window of `text` around its earliest keyword. */
-function snippetOf(text, words, budget) {
+function snippetOf(text, words, budget, lead = Math.floor(budget / 4)) {
   const lower = text.toLowerCase()
   let anchor = -1
   for (const word of words) {
@@ -1595,8 +1633,11 @@ function snippetOf(text, words, budget) {
     if (at >= 0 && (anchor < 0 || at < anchor)) anchor = at
   }
   if (anchor < 0) anchor = 0
-  const start = Math.max(0, anchor - Math.floor(budget / 4))
-  const end = Math.min(text.length, start + budget)
+  // Offsets are UTF-16 units. Keep both slice boundaries between characters.
+  let start = Math.max(0, anchor - lead)
+  if (text.codePointAt(start - 1) > 0xffff) start--
+  let end = Math.min(text.length, start + budget)
+  if (text.codePointAt(end - 1) > 0xffff) end--
   const sliced = text.slice(start, end)
   return `${start > 0 ? '…' : ''}${sliced}${end < text.length ? '…' : ''}`
 }
@@ -1624,7 +1665,7 @@ function emptyResult(query, scope, started) {
  * Every returned Session keeps only the questions and paragraphs that matched (plus the
  * containers needed to place them), each flagged with which layer actually hit the keywords.
  */
-async function searchCorpus(corpus, query, scope, spec, originalParsed, started, filters, pageSize, metadata, surface, order, membership, unqualifiedFields, defaultFileSearch) {
+async function searchCorpus(corpus, query, scope, spec, originalParsed, started, filters, pageSize, metadata, surface, order, membership, unqualifiedFields, defaultFileSearch, matchSources) {
   const matchStarted = Date.now()
   const effSince = originalParsed.since !== '' ? originalParsed.since : filters.since
   const effUntil = originalParsed.until !== '' ? originalParsed.until : filters.until
@@ -1697,13 +1738,9 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
       const rowOptions = { unqualifiedFields, partial: true }
       const titleMatched = Boolean(spec.session && (filterOnlyQuery ? true : matchesTextForField(entry.title, parsed, 'title', rowOptions)))
       const meta = metadata.get(entry.id)
-      const fieldsMatched = {}
-      if (meta?.note && matchesTextForField(meta.note, parsed, 'note', rowOptions)) {
-        fieldsMatched.noteMatch = snippetOf(meta.note, words, SNIPPET_CHARS)
-      }
+      const noteMatched = meta?.note && matchesTextForField(meta.note, parsed, 'note', rowOptions)
       const tagMatches = meta?.tag?.filter(tag => matchesTextForField(tag, parsed, 'tag', rowOptions))
-      if (tagMatches?.length) fieldsMatched.tagMatches = tagMatches
-      const hasMetadataMatch = Boolean(fieldsMatched.noteMatch || fieldsMatched.tagMatches?.length)
+      const hasMetadataMatch = Boolean(noteMatched || tagMatches?.length)
       const questions = []
       for (const question of (hasTurnScope && !filterOnlyQuery ? entry.questions : [])) {
         if (question.turn < minTurn) continue
@@ -1812,8 +1849,13 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
         cwd: entry.cwd,
         ...(project?.id ? { workspaceId: project.id } : {}),
         createdAt: entry.createdAt,
-        matched: titleMatched,
-        ...fieldsMatched,
+        ...(matchSources
+          ? sessionMatchSources(titleMatched && entry.title, noteMatched && meta.note, tagMatches, clauses, unqualifiedFields)
+          : {
+              matched: titleMatched,
+              ...(noteMatched ? { noteMatch: snippetOf(meta.note, words, SNIPPET_CHARS) } : {}),
+              ...(tagMatches?.length ? { tagMatches } : {}),
+            }),
         questionTotal: entry.questions.length,
         paragraphTotal: entry.questions.reduce((sum, question) => sum + question.paragraphs.length, 0),
         questions: questions.slice(0, MAX_RESULT_QUESTIONS),

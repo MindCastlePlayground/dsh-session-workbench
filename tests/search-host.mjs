@@ -301,6 +301,35 @@ const metadataAll = (await post({ action: 'search', query: 'metadata beacon', sc
 check('all scope includes note and tag hits absent from session text', metadataAll.sessions.length === 2 && metadataAll.sessions.some(row => row.id === 's1') && metadataAll.sessions.some(row => row.id === 's2'))
 const legacyWeb = (await post({ action: 'search', query: 'metadata beacon', scope: 'all' })).body.value
 check('clients without metadata rendering can keep the original all scope', legacyWeb.sessions.length === 0)
+{
+  const search = async (query, matchSources, fields = ['session']) =>
+    (await post({ action: 'search', query, fields, matchSources })).body.value
+  metadata.notes.s1 = '侧边栏' + '项目记录'.repeat(50) + '完成复核'
+  const mixed = 'title:侧边栏 note:复核'
+  const legacy = await search(mixed, false)
+  const visible = await search(mixed, true)
+  const row = visible.sessions[0]
+  check('title and note use their own words, even when the title appears first in a long note',
+    row?.fieldWords?.title.join() === '侧边栏' && row?.fieldWords?.note.join() === '复核' &&
+    row?.noteMatch?.includes('完成复核') && !row.noteMatch.includes('侧边栏'))
+  const again = await search(mixed, false)
+  check('display fields and cached legacy rows stay separate with the same session order',
+    !!row && !again.sessions[0]?.fieldWords && JSON.stringify(again.sessions) === JSON.stringify(legacy.sessions) &&
+    row.id === legacy.sessions[0]?.id && again.totalMatches === visible.totalMatches)
+  metadata.notes.s1 = '侧边栏🌟' + '前'.repeat(11) + '复核' + '后'.repeat(134) + '🌙结尾'
+  const clipped = (await search('note:复核', true)).sessions[0]?.noteMatch
+  check('neither edge of the note preview splits a surrogate pair',
+    clipped?.isWellFormed() && clipped.startsWith('…🌟') && clipped.endsWith('后…') && clipped.includes('复核'))
+  const overlap = await search('title:侧边栏 OR note:侧边栏 -title:侧边栏 OR -note:删除', true)
+  check('a failed branch cannot supply a note through a shared word or a negative-only branch',
+    overlap.sessions.some(s => s.id === 's1' && s.matched) && overlap.sessions.every(s => !s.noteMatch))
+  const tagged = await search('tag:beacon OR -note:删除', true)
+  check('only the positive tag supplies a display match', tagged.sessions.every(s => !s.matched && !s.noteMatch) &&
+    tagged.sessions.some(s => s.id === 's2' && s.fieldWords?.tag?.join() === 'beacon' && s.tagMatches?.length === 1))
+  const filtered = await search('in:demo', true)
+  check('pure filters do not produce title witnesses', filtered.sessions.length > 0 &&
+    filtered.sessions.every(s => !s.matched && s.fieldWords?.title.length === 0))
+}
 metadata.notes.s1 = 'updated annotation'
 const changedNote = await post({ action: 'search', query: 'note-only', scope: 'note' })
 check('metadata edits invalidate cached note hits without rebuilding', changedNote.body.value.sessions.length === 0)

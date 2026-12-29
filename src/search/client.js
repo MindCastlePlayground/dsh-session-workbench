@@ -262,6 +262,8 @@ export function createSearchClient(React) {
     'global.field.error': '报错信息',
     'global.field.summary': '压缩摘要',
     'global.field.output': '工具输出',
+    'global.field.note': '备注',
+    'global.field.tag': '标签',
     'global.fieldTip.summary': '搜索压缩检查点的正文，可用 summary: 指定',
     'global.fieldTip.output': '搜索工具返回的文本，可用 output: 指定',
     'global.outputIndex': '索引工具输出',
@@ -310,6 +312,7 @@ export function createSearchClient(React) {
     'global.scopeHint.error': '只匹配报错信息',
     'global.scopeHint.summary': '只匹配压缩摘要',
     'global.scopeHint.output': '只匹配工具输出',
+    'global.scopeHint.filterOnly': '仅按筛选条件显示会话',
     'global.search': '搜索',
     'global.idle': '输入关键词开始全局检索',
     'global.loading': '检索中…',
@@ -390,6 +393,7 @@ export function createSearchClient(React) {
     'global.coverage.title': '索引覆盖范围：已索引 {indexed} / 共 {total} 个会话（未读取 {unreadable}，日志截断 {limited}）',
     'global.section.content': '对话内容命中',
     'global.section.titleOnly': '仅标题命中',
+    'global.section.details': '标题、备注或标签命中',
     'global.badge.content': '正文命中',
     'global.badge.titleOnly': '仅标题',
     'global.matchSummary': '{turns} 轮 · {snippets} 条片段',
@@ -450,6 +454,8 @@ export function createSearchClient(React) {
     'global.field.error': 'Errors',
     'global.field.summary': 'Summaries',
     'global.field.output': 'Tool output',
+    'global.field.note': 'Notes',
+    'global.field.tag': 'Tags',
     'global.fieldTip.summary': 'Search compaction checkpoints with summary:',
     'global.fieldTip.output': 'Search tool response text with output:',
     'global.outputIndex': 'Index tool output',
@@ -498,6 +504,7 @@ export function createSearchClient(React) {
     'global.scopeHint.error': 'only error messages are matched',
     'global.scopeHint.summary': 'Only compaction summaries',
     'global.scopeHint.output': 'Only tool output',
+    'global.scopeHint.filterOnly': 'Showing sessions that match the filters',
     'global.search': 'Search',
     'global.idle': 'Type keywords to search every session',
     'global.loading': 'Searching…',
@@ -578,6 +585,7 @@ export function createSearchClient(React) {
     'global.coverage.title': 'Index coverage: {indexed} of {total} sessions indexed ({unreadable} unreadable, {limited} truncated logs)',
     'global.section.content': 'Conversation matches',
     'global.section.titleOnly': 'Title-only matches',
+    'global.section.details': 'Title, note or tag matches',
     'global.badge.content': 'Content',
     'global.badge.titleOnly': 'Title only',
     'global.matchSummary': '{turns} turns · {snippets} snippets',
@@ -803,6 +811,8 @@ export function createSearchClient(React) {
     '.dsh-cg-session-sub{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:2px 12px 7px 34px;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:1.4;font-variant-numeric:tabular-nums}',
     '.dsh-cg-dot{flex:none;width:2px;height:2px;border-radius:50%;background:currentColor;opacity:.6}',
     '.dsh-cg-path{max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.dsh-cg-detail{display:flex;gap:8px;align-items:baseline;padding:0 12px 8px 34px;min-width:0}',
+    '.dsh-cg-detail-label{flex:none;font-size:11px;color:var(--dsw-alias-label-secondary)}',
     '.dsh-cg-hits{flex:none;padding:1.5px 7px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}',
     '.dsh-cg-open{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:28px;padding:0 10px;border:none;box-shadow:inset 0 0 0 var(--dsh-hairline-width,.5px) var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,8px);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .14s ease,color .14s ease}',
     '@media (hover:hover){.dsh-cg-open:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}',
@@ -2778,7 +2788,7 @@ export function createSearchClient(React) {
 
   /** Ask the Host for one page of global results. */
   function fetchGlobalSearch(query, scope, signal, filters, offset, pageSize, revision, fields, surface, order, refresh) {
-    const body = { action: 'search', query, scope, surface, order, refresh }
+    const body = { action: 'search', query, scope, surface, order, refresh, matchSources: true }
     if (Array.isArray(fields)) body.fields = fields
     if (filters !== undefined) body.filters = filters
     if (typeof offset === 'number' && Number.isFinite(offset) && offset >= 0) body.offset = Math.floor(offset)
@@ -3007,7 +3017,7 @@ export function createSearchClient(React) {
     return parts.slice(-2).join('/')
   }
 
-  /** Order sessions so conversation-text matches always precede title-only matches. */
+  /** Keep conversation-text matches ahead of session details in time order. */
   function prioritizeSessions(raw, order) {
     const list = Array.isArray(raw) ? raw : []
     const content = []
@@ -5018,7 +5028,17 @@ export function createSearchClient(React) {
       const path = displayPath(session.cwd)
       const questions = Array.isArray(session.questions) ? session.questions : []
       const canExpand = questions.length > 0
-      let hits = session.matched ? 1 : 0
+      const words = session.highlightWords ?? resultWords
+      const { title: titleWords, note: noteWords, tag: tagWords } = session.fieldWords ?? { title: session.matched ? words : [] }
+      const note = noteWords?.length ? session.noteMatch : ''
+      const tags = tagWords?.length ? session.tagMatches : []
+      const details = Boolean(note || tags.length)
+      const titleHit = titleWords.length > 0
+      const headline = titleHit ? markSegments(segmentsOf(title, titleWords)) : title
+      const detailRow = (label, text, highlights) => h('div', { className: 'dsh-cg-detail' },
+        h('span', { className: 'dsh-cg-detail-label' }, t(label)),
+        h('span', { className: 'dsh-cg-snippet', title: text }, markSegments(segmentsOf(text, highlights))))
+      let hits = Number(titleHit) + Number(Boolean(note)) + tags.length
       let snippetCount = 0
       for (const question of questions) {
         if (question.matched) hits += 1
@@ -5032,7 +5052,7 @@ export function createSearchClient(React) {
           className: canExpand ? 'dsh-cg-session' : 'dsh-cg-session dsh-cg-session--title-only',
           key: session.id,
           'data-open': open ? 'true' : 'false',
-          'data-match-kind': canExpand ? 'content' : 'title',
+          'data-match-kind': canExpand ? 'content' : details ? 'metadata' : titleHit ? 'title' : 'filter',
         },
         h(
           'div',
@@ -5051,7 +5071,7 @@ export function createSearchClient(React) {
                 pendingRow === 's:' + session.id
                   ? spinner('sm')
                   : h(IconCaret, { className: 'dsh-cg-caret', open }),
-                h('span', { className: 'dsh-cg-session-title', title }, markSegments(segmentsOf(title, session.highlightWords ?? resultWords))),
+                h('span', { className: 'dsh-cg-session-title', title }, headline),
               )
             : h(
                 'button',
@@ -5065,10 +5085,10 @@ export function createSearchClient(React) {
                   onClick: () => openSession(session),
                 },
                 pendingRow === 's:' + session.id ? spinner('sm') : h('span', { className: 'dsh-cg-caret-space' }),
-                h('span', { className: 'dsh-cg-session-title', title }, markSegments(segmentsOf(title, session.highlightWords ?? resultWords))),
+                h('span', { className: 'dsh-cg-session-title', title }, headline),
               ),
           session.origin === 'side' ? h('span', { className: 'dsh-cg-kind-pill', title: session.parentSession }, '侧聊') : null,
-          !canExpand && session.matched
+          !canExpand && titleHit && !details
             ? h('span', { className: 'dsh-cg-kind-pill dsh-cg-kind-pill--title' }, t('global.badge.titleOnly'))
             : null,
           hits > 0 ? h('span', { className: 'dsh-cg-hits' }, t('global.resultCount', { count: hits })) : null,
@@ -5093,6 +5113,8 @@ export function createSearchClient(React) {
             ? h('span', null, t('global.matchSummary', { turns: questions.length, snippets: snippetCount }))
             : null,
         ),
+        note ? detailRow('global.field.note', note, noteWords) : null,
+        tags.length ? detailRow('global.field.tag', tags.join(' · '), tagWords) : null,
         open && canExpand ? h('div', { className: 'dsh-cg-questions' }, questions.map((question) => questionBlock(session, question))) : null,
       )
     }
@@ -5160,7 +5182,8 @@ export function createSearchClient(React) {
         const isTitleOnly = !Array.isArray(session.questions) || session.questions.length === 0
         if (result.order !== 'relevance' && isTitleOnly && !sepInserted && contentCount > 0 && titleOnlyCount > 0) {
           sepInserted = true
-          items.push(h('div', { className: 'dsh-cg-section-sep', key: 'sep:title-only' }, t('global.section.titleOnly')))
+          const details = sessions.some(s => !s.questions?.length && (s.noteMatch || s.tagMatches?.length))
+          items.push(h('div', { className: 'dsh-cg-section-sep', key: 'sep:title-only' }, t(details ? 'global.section.details' : 'global.section.titleOnly')))
         }
         items.push(sessionBlock(session))
       }
@@ -5428,6 +5451,8 @@ export function createSearchClient(React) {
       { code: 'error:timeout', desc: '按报错信息' },
       { code: 'summary:部署', desc: t('global.field.summary') },
       { code: 'output:warning', desc: t('global.field.output') },
+      { code: 'note:复核', desc: t('global.field.note') },
+      { code: 'tag:项目', desc: t('global.field.tag') },
       { code: 'is:side', desc: '仅侧聊' },
       { code: 'title:搜索', desc: '按会话标题' },
       { code: 'q:输入', desc: '按用户输入' },
@@ -5837,7 +5862,7 @@ export function createSearchClient(React) {
               debugEnabled() && stats !== null
                 ? h('span', { className: 'dsh-cg-stats-text' }, `build ${stats.buildMs || 0}ms · match ${stats.matchMs || 0}ms · jump ${jumpTiming.lastMs}ms`)
                 : null,
-              h('span', { className: 'dsh-cg-stats-text' }, t('global.scopeHint.' + scope)),
+              h('span', { className: 'dsh-cg-stats-text' }, t('global.scopeHint.' + (!parsedInput.empty && !parsedInput.clauses.length ? 'filterOnly' : scope))),
               h('span', { className: 'dsh-cg-stats-text' }, filtersSummary(t, filters)),
               status === 'loading' && !refreshing
                 ? h('span', { className: 'dsh-cg-pulse' }, spinner('sm'), t('global.loading'))

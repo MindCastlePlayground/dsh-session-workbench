@@ -500,6 +500,19 @@ globalThis.fetch = async (url, init) => {
     stats: { sessions: 1, questions: 1, paragraphs: 1, indexed: 3, truncated: false, tookMs: 7 },
     recent: body.action === 'recent' ? ['侧边栏'] : query === '' ? [] : [query],
   }
+  if (['note:侧边栏', 'title:侧边栏 OR -note:排除', 'note:复核 OR -tag:隐藏', 'in:demo'].includes(query)) {
+    const row = value.sessions[0]
+    row.questions = []
+    row.matched = query !== 'note:侧边栏'
+    row.highlightWords = query === 'in:demo' ? [] : [query.startsWith('note:复核') ? '复核' : '侧边栏']
+    if (query !== 'in:demo') row.noteMatch = '侧边栏复核'
+    if (query.includes('-tag:')) row.tagMatches = ['内部标签']
+    if (body.matchSources) {
+      row.fieldWords = { title: query.startsWith('title:') ? ['侧边栏'] : [] }
+      if (query.startsWith('note:')) row.fieldWords.note = row.highlightWords
+    }
+    value.stats.questions = value.stats.paragraphs = 0
+  }
   if (query === '翻页重排' || query === '旧版末页') {
     pageOffsets.push(body.offset)
     value.offset = body.offset
@@ -843,6 +856,27 @@ if (editing.onCompositionStart) {
   const failed = await settle('page', page.Component, pageProps)
   check('a failed save restores the previous option', !toggle().checked && !toggle().disabled &&
     flatten(failed).includes('本次设置未保存') && currentField().value === 'output:观测')
+}
+{
+  const show = async query => {
+    currentField().onChange({ target: { value: query }, nativeEvent: { inputType: 'insertFromPaste' } })
+    const tree = await settle('page', page.Component, pageProps)
+    return findAllInClass(tree, 'dsh-cg-session')[0]
+  }
+  const note = await show('note:侧边栏')
+  check('a note hit does not highlight the same word in a title',
+    findNode(note, 'dsh-cg-session-title')?.props.children[0] === '侧边栏宽度调整' &&
+    flatten(findNode(note, 'dsh-cg-detail')).join('').includes('侧边栏复核') && note.props['data-match-kind'] === 'metadata')
+  const mixed = await show('title:侧边栏 OR -note:排除')
+  check('a note used only by an exclusion stays hidden even when it contains the title word',
+    !findNode(mixed, 'dsh-cg-detail') && mixed?.props['data-match-kind'] === 'title')
+  const tag = await show('note:复核 OR -tag:隐藏')
+  check('positive note remains visible without the excluded field or a spurious title hit',
+    findAll(tag, 'dsh-cg-detail').length === 1 && !flatten(tag).includes('内部标签') &&
+    !findAllInClass(tag, 'dsh-cg-kind-pill--title').length && flatten(tag).includes('1 处命中'))
+  const filtered = await show('in:demo')
+  check('a filter has no fabricated title hit or hit count', filtered?.props['data-match-kind'] === 'filter' &&
+    !findNode(filtered, 'dsh-cg-hits') && !findAllInClass(filtered, 'dsh-cg-kind-pill--title').length)
 }
 for (const query of ['翻页重排', '旧版末页']) {
   pageOffsets.length = 0
