@@ -613,6 +613,9 @@ export function installBranchPointsIntegration(ctx, {
   // ---- Official slot 2: conversation.session.header.utilities --------------
   function BranchPointsHeaderSeat(props) {
     const sid = props && props.sessionId != null ? String(props.sessionId) : ''
+    // A cold branch scan can open the same two logs that the host is
+    // restoring. Wait for the initial history and its side list to arrive.
+    const opening = props.useSession?.(s => s?.openState === 'cold' || s?.openState === 'loading')
     const useChat = props && typeof props.useChat === 'function' ? props.useChat : null
     const order = useChat ? useChat((s) => (s ? s.order : null)) : null
     const nodes = useChat ? useChat((s) => (s ? s.nodes : null)) : null
@@ -628,7 +631,7 @@ export function installBranchPointsIntegration(ctx, {
 
     // Fetch for active conversation and clean up completely on switch/unload.
     useEffect(() => {
-      if (!sid) return undefined
+      if (!sid || opening) return undefined
       openInlineKeysRef.current.clear()
       setOpen(false)
       fetchBranchPoints(sid, { force: true })
@@ -636,11 +639,11 @@ export function installBranchPointsIntegration(ctx, {
         openInlineKeysRef.current.clear()
         clearStoreFor(sid)
       }
-    }, [sid])
+    }, [sid, opening])
 
     // Refresh when new native forks appear (via lineage updates or host session events).
     useEffect(() => {
-      if (!sid) return undefined
+      if (!sid || opening) return undefined
       let timer = null
       const scheduleRefresh = () => {
         if (timer) clearTimeout(timer)
@@ -695,7 +698,7 @@ export function installBranchPointsIntegration(ctx, {
           try { fn() } catch (e) {}
         }
       }
-    }, [sid])
+    }, [sid, opening])
 
     // Complete pending cross-session jump to the exact shared branch message.
     useEffect(() => {

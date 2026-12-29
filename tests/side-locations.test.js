@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { openSidechat } from '../src/sidechat/navigation.js'
+import { cancelSidechatOpen, openSidechat } from '../src/sidechat/navigation.js'
 import { resolveSideSourceTurn, sideOwnTurns } from '../src/sidechat/locations.js'
 
 function turn(seq, rawTurn, id) {
@@ -78,4 +78,72 @@ test('a cold sidebar can ignore its first request, and Back cancels any retry', 
   await new Promise(resolve => setTimeout(resolve, 160))
   assert.equal(subscribed, false)
   assert.equal(attempts, 3)
+})
+
+test('a direct click starts the official side before opening its parent and releases it at handoff', async t => {
+  const calls = []
+  let mounted = 'other', tab, pin, committed = false
+  const byId = { p: {}, 'a/b': { origin: 'side', parentId: 'p' } }
+  const services = {
+    sessions: { list: { getSnapshot: () => ({ byId }) } },
+    sidebarRightTabs: { get: kind => kind === 'sidechat' },
+    resources: { pin(address, signal) { calls.push(address); pin = signal } },
+    uiWorkspace: { openSession(id) { calls.push(id); mounted = id } },
+    sidebarRight: {
+      mounted: { getSnapshot: () => mounted, subscribe: () => () => calls.push('off') },
+      isExpanded: () => !!tab,
+      active: () => tab,
+      openResourceIn(parent, contentId, { kind }) {
+        assert.equal(parent, 'p')
+        assert.equal(pin.aborted, false)
+        if (committed) tab = { kind, contentId }
+      },
+    },
+  }
+  const ctx = { get: key => services[key] }
+  const old = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = () => assert.fail('usable store should be adopted before first paint')
+  t.after(() => {
+    cancelSidechatOpen(ctx)
+    if (old) globalThis.requestAnimationFrame = old
+    else delete globalThis.requestAnimationFrame
+  })
+  const open = () => openSidechat(ctx, 'a/b', null, { reuseMounted: true })
+  assert.equal(open(), true)
+  assert.deepEqual(calls, ['dsh-resource://sidechat/session/a%2Fb', 'p'])
+  assert.equal(pin.aborted, false)
+  committed = true
+  await Promise.resolve()
+  assert.equal(tab.contentId, calls[0])
+  assert.equal(pin.aborted, true)
+  assert.equal(open(), true)
+  assert.deepEqual(calls, [tab.contentId, 'p', 'off', 'off'])
+})
+
+test('superseded requests, ordinary navigation and errors release pins without replaying stale tabs', () => {
+  const byId = { p: {}, a: { origin: 'side', parentId: 'p' }, b: { origin: 'side', parentId: 'p' } }
+  const pins = [], subscribed = new Set()
+  const services = {
+    sessions: { list: { getSnapshot: () => ({ byId }) } },
+    sidebarRightTabs: { get: () => true },
+    resources: { pin(_, signal) { pins.push(signal) } },
+    uiWorkspace: { openSession() {} },
+    sidebarRight: {
+      mounted: { getSnapshot: () => 'other', subscribe(fn) { subscribed.add(fn); return () => subscribed.delete(fn) } },
+      openResourceIn: () => assert.fail('unexpected stale tab'),
+    },
+  }
+  const ctx = { get: key => services[key] }
+  openSidechat(ctx, 'a')
+  openSidechat(ctx, 'b')
+  assert.deepEqual(pins.map(s => s.aborted), [true, false])
+  assert.equal(subscribed.size, 1)
+  cancelSidechatOpen(ctx)
+  assert.equal(pins[1].aborted, true)
+  assert.equal(subscribed.size, 0)
+  services.uiWorkspace.openSession = () => { throw new Error('navigation failed') }
+  assert.throws(() => openSidechat(ctx, 'b'), /navigation failed/)
+  assert.equal(pins[2].aborted, true)
+  assert.equal(openSidechat(ctx, 'b', null, { signal: AbortSignal.abort() }), false)
+  assert.equal(pins.length, 3)
 })

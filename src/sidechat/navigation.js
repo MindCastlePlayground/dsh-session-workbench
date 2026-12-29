@@ -1,4 +1,9 @@
 const SIDECHAT_PREFIX = 'dsh-resource://sidechat/session/'
+const pending = new WeakMap()
+
+export function cancelSidechatOpen(ctx) {
+  pending.get(ctx)?.()
+}
 
 export function activeSidechatId(bar) {
   if (!bar?.isExpanded?.()) return null
@@ -34,34 +39,63 @@ export function openSidechat(ctx, id, hint, options = {}) {
   if (!parent || !rows?.[parent] || archived.includes(id) || archived.includes(parent)
     || !ctx.get('sidebarRightTabs')?.get?.('sidechat') || !sidebar?.openResourceIn || !sidebar.mounted?.subscribe || !ui?.openSession) return false
 
+  if (options.signal?.aborted) return false
+  cancelSidechatOpen(ctx)
   const address = SIDECHAT_PREFIX + encodeURIComponent(id)
-  // The selected session can mount before its right-pane store is ready to
-  // accept openResourceIn. Wait for the intended tab, even on a cold switch.
-  let dispose, retry, timeout
+  const opening = new AbortController()
+  const previous = sidebar.mounted.getSnapshot()
+  let dispose, retry, timeout, frame
+  let arrived = false
   const cancel = () => {
+    if (opening.signal.aborted) return
+    pending.delete(ctx)
     clearTimeout(timeout)
     clearTimeout(retry)
+    if (frame != null) cancelAnimationFrame(frame)
     dispose?.()
     options.signal?.removeEventListener('abort', cancel)
+    opening.abort()
   }
-  const place = () => {
+  const place = (attempt = 0) => {
+    if (opening.signal.aborted) return
     clearTimeout(retry)
-    if (sidebar.mounted.getSnapshot() !== parent || options.signal?.aborted) return
+    const mounted = sidebar.mounted.getSnapshot()
+    if (mounted !== parent) {
+      if (arrived || (mounted && mounted !== previous)) cancel()
+      return
+    }
+    arrived = true
     if (activeSidechatId(sidebar) === id) return cancel()
     sidebar.openResourceIn(parent, address, { kind: 'sidechat' })
-    if (!sidebar.active || !sidebar.isExpanded) return cancel()
-    retry = setTimeout(() => {
-      if (sidebar.mounted.getSnapshot() !== parent) return cancel()
-      if (activeSidechatId(sidebar) === id) return cancel()
-      place()
-    }, 120)
+    if (!sidebar.active || !sidebar.isExpanded || activeSidechatId(sidebar) === id) return cancel()
+    // mounted publishes before React creates the session's sidebar store.
+    // Try again at that commit instead of leaving a 120 ms gap on cold opens.
+    if (attempt === 0 && typeof requestAnimationFrame === 'function') {
+      queueMicrotask(() => place(1))
+    } else if (attempt === 1) {
+      frame = requestAnimationFrame(() => place(2))
+    } else {
+      retry = setTimeout(() => place(2), 120)
+    }
   }
-  // A search/settings page can cover the conversation even if it is mounted.
-  ui.openSession(parent)
-  options.onOpen?.(parent)
-  timeout = setTimeout(() => { cancel(); options.onFailure?.() }, 8000)
+  pending.set(ctx, cancel)
   options.signal?.addEventListener('abort', cancel, { once: true })
-  dispose = sidebar.mounted.subscribe(place)
-  place()
+  try {
+    // The official tab pins this same address synchronously on adoption.
+    // Share its provider and start the requested history before the parent.
+    if (row && previous !== parent) {
+      ctx.get('resources')?.pin?.(address, opening.signal)
+    }
+    // Search and settings also use this helper to dismiss their panel.
+    if (!options.reuseMounted || previous !== parent) ui.openSession(parent)
+    options.onOpen?.(parent)
+    if (opening.signal.aborted) return true
+    timeout = setTimeout(() => { cancel(); options.onFailure?.() }, 8000)
+    dispose = sidebar.mounted.subscribe(() => place())
+    place()
+  } catch (error) {
+    cancel()
+    throw error
+  }
   return true
 }

@@ -1158,9 +1158,10 @@ export function installHeaderActionsIntegration(ctx, {
     }, [displayTitle, titleEditing, titleSaving])
 
     // Fetch & refresh session disk usage when switching sessions or after turns settle.
+    const opening = sessionSnap?.openState === 'cold' || sessionSnap?.openState === 'loading'
     const sizeRefreshKey = `${summary?.updatedAt ?? ''}:${sessionSnap?.updatedAt ?? ''}:${sessionSnap?.running ? 1 : 0}`
     useEffect(() => {
-      if (!sid || isBlank || typeof postJSON !== 'function') return undefined
+      if (!sid || opening || isBlank || typeof postJSON !== 'function') return undefined
       let cancelled = false
       const fetchSize = async () => {
         try {
@@ -1188,7 +1189,7 @@ export function installHeaderActionsIntegration(ctx, {
       }
       fetchSize()
       return () => { cancelled = true }
-    }, [sid, isBlank, sizeRefreshKey])
+    }, [sid, opening, isBlank, sizeRefreshKey])
 
     // Dismiss armed delete state on Escape or pointerdown outside the delete button.
     useEffect(() => {

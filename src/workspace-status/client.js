@@ -1,11 +1,12 @@
 // Adapted from Stijnus/dsh-workspace-status v0.3.2 (c3ca1a0). See LICENSE.
 import { getSideUsage, subscribeSideUsage } from '../sidechat/visibility.js'
-import { openSidechat } from '../sidechat/navigation.js'
+import { cancelSidechatOpen, openSidechat } from '../sidechat/navigation.js'
 import React from 'react'
 import { createPortal } from 'react-dom'
 import { measureClientPerf } from '../perf/client.js'
-import { projectActivity, syncLiveTimestamps } from './activity.js'
+import { createActivitySelection, projectActivity, syncLiveTimestamps } from './activity.js'
 import { publishActivity } from './snapshot.js'
+import { watchSidebarRows } from './sidebar.js'
 import { getActiveDraftMap, getDraftSortMode, subscribeDraftSortMode, subscribeDraftState } from '../input-history/client.jsx'
 import {
   BASE_WORKBENCH_CSS,
@@ -74,8 +75,9 @@ function useStandard(hook, selector, fallback) {
 }
 
 function openNativeSession(ctx, sessionId) {
-  if (openSidechat(ctx, sessionId)) return
+  if (openSidechat(ctx, sessionId, null, { reuseMounted: true })) return
   if (!ctx || typeof ctx.get !== 'function' || !sessionId) return
+  cancelSidechatOpen(ctx)
   try {
     const uiWorkspace = ctx.get('uiWorkspace')
     if (uiWorkspace && typeof uiWorkspace.openSession === 'function') {
@@ -163,20 +165,13 @@ export function WorkspaceStatus({
   const isWide = wide !== false
   const items = useStandard(useWorkspaces, state => state?.items, EMPTY_ITEMS)
   const archived = useStandard(useWorkspaces, state => state?.archivedSessionIds, EMPTY_ITEMS)
-  const sessions = useStandard(useSessions, state => state?.byId, EMPTY_SESSIONS)
+  const selectActivity = React.useMemo(createActivitySelection, [])
+  const activity = useStandard(useSessions, selectActivity, null)
+  const sessions = activity?.sessions ?? EMPTY_SESSIONS
   const projections = useStandard(useSessions, state => state?.projectionsBySession, EMPTY_SESSIONS)
   const statuses = useStandard(useSessionStatus, state => state, EMPTY_STATUSES)
   const activePanelId = useStandard(usePanelInfo, info => info?.activePanelId ?? null, null)
-  const panelActive = activePanelId !== null
-
-  const currentId = React.useMemo(() => {
-    if (panelActive) return undefined
-    for (const id of Object.keys(sessions)) {
-      const row = sessions[id]
-      if (row && (row.retainedBy?.mainView ?? 0) > 0) return id
-    }
-    return undefined
-  }, [panelActive, sessions])
+  const currentId = activePanelId !== null ? undefined : activity?.currentId
 
   const titleMap = React.useMemo(() => {
     const map = new Map()
@@ -501,25 +496,13 @@ export function WorkspaceStatus({
     syncHosts()
 
     let observer = null
-    const observeRoot = document.body || document.documentElement
-    if (observeRoot && typeof MutationObserver === 'function') {
-      observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-          if (isManagedMutation(mutation)) continue
-          if (region?.isConnected && !region.contains(mutation.target)) continue
-          if (!region && !Array.from(mutation.addedNodes).some(node =>
-            node.nodeType === 1 && (node.matches(DOM_ATTRS.NATIVE_HEADER)
-              || node.querySelector(DOM_ATTRS.NATIVE_HEADER)))) continue
-          scheduleSync()
-          break
-        }
-      })
-      observer.observe(observeRoot, {
+    if (document.body && typeof MutationObserver === 'function') {
+      observer = watchSidebarRows(scheduleSync, {
         childList: true,
         subtree: true,
         attributes: true,
         attributeFilter: ['data-row-key', 'aria-expanded'],
-      })
+      }, mutation => (!region?.isConnected || region.contains(mutation.target)) && !isManagedMutation(mutation))
     }
 
     return () => {
@@ -610,6 +593,7 @@ export function WorkspaceStatus({
 }
 
 export function apply(ctx) {
+  ctx.effect(() => () => cancelSidechatOpen(ctx), 'workbench: cancel pending side chat')
   ctx.slots.inject(SLOT_CONFIG.SLOT, () =>
     ctx.slots.register(
       {
