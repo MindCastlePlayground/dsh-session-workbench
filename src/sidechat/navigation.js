@@ -1,3 +1,5 @@
+import { restoreMountedLayout } from './session-switch.js'
+
 const SIDECHAT_PREFIX = 'dsh-resource://sidechat/session/'
 const pending = new WeakMap()
 
@@ -88,6 +90,7 @@ export function openSidechat(ctx, id, hint, options = {}) {
     }
     // Search and settings also use this helper to dismiss their panel.
     if (!options.reuseMounted || previous !== parent) ui.openSession(parent)
+    else if (sidebar.isExpanded?.() === false) restoreMountedLayout(sidebar.mounted)
     options.onOpen?.(parent)
     if (opening.signal.aborted) return true
     timeout = setTimeout(() => { cancel(); options.onFailure?.() }, 8000)
