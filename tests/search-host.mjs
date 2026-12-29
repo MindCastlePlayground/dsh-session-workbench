@@ -755,6 +755,12 @@ check('unrecognized search scope uses all', unknownScope.body.value?.scope === '
     { user: '赤道仪校准', replies: [{ text: answer }] },
     { user: '附件匹配', replies: [{ text: Array(8).fill('校核项').join('\n\n'), files: ['校核项.md'] }] },
   ]))
+  logs.push(makeSession('row-sources', '按行显示', '/search-limits', [
+    { user: '星图如何指向北斗？', files: ['北斗.txt', '星图.csv'], replies: [{ text: '星图里有北斗。', files: ['北斗.txt', '星图.csv'] }] },
+    { user: '如何确定月面方位？', replies: [{ text: '月面方位，' + '记录角度。'.repeat(90) + '校对视野。' }] },
+    { user: '光谱复核', replies: [{ text: Array(10).fill('光谱复核，分析色带。').join('\n\n') }] },
+    { user: '计划', replies: [{ text: '木星土星。\n\n土星火星。' }] },
+  ]))
   logs.push(makeTurnSession('turn-limits', '多轮测试', Array.from({ length: 13 }, (_, i) => ({
     number: i + 1, users: ['月相轨迹'], replies: ['月相轨迹、月相轨迹'],
   }))))
@@ -777,6 +783,33 @@ check('unrecognized search scope uses all', unknownScope.body.value?.scope === '
   check('the thirteenth turn contributes one question and two reply occurrences to the Web header',
     clipped.questions.length === 12 && clipped.omittedHits === 3)
   check('omitted hit totals are Web-only', !('omittedHits' in await turns(false)))
+  const pair = 'q:北斗 p:星图'
+  for (const order of ['time', 'relevance']) {
+    const hit = await first(pair, true, order)
+    check(order + ': only the matched part of each question and reply contributes highlights and counts',
+      hit.highlightWords?.join() === '北斗' && hit.paragraphs[0].highlightWords?.join() === '星图' &&
+      hit.paragraphs[0].hits === 1 && hit.fileWords?.every(words => !words.length))
+    const legacy = await first(pair, false, order)
+    check(order + ': callers without Web details keep legacy hits and payload',
+      legacy.paragraphs[0].hits === 2 && !('highlightWords' in legacy) && !('fileWords' in legacy) &&
+      !('highlightWords' in legacy.paragraphs[0]))
+  }
+  const later = await first('q:月面方位 p:校对视野')
+  check('the reply excerpt starts near its own positive term', later.paragraphs[0].text.includes('校对视野'))
+  const replyOnly = await first('p:北斗')
+  check('the context question stays navigable without a keyword mark',
+    replyOnly.anchor.includes('北斗') && replyOnly.highlightWords?.length === 0)
+  const byFile = await first('q:北斗 file:星图')
+  check('file words exclude question-only terms on both sides',
+    JSON.stringify(byFile.fileWords) === '[[],["星图"]]' &&
+    JSON.stringify(byFile.paragraphs[0].fileWords) === '[[],["星图"]]')
+  const groups = await first('p:木星 OR p:土星 p:火星')
+  check('a partial match to a different reply group is not highlighted',
+    groups.paragraphs[0].highlightWords?.join() === '木星' && groups.paragraphs[0].hits === 1 &&
+    groups.paragraphs[1].highlightWords?.join() === '土星,火星')
+  const hidden = (await post({ action: 'search', query: 'q:光谱复核 p:色带', matchSources: true })).body.value.sessions[0]
+  check('hidden replies also exclude question-only terms', hidden.omittedHits === 2 &&
+    hidden.questions[0].paragraphs.every(row => row.hits === 1))
 }
 
 for (let index = 0; index < 425; index += 1) {

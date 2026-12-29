@@ -1,5 +1,5 @@
 import { createDiskIndex, MIN_INDEX_BYTES } from './disk-index.js'
-import { ftsClauseWords, matchingSearchClauses, matchesTextForField, parseSearchQuery } from './query-syntax.js'
+import { fieldMatchWords, ftsClauseWords, matchingSearchClauses, matchesTextForField, parseSearchQuery } from './query-syntax.js'
 import { actionGroup } from '../tools.js'
 import { normalizeWorkspacePath } from '../manager/client/logic.js'
 import { mainDirectory, workspaceLookup } from '../manager/compat/workspaces.js'
@@ -1592,24 +1592,19 @@ function countHits(text, words) {
   return total
 }
 
-function sessionMatchSources(title, note, tags, clauses, unqualifiedFields) {
-  // Use only successful clauses. An exclusion can admit a session without
-  // making its note, tags or title a positive hit.
-  const wordsFor = (field, text) => {
-    if (!text) return []
-    const lower = text.toLowerCase()
-    const sources = unqualifiedFields.includes(field) ? [field, null] : [field]
-    const hits = new Set()
-    for (const { positives } of clauses) {
-      for (const source of sources) {
-        const terms = positives.filter(term => term.field === source)
-        if (terms.every(term => lower.includes(term.text))) {
-          for (const term of terms) hits.add(term.text)
-        }
-      }
+function fileMatchWords(files, paths, clauses, unqualifiedFields) {
+  return files.map(name => {
+    const hits = new Set(fieldMatchWords('file', name, clauses, unqualifiedFields))
+    for (const path of paths ?? []) {
+      if (basename(path) !== name) continue
+      for (const word of fieldMatchWords('file', path, clauses, unqualifiedFields)) hits.add(word)
     }
     return [...hits]
-  }
+  })
+}
+
+function sessionMatchSources(title, note, tags, clauses, unqualifiedFields) {
+  const wordsFor = (field, text) => fieldMatchWords(field, text, clauses, unqualifiedFields)
   const fieldWords = { title: wordsFor('title', title) }
   const result = { matched: fieldWords.title.length > 0, fieldWords }
   const noteWords = wordsFor('note', note)
@@ -1746,6 +1741,11 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
       const noteMatched = meta?.note && matchesTextForField(meta.note, parsed, 'note', rowOptions)
       const tagMatches = meta?.tag?.filter(tag => matchesTextForField(tag, parsed, 'tag', rowOptions))
       const hasMetadataMatch = Boolean(noteMatched || tagMatches?.length)
+      // The relevance pass uses the existing score. Only the display pass
+      // needs to attribute each keyword to its own excerpt.
+      const showRowSources = matchSources && order === 'time' && contentPage.length < pageSize
+      const splitWords = showRowSources && (clauses.length > 1 ||
+        (words.length > 1 && clauses[0].positives.some(term => term.field !== null)))
       const questions = []
       let omittedHits = 0
       for (const question of (hasTurnScope && !filterOnlyQuery ? entry.questions : [])) {
@@ -1763,7 +1763,7 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
         const matchedPart = partTextHit !== undefined ? partTextHit : partFileHit
         const questionMatched = matchedPart !== undefined
         const omittedTurn = questions.length >= MAX_RESULT_QUESTIONS
-        if (matchSources && omittedTurn && questionMatched) omittedHits++
+        if (showRowSources && omittedTurn && questionMatched) omittedHits++
         /* Input files are display metadata: keep them for every scope, match them only for question/file scope. */
         const questionFiles = []
         for (const part of parts) {
@@ -1794,8 +1794,10 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
           const fileHits = spec.file && isFile ? matchesFiles(paragraph.files, parsed, paragraph.filePaths, fileOptions) : []
           if (!textMatched && fileHits.length === 0) continue
           paragraphCount += 1
-          const hits = (textMatched ? countHits(paragraph.text, words) : 0) + fileHits.length
-          if (matchSources && (omittedTurn || paragraphs.length >= MAX_RESULT_PARAGRAPHS)) omittedHits += hits || 1
+          const paragraphWords = splitWords && textMatched
+            ? fieldMatchWords(field, paragraph.text, clauses, unqualifiedFields) : words
+          const hits = (textMatched ? countHits(paragraph.text, paragraphWords) : 0) + fileHits.length
+          if (showRowSources && (omittedTurn || paragraphs.length >= MAX_RESULT_PARAGRAPHS)) omittedHits += hits || 1
           paragraphs.push({
             seq: paragraph.seq,
             index: isText ? paragraphIndex : 0,
@@ -1803,7 +1805,10 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
             turn: questionNumber,
             kind: paragraph.kind,
             ...(isFile && paragraph.edited ? { edited: true } : {}),
-            text: isFile ? '' : snippetOf(paragraph.text, words, SNIPPET_CHARS),
+            text: isFile ? '' : snippetOf(paragraph.text, paragraphWords, SNIPPET_CHARS),
+            ...(paragraphWords !== words ? { highlightWords: paragraphWords } : {}),
+            ...(showRowSources && isFile
+              ? { fileWords: fileMatchWords(paragraph.files, paragraph.filePaths, clauses, fileOptions.unqualifiedFields) } : {}),
             anchor: isFile ? paragraph.files[0] || '' : paragraph.text.slice(0, ANCHOR_CHARS),
             hits,
             matched: true,
@@ -1815,13 +1820,18 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
         }
         if (!questionMatched && paragraphs.length === 0) continue
         if (paragraphs.length > MAX_RESULT_PARAGRAPHS) truncated = true
+        const questionWords = !showRowSources ? words : !partTextHit ? []
+          : splitWords ? fieldMatchWords('question', anchorText, clauses, unqualifiedFields) : words
         questions.push({
           seq: questionSeq,
           surface: anchorPart?.surface,
           number: questionNumber,
           ...(question.logicalTurn != null && { logicalTurn: question.logicalTurn }),
           anchor,
-          text: anchorText === '' ? '' : snippetOf(anchorText, words, QUESTION_CHARS),
+          text: anchorText === '' ? '' : snippetOf(anchorText, questionWords, QUESTION_CHARS),
+          ...(questionWords !== words ? { highlightWords: questionWords } : {}),
+          ...(showRowSources && questionFiles.length
+            ? { fileWords: fileMatchWords(questionFiles, [], clauses, unqualifiedFields) } : {}),
           matched: questionMatched,
           textMatched: partTextHit !== undefined,
           inputFiles: questionFiles,

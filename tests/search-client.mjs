@@ -1233,6 +1233,17 @@ check('Shift+Enter moves back relative to the selected row', pressFind(true) ===
 scopeInput.props.onChange({ target: { value: '问题：上次 回复：回退' } })
 check('mixed field syntax can land on the matching answer', pressFind() === 'n2b:1')
 check('mixed field syntax also lists the contributing question', pressFind() === 'n3:1')
+scopeInput.props.onChange({ target: { value: 'q:宽度 p:侧边栏' } })
+pressFind()
+const directed = renderFind()
+const marked = className => findAll(directed, className).map(row => flatten(findTag(row, 'mark')).join(''))
+check('the panel header and each item mark their own field only',
+  marked('dsh-csearch-question').join() === '宽度,宽度' &&
+  marked('dsh-csearch-snippet').join() === '宽度,侧边栏,宽度,侧边栏' && !findNode(directed, 'dsh-csearch-hits'))
+scopeInput.props.onChange({ target: { value: 'p:侧边栏' } })
+pressFind()
+check('a context question does not borrow the answer highlight',
+  findAll(renderFind(), 'dsh-csearch-question').every(row => findTag(row, 'mark') === null))
 scopeInput.props.onChange({ target: { value: '侧边栏' } })
 scopeTree = await settle('panel-scope', bodyRegistration.Component, scopeProps)
 

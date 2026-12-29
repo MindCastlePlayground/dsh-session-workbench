@@ -1,6 +1,6 @@
 import { activeSidechatId, openSidechat, requestSidechat } from '../sidechat/navigation.js'
 import { resolveBranchPointAnchor } from '../manager/client/logic.js'
-import { extractHighlightWords, matchingSearchClauses, matchesTextForField, parseSearchQuery } from './query-syntax.js'
+import { extractHighlightWords, fieldMatchWords, matchingSearchClauses, matchesTextForField, parseSearchQuery } from './query-syntax.js'
 import { landingExcerpt, messageSeq, nextMatch, resolveSearchNode, searchRow } from './landing.js'
 
 // Keep DSH's access check and primary matches. A disabled native index is
@@ -1508,7 +1508,10 @@ export function createSearchClient(React) {
       if (roleOf(node) !== 'user') continue
       const content = textOfNode(node, 'user')
       if (content.text === '' && content.files.length === 0) continue
-      turnQuestions.set(located, previewLine(content.text === '' ? content.files.join(' ') : content.text))
+      turnQuestions.set(located, {
+        key: node.key, kind: content.text ? 'text' : 'file',
+        text: previewLine(content.text || content.files.join(' ')),
+      })
     }
     /* Paragraph numbers continue across every reply message of a Turn, like the Host corpus. */
     const turnOffsets = new Map()
@@ -1548,15 +1551,21 @@ export function createSearchClient(React) {
 
     // Plain exclusions narrow the matching paragraph. Directed exclusions span fields.
     const active = { clauses: matchingSearchClauses(fields, parsed, options) }
-    const words = [...new Set(active.clauses.flatMap(c => c.positives.map(term => term.text)))]
     for (const { node, role, turn, unit, field, numbered, base } of rows) {
       const textMatched = matchesTextForField(unit.text, active, field, options)
       const fileHits = unit.files.filter(name => matchesTextForField(name, active, 'file', options))
       if (!textMatched && fileHits.length === 0) continue
       if (matches >= MAX_RESULTS) { truncated = true; break }
+      const header = turnQuestions.get(turn)
       if (group === null || group.turn !== turn) {
-        group = { turn, question: turnQuestions.get(turn) || '', items: [] }
+        group = { turn, question: header?.text ?? '', questionWords: new Set(), items: [] }
         groups.push(group)
+      }
+      const fileWords = unit.files.map(name => fieldMatchWords('file', name, active.clauses, unqualifiedFields))
+      const words = textMatched ? fieldMatchWords(field, unit.text, active.clauses, unqualifiedFields)
+        : [...new Set(fileWords.flat())]
+      if (header?.key === node.key && header.kind === unit.kind) {
+        for (const word of words) group.questionWords.add(word)
       }
       group.items.push({
         id: node.key + ':' + unit.index,
@@ -1565,12 +1574,12 @@ export function createSearchClient(React) {
         kind: unit.kind, total: numbered,
         anchor: unit.kind === 'file' ? fileHits[0] : unit.text.slice(0, PARAGRAPH_ANCHOR_CHARS),
         hits: (textMatched ? countHits(unit.text, words) : 0) + fileHits.length,
-        textMatched, files: unit.files, matchedFiles: fileHits,
+        textMatched, files: unit.files, matchedFiles: fileHits, words, fileWords,
         segments: unit.kind === 'file' ? [] : segmentsOf(snippetOf(unit.text, words), words),
       })
       matches += 1
     }
-    return { groups, matches, truncated, words }
+    return { groups, matches, truncated }
   }
 
   /** The searchable units of one message: its text paragraphs, plus one file row when needed. */
@@ -1873,27 +1882,34 @@ export function createSearchClient(React) {
 
   /** Paint every visible match in the conversation, so a search shows its hits without a click. */
   function highlightEverywhere(sessionId, results) {
-    const words = results.words || []
-    if (words.length === 0) return 0
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return 0
+    const byNode = new Map()
+    for (const group of results.groups) {
+      for (const item of group.items) {
+        if (!byNode.has(item.key)) byNode.set(item.key, new Set())
+        for (const word of item.words) byNode.get(item.key).add(word)
+      }
+    }
     let rows = []
     try {
-      const keys = new Set(results.groups.flatMap(group => group.items.map(item => item.key)))
       rows = Array.from(document.querySelectorAll('[data-conversation-session="' + CSS.escape(sessionId) + '"] [data-chat-node-key]'))
-        .filter(row => keys.has(row.dataset.chatNodeKey) && !row.closest('[data-sidebar-right-tab], [data-sidechat]'))
+        .filter(row => byNode.has(row.dataset.chatNodeKey) && !row.closest('[data-sidebar-right-tab], [data-sidechat]'))
     } catch (error) {
       return 0
     }
     const ranges = []
     for (const row of rows) {
       if (!row.getClientRects().length || row.closest('[hidden]')) continue
-      for (const range of wordRanges(row, words)) {
+      for (const range of wordRanges(row, [...byNode.get(row.dataset.chatNodeKey)])) {
         ranges.push(range)
         if (ranges.length >= 300) break
       }
       if (ranges.length >= 300) break
     }
-    if (ranges.length === 0) return 0
+    if (ranges.length === 0) {
+      clearNativeHighlight()
+      return 0
+    }
     return applyNativeHighlight(ranges) ? ranges.length : 0
   }
 
@@ -3817,7 +3833,6 @@ export function createSearchClient(React) {
     }, [sessionId])
 
     const items = useMemo(() => results.groups.flatMap(group => group.items), [results])
-    const words = results.words || []
     const picked = selection?.id ? items.find(item => item.id === selection.id) : items.find(item =>
       selection && item.turn === selection.turn && item.role === (selection.kind === 'question' ? 'user' : 'assistant') &&
       (item.seq === selection.seq || anchorMatches(item.anchor, selection.anchor)) &&
@@ -3828,14 +3843,14 @@ export function createSearchClient(React) {
       if (picked) bodyRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
     }, [sessionId, selection, picked, scope, filters, query])
 
-    const onPick = (item, hitWords = words) => {
+    const onPick = (item) => {
       if (!item) return
       setSelection(item)
       setLoadingTarget(item.id)
       setError('')
       navigation?.showChat(sessionId, true)
       requestJump(sessionId, {
-        ...item, kind: item.role === 'user' ? 'question' : 'paragraph', words: hitWords,
+        ...item, kind: item.role === 'user' ? 'question' : 'paragraph',
         onFinish: landed => {
           setLoadingTarget('')
           if (!landed) setError(t('global.jumpFailed'))
@@ -3846,7 +3861,7 @@ export function createSearchClient(React) {
       if (!query.trim()) return
       const latest = queuedSearch.current?.()
       const hits = latest ? latest.groups.flatMap(group => group.items) : items
-      onPick(nextMatch(hits, picked?.id, direction), latest?.words)
+      onPick(nextMatch(hits, picked?.id, direction))
     }
     const onKeyDown = event => {
       if (composing || event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return
@@ -3911,7 +3926,7 @@ export function createSearchClient(React) {
               h(
                 'span',
                 { className: 'dsh-csearch-question', title: group.question },
-                markSegments(segmentsOf(group.question === '' ? t('group.noQuestion') : group.question, words)),
+                markSegments(segmentsOf(group.question === '' ? t('group.noQuestion') : group.question, group.questionWords)),
               ),
             ),
             group.items.map((item) => {
@@ -3941,8 +3956,8 @@ export function createSearchClient(React) {
                   ? h(
                       'span',
                       { className: 'dsh-csearch-files' },
-                      item.files.map((name) =>
-                        h('span', { className: 'dsh-csearch-file', key: name, title: name }, markSegments(segmentsOf(name, words))),
+                      item.files.map((name, index) =>
+                        h('span', { className: 'dsh-csearch-file', key: name, title: name }, markSegments(segmentsOf(name, item.fileWords[index]))),
                       ),
                     )
                   : h('span', { className: 'dsh-csearch-snippet' }, markSegments(item.segments)),
@@ -4840,7 +4855,7 @@ export function createSearchClient(React) {
           {
             seq: question.seq,
             kind: 'question',
-            words: session.highlightWords ?? resultWords,
+            words: question.highlightWords ?? session.highlightWords ?? resultWords,
             anchor: question.anchor,
             turn: question.number,
             logicalTurn: question.logicalTurn,
@@ -4863,7 +4878,7 @@ export function createSearchClient(React) {
           {
             seq: paragraph.seq,
             kind: 'paragraph',
-            words: session.highlightWords ?? resultWords,
+            words: paragraph.highlightWords ?? paragraph.fileWords?.flat() ?? session.highlightWords ?? resultWords,
             anchor: paragraph.anchor,
             paragraph: paragraph.anchor,
             index: paragraph.index,
@@ -4920,7 +4935,8 @@ export function createSearchClient(React) {
       const extraField = paragraph.kind === 'summary' || paragraph.kind === 'output'
       const traceOnly = paragraph.surface && (extraField || paragraph.surface !== 'current' || errorOnly)
       const editedFile = fileOnly && paragraph.edited === true
-      const segments = segmentsOf(typeof paragraph.text === 'string' ? paragraph.text : '', session.highlightWords ?? resultWords)
+      const words = paragraph.highlightWords ?? session.highlightWords ?? resultWords
+      const segments = segmentsOf(typeof paragraph.text === 'string' ? paragraph.text : '', words)
       return h(
         'button',
         {
@@ -4956,7 +4972,7 @@ export function createSearchClient(React) {
               { className: 'dsh-cg-files' },
               files.map((name, idx) => {
                 const fullPath = filePaths[idx] || name
-                return h('span', { className: 'dsh-cg-file', 'data-kind': 'out', key: name + ':' + idx, title: fullPath }, markSegments(segmentsOf(name, session.highlightWords ?? resultWords)))
+                return h('span', { className: 'dsh-cg-file', 'data-kind': 'out', key: name + ':' + idx, title: fullPath }, markSegments(segmentsOf(name, paragraph.fileWords?.[idx] ?? words)))
               }),
             )
           : h('span', { className: 'dsh-cg-snippet' }, markSegments(segments)),
@@ -4977,7 +4993,7 @@ export function createSearchClient(React) {
       const text = h(
         'span',
         { className: 'dsh-cg-q-text', title: question.text },
-        markSegments(segmentsOf(question.text === '' ? t('global.question.empty') : question.text, session.highlightWords ?? resultWords)),
+        markSegments(segmentsOf(question.text === '' ? t('global.question.empty') : question.text, question.highlightWords ?? session.highlightWords ?? resultWords)),
       )
       const head = h('button', {
         type: 'button', className: 'dsh-cg-question-toggle', 'data-csearch-row': '',
@@ -5012,12 +5028,12 @@ export function createSearchClient(React) {
               h(
                 'span',
                 { className: 'dsh-cg-files' },
-                inputFiles.map((name) =>
+                inputFiles.map((name, idx) =>
                   h(
                     'span',
                     { className: 'dsh-cg-file', 'data-kind': 'in', key: name, title: t('global.file.input') + ': ' + name },
                     t('global.file.input') + ': ',
-                    markSegments(segmentsOf(name, session.highlightWords ?? resultWords)),
+                    markSegments(segmentsOf(name, question.fileWords?.[idx] ?? session.highlightWords ?? resultWords)),
                   ),
                 ),
               ),

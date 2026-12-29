@@ -318,6 +318,25 @@ export function matchesTextForField(text, parsed, field, { unqualifiedFields, pa
   return false
 }
 
+// A clause can match several fields or different messages. Mark only groups
+// that matched this value, even when another value contains the same word.
+export function fieldMatchWords(field, text, clauses, unqualifiedFields) {
+  if (!text) return []
+  const lower = text.toLowerCase()
+  const sources = unqualifiedFields.includes(field) ? [field, null] : [field]
+  const hits = new Set()
+  for (const { positives, negatives } of clauses) {
+    if (negatives.some(term => sources.includes(term.field) && lower.includes(term.text))) continue
+    for (const source of sources) {
+      const terms = positives.filter(term => term.field === source)
+      if (terms.every(term => lower.includes(term.text))) {
+        for (const term of terms) hits.add(term.text)
+      }
+    }
+  }
+  return [...hits]
+}
+
 /**
  * Return the OR branches satisfied by a session's searchable fields.
  * Each field may contain one string or an array of individual message values.
