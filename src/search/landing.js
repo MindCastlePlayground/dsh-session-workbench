@@ -1,3 +1,5 @@
+import { firstHitOffset, sliceText } from './text-offsets.js'
+
 // A streamed step starts with a different event than the settled assistant message.
 export function messageSeq(node) {
   return node.data?.finalNode?.seq ?? node.data?.seq ?? node.anchorSeq
@@ -53,21 +55,12 @@ export function nextMatch(items, selected, direction) {
 // The index keeps a prefix of the whole question, even for a hit many screens
 // below it. Use the actual hit in the loaded text, preserving repeated paragraphs.
 export function landingExcerpt(parts, index, prefix, words, normalize) {
-  const offset = text => {
-    const lower = text.toLowerCase()
-    let first = -1
-    for (const word of words) {
-      if (!word) continue
-      const at = lower.indexOf(word)
-      if (at >= 0 && (first < 0 || at < first)) first = at
-    }
-    return first
-  }
+  const offset = text => firstHitOffset(text, words)
   if (index == null) index = parts.findIndex(text => offset(text) >= 0) + 1
   const part = parts[index - 1]
   if (!part) return { anchor: prefix, occurrence: 0 }
   const start = Math.max(0, offset(part) - 24)
-  const anchor = part.slice(start, start + 80)
+  const anchor = sliceText(part, start, start + 80)
   const needle = normalize(anchor)
   let occurrence = 0
   if (needle) {

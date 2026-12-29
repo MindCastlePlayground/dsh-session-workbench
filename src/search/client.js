@@ -2,6 +2,7 @@ import { activeSidechatId, openSidechat, requestSidechat } from '../sidechat/nav
 import { resolveBranchPointAnchor } from '../manager/client/logic.js'
 import { extractHighlightWords, fieldMatchWords, matchingSearchClauses, matchesTextForField, parseSearchQuery } from './query-syntax.js'
 import { landingExcerpt, messageSeq, nextMatch, resolveSearchNode, searchRow } from './landing.js'
+import { extraLowercaseUnits, firstHitOffset, originalOffset, sliceText } from './text-offsets.js'
 
 // Keep DSH's access check and primary matches. A disabled native index is
 // explicitly distinguishable from permission, transport and query failures.
@@ -1425,16 +1426,10 @@ export function createSearchClient(React) {
 
   /** A window of the paragraph around its earliest keyword, with ellipses where it was cut. */
   function snippetOf(text, words) {
-    const lower = text.toLowerCase()
-    let anchor = -1
-    for (const word of words) {
-      const at = lower.indexOf(word)
-      if (at >= 0 && (anchor < 0 || at < anchor)) anchor = at
-    }
-    if (anchor < 0) anchor = 0
+    const anchor = Math.max(0, firstHitOffset(text, words))
     const start = Math.max(0, anchor - 30)
     const end = Math.min(text.length, anchor + 130)
-    let body = text.slice(start, end)
+    let body = sliceText(text, start, end)
     if (start > 0) body = '…' + body
     if (end < text.length) body = body + '…'
     return body
@@ -1443,13 +1438,14 @@ export function createSearchClient(React) {
   /** Split a snippet into plain runs and highlighted runs, merging overlapping keywords. */
   function segmentsOf(text, words) {
     const lower = text.toLowerCase()
+    const added = extraLowercaseUnits(text, lower)
     const ranges = []
     for (const word of words) {
       let from = 0
       while (ranges.length < 200) {
         const at = lower.indexOf(word, from)
         if (at < 0) break
-        ranges.push([at, at + word.length])
+        ranges.push([originalOffset(text, added, at), originalOffset(text, added, at + word.length, true)])
         from = at + word.length
       }
     }
@@ -1588,7 +1584,7 @@ export function createSearchClient(React) {
         key: node.key, seq: messageSeq(node), turn, role,
         index: base + unit.index, localIndex: unit.index,
         kind: unit.kind, total: numbered,
-        anchor: unit.kind === 'file' ? fileHits[0] : unit.text.slice(0, PARAGRAPH_ANCHOR_CHARS),
+        anchor: unit.kind === 'file' ? fileHits[0] : sliceText(unit.text, 0, PARAGRAPH_ANCHOR_CHARS),
         hits: (textMatched ? countHits(unit.text, words) : 0) + fileHits.length,
         textMatched, files: unit.files, matchedFiles: fileHits, words, fileWords,
         segments: unit.kind === 'file' ? [] : segmentsOf(snippetOf(unit.text, words), words),
@@ -1722,14 +1718,15 @@ export function createSearchClient(React) {
     while (text !== null && ranges.length < MAX_WORD_HITS) {
       const value = text.nodeValue || ''
       const lower = value.toLowerCase()
+      const added = extraLowercaseUnits(value, lower)
       for (const word of words) {
         let from = 0
         while (ranges.length < MAX_WORD_HITS) {
           const at = lower.indexOf(word, from)
           if (at < 0) break
           const range = document.createRange()
-          range.setStart(text, at)
-          range.setEnd(text, at + word.length)
+          range.setStart(text, originalOffset(value, added, at))
+          range.setEnd(text, originalOffset(value, added, at + word.length, true))
           ranges.push(range)
           from = at + word.length
         }
@@ -2174,8 +2171,9 @@ export function createSearchClient(React) {
       if (next < 0) break
       at = next
     }
-    const start = built.map[at]
-    const end = built.map[Math.min(built.map.length - 1, at + length - 1)]
+    const added = extraLowercaseUnits(built.text, lowered)
+    const start = built.map[originalOffset(built.text, added, at)]
+    const end = built.map[originalOffset(built.text, added, at + length, true) - 1]
     if (start === undefined || end === undefined) return null
     try {
       const range = document.createRange()
@@ -2441,7 +2439,7 @@ export function createSearchClient(React) {
     if (!row) return false
     cancelPendingJump()
     clearHighlight()
-    const anchor = row.textContent.trim().slice(0, PARAGRAPH_ANCHOR_CHARS)
+    const anchor = sliceText(row.textContent.trim(), 0, PARAGRAPH_ANCHOR_CHARS)
     return jumpToNode(sessionId, { key, anchor, occurrence: 0, treeTurn: true }, [], row)
   }
 
@@ -3159,7 +3157,7 @@ export function createSearchClient(React) {
       const key = resolveBranchPointAnchor(point, order, nodes)?.nodeKey
       if (!key) return null
       const node = nodes.get(key)
-      const anchor = nodeTextOf(node).slice(0, PARAGRAPH_ANCHOR_CHARS)
+      const anchor = sliceText(nodeTextOf(node), 0, PARAGRAPH_ANCHOR_CHARS)
       return { key, source: pending.kind === 'source-turn', side: pending.side, anchor, occurrence: 0 }
     }
     const key = pending.key ?? resolveSearchNode(order, nodes,

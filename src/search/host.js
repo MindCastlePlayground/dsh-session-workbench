@@ -1,5 +1,6 @@
 import { createDiskIndex, MIN_INDEX_BYTES } from './disk-index.js'
 import { fieldMatchWords, ftsClauseWords, matchingSearchClauses, matchesTextForField, parseSearchQuery } from './query-syntax.js'
+import { firstHitOffset, sliceText } from './text-offsets.js'
 import { actionGroup } from '../tools.js'
 import { normalizeWorkspacePath } from '../manager/client/logic.js'
 import { mainDirectory, workspaceLookup } from '../manager/compat/workspaces.js'
@@ -266,7 +267,7 @@ async function sidebarSearch(query, index, raw, archivedSessionIds = []) {
         seq: match.seq, turn: question.turn,
         ...(question.logicalTurn != null && { logicalTurn: question.logicalTurn }),
         kind: isInput ? 'question' : 'paragraph',
-        anchor: match.text.slice(0, ANCHOR_CHARS),
+        anchor: sliceText(match.text, 0, ANCHOR_CHARS),
         ...(!isInput && { index: question.paragraphs.slice(0, question.paragraphs.indexOf(match) + 1).filter(p => p.kind === 'text').length }),
       }
       items.push({ sessionId: entry.id, ...(entry.origin === 'side' ? { origin: 'side', parentSession: entry.parentSession } : {}),
@@ -1626,13 +1627,7 @@ function sessionMatchSources(title, note, tags, clauses, unqualifiedFields) {
 
 /** A window of `text` around its earliest keyword. */
 function snippetOf(text, words, budget, lead = Math.floor(budget / 4)) {
-  const lower = text.toLowerCase()
-  let anchor = -1
-  for (const word of words) {
-    const at = lower.indexOf(word)
-    if (at >= 0 && (anchor < 0 || at < anchor)) anchor = at
-  }
-  if (anchor < 0) anchor = 0
+  const anchor = Math.max(0, firstHitOffset(text, words))
   // Offsets are UTF-16 units. Keep both slice boundaries between characters.
   let start = Math.max(0, anchor - lead)
   if (text.codePointAt(start - 1) > 0xffff) start--
@@ -1772,7 +1767,7 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
         /* A jump targets the user message that actually matched, not simply the first one. */
         const anchorPart = matchedPart !== undefined ? matchedPart : parts[0]
         const anchorText = anchorPart === undefined ? '' : anchorPart.text
-        const anchor = anchorText !== '' ? anchorText.slice(0, ANCHOR_CHARS) : anchorPart === undefined ? '' : anchorPart.files[0] || ''
+        const anchor = anchorText !== '' ? sliceText(anchorText, 0, ANCHOR_CHARS) : anchorPart === undefined ? '' : anchorPart.files[0] || ''
         const questionSeq = anchorPart === undefined ? question.seq : anchorPart.seq
         const matchedFiles = matchedPart !== undefined && (spec.question || spec.file) ? matchesFiles(matchedPart.files, parsed, [], rowOptions) : []
         const paragraphs = []
@@ -1809,7 +1804,7 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
             ...(paragraphWords !== words ? { highlightWords: paragraphWords } : {}),
             ...(showRowSources && isFile
               ? { fileWords: fileMatchWords(paragraph.files, paragraph.filePaths, clauses, fileOptions.unqualifiedFields) } : {}),
-            anchor: isFile ? paragraph.files[0] || '' : paragraph.text.slice(0, ANCHOR_CHARS),
+            anchor: isFile ? paragraph.files[0] || '' : sliceText(paragraph.text, 0, ANCHOR_CHARS),
             hits,
             matched: true,
             textMatched: !!textMatched,
