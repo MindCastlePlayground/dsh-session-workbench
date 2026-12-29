@@ -43,8 +43,8 @@ const MESSAGE_EDIT_CSS = `
 [${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn{opacity:0;pointer-events:none}
 [data-chat-node-key]:hover [${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,[data-chat-node-key]:focus-within [${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,[data-chat-flow-key]:hover [${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,[data-chat-flow-key]:focus-within [${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,.dswb-me-bar:hover .dswb-me-edit-btn,.dswb-me-edit-btn:focus-visible{opacity:1;pointer-events:auto}
 [${VER_REVEAL_ATTR}="1"]{opacity:1 !important;visibility:visible !important}
-[${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"] .dswb-me-edit-btn{opacity:0;pointer-events:none;transition:opacity .14s ease}
-[data-chat-node-key]:hover [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[data-chat-node-key]:focus-within [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[data-chat-flow-key]:hover [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[data-chat-flow-key]:focus-within [${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"]:hover > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"]:focus-within > :not([${MOUNT_ATTR}]),[data-chat-node-key]:hover [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[data-chat-node-key]:focus-within [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[data-chat-flow-key]:hover [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[data-chat-flow-key]:focus-within [${HAS_VER_ATTR}="1"] .dswb-me-edit-btn,[${HAS_VER_ATTR}="1"]:hover .dswb-me-edit-btn,[${HAS_VER_ATTR}="1"]:focus-within .dswb-me-edit-btn{opacity:1;pointer-events:auto}
+[${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"] .dswb-me-edit-btn{opacity:var(--dswb-action-opacity,0);pointer-events:var(--dswb-action-pointer,none);transition:opacity .14s ease}
+:is([data-chat-node-key],[data-chat-flow-key]):is(:hover,:focus-within) [${HAS_VER_ATTR}="1"],[${HAS_VER_ATTR}="1"]:is(:hover,:focus-within){--dswb-action-opacity:1;--dswb-action-pointer:auto}
 @media (hover:none){[${MOUNT_ATTR}]:not([${INLINE_ATTR}="1"]) .dswb-me-edit-btn,[${HAS_VER_ATTR}="1"] > :not([${MOUNT_ATTR}]),[${HAS_VER_ATTR}="1"] .dswb-me-edit-btn{opacity:.85;pointer-events:auto}}
 .dswb-me-ver{display:inline-flex;align-items:center;gap:0;height:var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px)));padding:0;border:none;border-radius:var(--dswb-native-btn-r,var(--dsw-radius-sm,8px));background:transparent;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary,#8b95a7));font-size:11.5px;font-weight:500;line-height:1;font-variant-numeric:tabular-nums;user-select:none}
 .dswb-me-ver-btn{box-sizing:border-box;appearance:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:calc(var(--dswb-native-btn-h,calc(28px + var(--dsh-content-font-delta,0px))) - 4px);padding:0;border:none;border-radius:var(--dsw-radius-xs,6px);background:transparent;color:inherit;font:inherit;line-height:0;cursor:pointer;transition:background-color .14s ease,color .14s ease,opacity .14s ease}
@@ -215,12 +215,12 @@ export function matchSwitcherToRow(switchers, rowInfo) {
 }
 
 // Prefer node keys to flow and anchor aliases, keeping the first main-pane row for each key.
-function indexMainChatRows() {
+function indexMainChatRows(scope) {
   const rows = new Map()
   for (const attr of ['data-chat-node-key', 'data-chat-flow-key', 'data-chat-anchor-key']) {
-    for (const row of document.querySelectorAll('[' + attr + ']')) {
+    for (const row of scope.querySelectorAll('[' + attr + ']')) {
       const key = row.getAttribute(attr)
-      if (key && !rows.has(key) && !row.closest('[data-sidebar-right-tab]')) rows.set(key, row)
+      if (key && !rows.has(key) && !row.closest('[data-sidebar-right-tab], [data-sidechat]')) rows.set(key, row)
     }
   }
   return rows
@@ -507,16 +507,16 @@ function UserRowPortal({
   return createPortal(content, isEditing && cardMountEl ? cardMountEl : mountEl)
 }
 
-function cleanupDomArtifacts() {
+function cleanupDomArtifacts(scope) {
   if (typeof document === 'undefined') return
   try {
-    document.querySelectorAll(`[${HIDDEN_ATTR}]`).forEach((el) => el.removeAttribute(HIDDEN_ATTR))
-    document.querySelectorAll(`[${DIM_ATTR}]`).forEach((el) => el.removeAttribute(DIM_ATTR))
-    document.querySelectorAll(`[${EDITING_ATTR}]`).forEach((el) => el.removeAttribute(EDITING_ATTR))
-    document.querySelectorAll(`[${HAS_VER_ATTR}]`).forEach((el) => el.removeAttribute(HAS_VER_ATTR))
-    document.querySelectorAll(`[${VER_REVEAL_ATTR}]`).forEach((el) => el.removeAttribute(VER_REVEAL_ATTR))
-    document.querySelectorAll(`[${MOUNT_ATTR}]`).forEach((el) => el.remove())
-    document.querySelectorAll(`[${CARD_MOUNT_ATTR}]`).forEach((el) => el.remove())
+    scope.querySelectorAll(`[${HIDDEN_ATTR}]`).forEach((el) => el.removeAttribute(HIDDEN_ATTR))
+    scope.querySelectorAll(`[${DIM_ATTR}]`).forEach((el) => el.removeAttribute(DIM_ATTR))
+    scope.querySelectorAll(`[${EDITING_ATTR}]`).forEach((el) => el.removeAttribute(EDITING_ATTR))
+    scope.querySelectorAll(`[${HAS_VER_ATTR}]`).forEach((el) => el.removeAttribute(HAS_VER_ATTR))
+    scope.querySelectorAll(`[${VER_REVEAL_ATTR}]`).forEach((el) => el.removeAttribute(VER_REVEAL_ATTR))
+    scope.querySelectorAll(`[${MOUNT_ATTR}]`).forEach((el) => el.remove())
+    scope.querySelectorAll(`[${CARD_MOUNT_ATTR}]`).forEach((el) => el.remove())
   } catch { /* best-effort */ }
 }
 
@@ -539,6 +539,7 @@ function MessageEditController(props) {
   const [error, setError] = useState(null)
   const [portalTargets, setPortalTargets] = useState([]) // [{ key, mountEl, rowInfo }]
 
+  const scopeRef = useRef(null)
   const reqSeqRef = useRef(0)
   const sessionRef = useRef(sid)
   sessionRef.current = sid
@@ -568,7 +569,7 @@ function MessageEditController(props) {
   // A session owns its portals. Clean up before the next session installs its own mounts.
   useLayoutEffect(() => () => {
     ++reqSeqRef.current
-    cleanupDomArtifacts()
+    if (scopeRef.current) cleanupDomArtifacts(scopeRef.current)
   }, [])
 
   const rowInfos = useMemo(() => {
@@ -596,8 +597,10 @@ function MessageEditController(props) {
       return undefined
     }
 
+    const scope = document.querySelector(`[data-conversation-session="${escapeAttr(sid)}"]`) ?? document
+    scopeRef.current = scope
     const syncDom = () => {
-      const rows = rowInfos.length ? indexMainChatRows() : null
+      const rows = rowInfos.length ? indexMainChatRows(scope) : null
       const hiddenFlags = computeRowVisibility(rowInfos, hiddenRanges)
       const editingIndex = editing ? rowInfos.findIndex((r) => r.key === editing.key) : -1
       const nextTargets = []
@@ -607,7 +610,7 @@ function MessageEditController(props) {
       // Interrupted steps and tool groups can retain DOM seats without a current node.
       if (hiddenTurns.length) {
         const turns = new Set(hiddenTurns.map(String))
-        for (const row of document.querySelectorAll('[data-chat-flow] [data-chat-turn]')) {
+        for (const row of scope.querySelectorAll('[data-chat-flow] [data-chat-turn]')) {
           if (turns.has(row.dataset.chatTurn)) hiddenRows.add(row)
         }
       }
@@ -683,22 +686,24 @@ function MessageEditController(props) {
       }
 
       for (const row of hiddenRows) row.setAttribute(HIDDEN_ATTR, '1')
-      for (const row of document.querySelectorAll(`[${HIDDEN_ATTR}]`)) {
+      for (const row of scope.querySelectorAll(`[${HIDDEN_ATTR}]`)) {
         if (!hiddenRows.has(row)) row.removeAttribute(HIDDEN_ATTR)
       }
       // Remove stale mounts from rows no longer active.
-      document.querySelectorAll(`[${MOUNT_ATTR}]`).forEach((el) => {
+      scope.querySelectorAll(`[${MOUNT_ATTR}]`).forEach((el) => {
         if (!liveMounts.has(el)) el.remove()
       })
-      document.querySelectorAll(`[${CARD_MOUNT_ATTR}]`).forEach((el) => {
+      scope.querySelectorAll(`[${CARD_MOUNT_ATTR}]`).forEach((el) => {
         if (!liveCardMounts.has(el)) el.remove()
       })
 
-      setPortalTargets(nextTargets)
+      setPortalTargets(prev => prev.length === nextTargets.length && prev.every((item, i) =>
+        item.rowInfo === nextTargets[i].rowInfo && item.mountEl === nextTargets[i].mountEl &&
+        item.cardMountEl === nextTargets[i].cardMountEl) ? prev : nextTargets)
     }
 
     syncDom()
-    const scrollRoot = document.querySelector('[data-conversation-scroll]') || document.body
+    const scrollRoot = scope.querySelector('[data-conversation-scroll]') || scope
     let timer = null
     const obs = typeof MutationObserver === 'function'
       ? new MutationObserver(() => {
@@ -854,7 +859,7 @@ export function apply(ctx) {
     )
     return () => {
       try { dispose?.() } catch { /* ignore */ }
-      cleanupDomArtifacts()
+      if (typeof document !== 'undefined') cleanupDomArtifacts(document)
     }
   }, 'dswb: message-edit client')
 }

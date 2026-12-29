@@ -45,7 +45,7 @@ const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? __BUILD_STAMP__ : '
 
 
 export const name = 'dsh-sessions-manager'
-import { createSideReader } from '../sidechat/reader.js'
+import { createSideReader, readSideAnchors } from '../sidechat/reader.js'
 import { sideMessages } from '../sidechat/history.js'
 import { resolveSideSourceTurn, sideOwnTurns } from '../sidechat/locations.js'
 import { sideModel } from '../coordination/index.js'
@@ -2726,10 +2726,11 @@ export function apply(ctx) {
       return readFull(id)
     }
 
-    const indexById = await syncForkFamilyIndex(visible, live, readFull)
-
-    const ownRow = visible.get(sid)
-    const ownHeader = ownRow.header
+    const ownHeader = visible.get(sid).header
+    // A plain root with only side conversations has no fork identities to compare.
+    const indexById = rows.length === 1 && !nativeForks.length && !ownHeader.isSeeded
+      ? {}
+      : await syncForkFamilyIndex(visible, live, readFull)
     const ownEntry = indexById[sid] || null
     const nativeIds = new Set(nativeForks.map(({ header }) => String(header.id)))
     const ownCut = ownEntry?.canonicalCut ?? null
@@ -2749,17 +2750,6 @@ export function apply(ctx) {
     if (rows.length <= 1 && !candidates.length && !sideRows.size) {
       return { points: [], unanchored: [] }
     }
-
-    const maxCandidateCut = candidates.reduce((max, [id]) => {
-      const entry = indexById[id]
-      const last = entry?.allCuts?.length ? entry.allCuts[entry.allCuts.length - 1] : (entry?.canonicalCut ?? 0)
-      return Math.max(max, last)
-    }, ownMaxCut)
-
-    const source = sideRows.size || rows.length > 1 || maxCandidateCut <= 0
-      ? await readFull(sid)
-      : await readPrefix(sid, maxCandidateCut + 1)
-    const sourceEvents = source?.events ?? []
 
     const persistedTitles = await titleIndex.entries().catch(() => ({}))
     const describe = (id, header, log) => {
@@ -2790,6 +2780,38 @@ export function apply(ctx) {
       sides.push({ cut: state.cut, child })
       if (state.messageId) sideMessageIds.add(state.messageId)
     }
+
+    if (rows.length === 1 && !candidates.length) {
+      const result = { points: [], unanchored: [], sidePoints: [], sideUnanchored: [] }
+      if (!sides.length) return result
+      const session = live?.get?.(sid)
+      let grouped
+      if (session?.snapshotEvents) {
+        const events = session.snapshotEvents()
+        grouped = await readSideAnchors(sides, (offset, length) => events.slice(offset, offset + length))
+      } else if (persistence.kind === 'session-handle') {
+        const handle = await ctx.sessionPersistence.open(sid, 'read')
+        try {
+          grouped = await readSideAnchors(sides, async (offset, length) => normalizeReadResult(await handle.read(offset, length)))
+        } finally {
+          await handle.close()
+        }
+      } else {
+        grouped = groupSidePoints((await readFull(sid)).events, sides)
+      }
+      return { ...result, sidePoints: grouped.points, sideUnanchored: grouped.unanchored }
+    }
+
+    const maxCandidateCut = candidates.reduce((max, [id]) => {
+      const entry = indexById[id]
+      const last = entry?.allCuts?.length ? entry.allCuts[entry.allCuts.length - 1] : (entry?.canonicalCut ?? 0)
+      return Math.max(max, last)
+    }, ownMaxCut)
+
+    const source = sideRows.size || rows.length > 1 || maxCandidateCut <= 0
+      ? await readFull(sid)
+      : await readPrefix(sid, maxCandidateCut + 1)
+    const sourceEvents = source?.events ?? []
 
     const familySessions = []
     for (let offset = 0; offset < rows.length; offset += 8) {

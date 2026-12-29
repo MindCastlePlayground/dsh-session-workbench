@@ -5242,6 +5242,27 @@ function installSidebarSessionMenuAug(ctx) {
   return disposeDomAug
 }
 
+// Both sidebar enhancements follow the mounted sidebar, including a replacement
+// on layout changes. Transcript mutations never need to repaint session rows.
+function watchSidebarRows(schedule, options) {
+  let sidebar
+  const observer = new MutationObserver(records => {
+    if (!sidebar?.isConnected) attach()
+    else if (!records.some(record => sidebar.contains(record.target))) return
+    schedule()
+  })
+  function attach() {
+    observer.disconnect()
+    sidebar = document.querySelector('[data-slot="sidebar"]')
+    observer.observe(sidebar ?? document.body, options)
+    for (let parent = sidebar?.parentElement; parent; parent = parent.parentElement) {
+      observer.observe(parent, { childList: true })
+    }
+  }
+  attach()
+  return observer
+}
+
 // Left-side per-session status dot (DOM shim).
 // DSH 的 StateDot 原样保留（缓冲圈 / 琥珀 / 绿 / 红都按官方口径），插件只补它
 // 没有的那条语义：手动标记未读（蓝，localStorage 持久化，占同一个状态槽）。
@@ -5756,7 +5777,9 @@ function installSidebarStatusDots() {
     })
     const forkFamilyPlan = planSidebarForkFamilies(dsmLineage, visibleGroups, { excludedIds: familyExcludedIds })
     const clearForkVisual = (row) => {
-      row.classList.remove('dsm-row-fork-family', 'dsm-fork-conn-top', 'dsm-fork-conn-bottom', 'dsm-row-fork-child', 'dsm-row-forks-open')
+      for (const name of ['dsm-row-fork-family', 'dsm-fork-conn-top', 'dsm-fork-conn-bottom', 'dsm-row-fork-child', 'dsm-row-forks-open']) {
+        row.classList.toggle(name, false)
+      }
       if (row.style.getPropertyValue('--dsm-fork-color')) row.style.removeProperty('--dsm-fork-color')
       if (row.style.getPropertyValue('--dsm-fork-indent')) row.style.removeProperty('--dsm-fork-indent')
       const staleFork = row.querySelector('[data-dsm-tag="fork"]')
@@ -5810,24 +5833,17 @@ function installSidebarStatusDots() {
       const li = dsmLineage.get(id)
       const isSub = !!(li && li.origin === 'subagent')
       const isEmpty = dsmIsEffectivelyEmpty(id, li, liveById)
-      // React 会复用行 DOM：每次先按当前 id 重置血缘视觉，再按需加回。
-      // classList 的 add/remove 对已处于目标状态的行是无操作（不触发
-      // MutationObserver），徽标节点只允许「缺失才创建」。
-      row.classList.remove('dsm-row-sub')
-      // 选中行标记：徽标/标签的「选中才显示」靠它驱动（CSS 侧）。
-      // toggle 同值时不动 DOM 属性，不会触发 MutationObserver。
+      // The sidebar observes class and style. Even removing an absent token
+      // can rewrite class in Chromium and enqueue another paint every frame.
+      row.classList.toggle('dsm-row-sub', isSub)
       row.classList.toggle('dsm-row-active', id === activeId)
-      if (row.style.getPropertyValue('--dsm-indent')) row.style.removeProperty('--dsm-indent')
-      let hideLineage = false
-      if (li && isSub) {
-        row.classList.add('dsm-row-sub')
-        if (getComputedStyle(row).position === 'static') row.style.position = 'relative'
-        const depth = Math.max(0, (li.delegationDepth || 1) - 1)
-        if (depth > 0) row.style.setProperty('--dsm-indent', String(depth * 10) + 'px')
-      } else if (li && isEmpty && id !== activeId) {
-        hideLineage = true
+      const depth = isSub ? Math.max(0, (li.delegationDepth || 1) - 1) : 0
+      const indent = depth > 0 ? depth * 10 + 'px' : ''
+      if (row.style.getPropertyValue('--dsm-indent') !== indent) {
+        row.style.setProperty('--dsm-indent', indent)
       }
-      if (hideLineage) {
+      if (isSub && getComputedStyle(row).position === 'static') row.style.position = 'relative'
+      if (li && !isSub && isEmpty && id !== activeId) {
         if (row.style.display !== 'none') row.style.display = 'none'
         if (row.getAttribute(DSM_HIDDEN_ATTR) !== 'empty') row.setAttribute(DSM_HIDDEN_ATTR, 'empty')
         const d = row.querySelector('[' + DOT + ']'); if (d) d.remove()
@@ -5843,9 +5859,10 @@ function installSidebarStatusDots() {
       const slot = rowSlot.get(row)
       const forkDec = slot ? forkFamilyPlan.groupPlans[slot.groupIdx][slot.itemIdx] : null
       if (forkDec && !isSub) {
-        row.classList.remove('dsm-row-fork-child', 'dsm-row-forks-open')
+        row.classList.toggle('dsm-row-fork-child', false)
+        row.classList.toggle('dsm-row-forks-open', false)
         if (row.style.getPropertyValue('--dsm-fork-indent')) row.style.removeProperty('--dsm-fork-indent')
-        row.classList.add('dsm-row-fork-family')
+        row.classList.toggle('dsm-row-fork-family', true)
         row.classList.toggle('dsm-fork-conn-top', forkDec.connectTop)
         row.classList.toggle('dsm-fork-conn-bottom', forkDec.connectBottom)
         if (row.style.getPropertyValue('--dsm-fork-color') !== forkDec.color) {
@@ -5944,7 +5961,7 @@ function installSidebarStatusDots() {
           dsmDropSubList(row, id)
         }
       } else {
-        row.classList.remove('dsm-row-open')
+        row.classList.toggle('dsm-row-open', false)
         const staleKids = row.querySelector('[data-dsm-kids]')
         if (staleKids) staleKids.remove()
       }
@@ -6227,8 +6244,7 @@ function installSidebarStatusDots() {
   // 1.5s 后再拉一次，把「⑂ 分支」等后到信息的台阶从 32s 缩到秒级。
   const coldSecondBeat = setTimeout(() => dsmLoadTrashIds(), 1500)
   paint()
-  const obs = new MutationObserver(schedulePaint)
-  obs.observe(document.body, {
+  const obs = watchSidebarRows(schedulePaint, {
     childList: true,
     subtree: true,
     attributes: true,
@@ -6441,8 +6457,7 @@ function installSidebarWorkspaceDrag() {
     decorateTimer = requestAnimationFrame(() => { decorateTimer = null; measureClientPerf('sidebar.decorateRows', decorateRows) })
   }
   refresh()
-  const observer = new MutationObserver(scheduleDecorate)
-  observer.observe(document.body, { childList: true, subtree: true })
+  watchSidebarRows(scheduleDecorate, { childList: true, subtree: true })
   // 原先这里每 5s 无脑全表刷新一次。该接口在 host 侧要遍历全部会话，
   // 大库（issue #1: 49 会话 / 14 万帧）上每次都是一次重活，页面挂着就一直占宿主 CPU，
   // 连累 session.history 之类 RPC 超时。拖拽元数据根本不需要 5s 精度：

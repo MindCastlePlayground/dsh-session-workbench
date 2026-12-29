@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { readingModes, readingStyles, useMessageFolding, useReadingTools } from './reading.js'
 import { ContextPanel, contextStyles, request as contextRequest } from './context-panel.jsx'
 import { inputSlot, runCompaction } from './aaa.js'
+import { transcriptStyles, useTranscriptLayout } from '../sidechat/transcript.js'
 
 export const COMPACTION_BETA_EVENT = 'dswb-compaction-beta-changed'
 
@@ -108,6 +109,7 @@ function Picker({ sessionId, run, ctx }) {
     setDialog({ tab, target })
   }
   const folding = useMessageFolding()
+  useTranscriptLayout(root, sessionId)
   const [view, changeView] = useReadingTools(root, sessionId, show, folding.enabled, beta)
   useEffect(() => {
     const controller = new AbortController()
@@ -401,7 +403,7 @@ export function applyCompactionClient(ctx) {
   }
   ctx.effect(() => {
     const style = document.createElement('style')
-    style.textContent = styles + readingStyles + contextStyles
+    style.textContent = styles + readingStyles + contextStyles + transcriptStyles
     document.head.appendChild(style)
     return () => style.remove()
   }, 'workbench: compression menu')

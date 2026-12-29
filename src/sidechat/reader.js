@@ -1,5 +1,57 @@
 import { normalizeReadResult } from '../manager/compat/persistence.js'
+import { groupSidePoints } from '../manager/lineage.js'
 import { hasSideUsage, isSideUsageEvent } from './usage.js'
+
+// A cut can fall inside a streaming answer or after the turn's metadata.
+// Read the surrounding turn, even when it straddles two storage pages.
+export async function readSideAnchors(sides, read) {
+  const size = 64
+  const pages = new Map()
+  const pageStart = cut => Math.floor((cut - 1) / size) * size
+  async function page(offset) {
+    if (!pages.has(offset)) pages.set(offset, await read(offset, size))
+    return pages.get(offset)
+  }
+  for (const { cut } of sides) {
+    if (!Number.isSafeInteger(cut) || cut <= 0) continue
+    let offset = pageStart(cut)
+    let batch = await page(offset)
+    if (batch[cut - 1 - offset]?.seq !== cut - 1) continue
+    let start = batch.findLast(e => e.seq < cut && e.type === 'turn/start')
+    while (!start && offset) {
+      offset -= size
+      batch = await page(offset)
+      start = batch.findLast(e => e.type === 'turn/start')
+    }
+    if (!start) continue
+    const endsTurn = e => e.seq > start.seq && (e.type === 'turn/end' || e.type === 'turn/start')
+    while (batch.length === size && !batch.some(endsTurn)) {
+      offset += size
+      batch = await page(offset)
+    }
+  }
+
+  // Group once even when many sides share a turn. The existing grouping
+  // code indexes by sequence, so map the selected pages to dense indices.
+  const events = []
+  const offsets = new Map()
+  for (const offset of [...pages.keys()].sort((a, b) => a - b)) {
+    offsets.set(offset, events.length)
+    for (const event of pages.get(offset)) {
+      events.push({ seq: events.length, type: event.type, data: event.data, original: event.seq })
+    }
+  }
+  const local = [...sides].sort((a, b) => a.cut - b.cut).map(({ cut, child }) => {
+    const offset = pageStart(cut)
+    const valid = pages.get(offset)?.[cut - 1 - offset]?.seq === cut - 1
+    return { cut: valid ? offsets.get(offset) + cut - offset : null, child }
+  })
+  const result = groupSidePoints(events, local)
+  for (const point of result.points) {
+    point.atSeq = point.recordIndex = events[point.atSeq].original
+  }
+  return result
+}
 
 function inspectOwn(events, cut, offset = cut) {
   const first = events[offset]
