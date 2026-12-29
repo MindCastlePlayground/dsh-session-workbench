@@ -13,6 +13,34 @@ reactHarness.installGlobals()
 
 const { installBranchPointsIntegration } = await import('../src/manager/client/branch-points.jsx')
 
+test('an interrupted cold session does not compete with the next history open for branch data', async () => {
+  const restore = createFakeDomEnv().install()
+  const fetch = globalThis.fetch
+  const requested = []
+  const ctx = createMockDshClientCtx()
+  try {
+    globalThis.fetch = async (_, { body }) => {
+      requested.push(JSON.parse(body).sessionId)
+      return { ok: true, json: async () => ({ points: [] }) }
+    }
+    installBranchPointsIntegration(ctx, {})
+    const seat = ctx.slots.getAll('conversation.session.header.utilities')[0]
+    const props = (sessionId, openState) => ({ sessionId, useSession: select => select({ openState }) })
+    const mounted = reactHarness.mount(seat.component, props('a', 'cold'))
+    mounted.rerender(props('a', 'loading'))
+    mounted.rerender(props('b', 'loading'))
+    assert.deepEqual(requested, [])
+    mounted.rerender(props('b', 'open'))
+    mounted.rerender(props('b', 'open'))
+    assert.deepEqual(requested, ['b'])
+    mounted.unmount()
+  } finally {
+    ctx.dispose()
+    globalThis.fetch = fetch
+    restore()
+  }
+})
+
 test('BranchPointsHeaderSeat ignores right-sidebar rows, mounts late DOM anchors, and cleans up listeners when hidden', async () => {
   const dom = createFakeDomEnv()
   const restoreDom = dom.install()

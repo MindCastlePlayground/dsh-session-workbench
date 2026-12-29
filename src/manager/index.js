@@ -45,7 +45,7 @@ const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? __BUILD_STAMP__ : '
 
 
 export const name = 'dsh-sessions-manager'
-import { createSideReader, readSideAnchors } from '../sidechat/reader.js'
+import { createSideMetadata, createSideReader, readSideAnchors } from '../sidechat/reader.js'
 import { sideMessages } from '../sidechat/history.js'
 import { resolveSideSourceTurn, sideOwnTurns } from '../sidechat/locations.js'
 import { sideModel } from '../coordination/index.js'
@@ -179,7 +179,8 @@ export function apply(ctx) {
   const persistence = createPersistenceAdapter(sp)
   const capabilities = detectCapabilities({ persistence: sp, workspaceRegistry: w })
   const sq = ctx.sessionQuery
-  const readSide = createSideReader(ctx)
+  const sideMetadata = createSideMetadata(ctx)
+  const readSide = createSideReader(ctx, sideMetadata)
   const dom = () => ctx.storageDomain.get('workspace')
   const authorityTitleCache = new Map()
   // 会话原始元数据缓存（title / cwd / createdAt），按日志文件 (mtime, size) 指纹校验。
@@ -538,8 +539,13 @@ export function apply(ctx) {
         const batch = [...warmQueue.entries()].slice(0, WARM_CHUNK)
         for (const [id] of batch) warmQueue.delete(id)
         try {
-          const ids = batch.map(([id]) => id)
-          const resultById = await projectTitlesStatus(ids)
+          const titles = await Promise.all(batch.map(([id, desc]) => sideMetadata.get(id, desc.stat?.revision)))
+          const missing = batch.filter((_, i) => titles[i]?.title === undefined).map(([id]) => id)
+          const resultById = await projectTitlesStatus(missing)
+          for (const [i, metadata] of titles.entries()) {
+            if (metadata?.title === undefined) continue
+            resultById.set(batch[i][0], { resolved: true, snapshot: { title: { title: metadata.title } } })
+          }
           if (disposed) break
           const decoded = new Map()
           const statsById = new Map()
@@ -2084,6 +2090,7 @@ export function apply(ctx) {
     if (ids.length) {
       const usage = await collectUsage(entries)
       const entryById = new Map(entries.map((entry) => [entry.id, entry]))
+      sideMetadata.select(entryById, new Set([...(w?.archivedSessionIds ?? []), ...store.items.map(item => item.sessionId)]))
       const statsById = new Map(ids.map((id) => [
         id,
         (usage.statsById && usage.statsById.get(id)) || { mtimeMs: usage.mtimeById.get(id), size: usage.sizeById.get(id) },
@@ -2243,6 +2250,7 @@ export function apply(ctx) {
       const noticeRows = await moveNotices.list()
       if (noticeRows.length) payload.moveNotices = noticeRows
     } catch (e) { /* 通知通道坏了不影响侧栏主数据 */ }
+    if (!disposed) sideMetadata.prepareSource(lineage)
     return payload
   }
 
@@ -2786,7 +2794,9 @@ export function apply(ctx) {
       if (!sides.length) return result
       const session = live?.get?.(sid)
       let grouped
-      if (session?.snapshotEvents) {
+      if (session?.readEvents) {
+        grouped = await readSideAnchors(sides, (offset, length) => session.readEvents(offset, offset + length))
+      } else if (session?.snapshotEvents) {
         const events = session.snapshotEvents()
         grouped = await readSideAnchors(sides, (offset, length) => events.slice(offset, offset + length))
       } else if (persistence.kind === 'session-handle') {
@@ -4662,6 +4672,7 @@ export function apply(ctx) {
 
     return () => {
       disposed = true
+      sideMetadata.dispose()
       clearTimeout(warmRetryTimer)
       clearTimeout(warmKickTimer)
       clearTimeout(refineKickTimer)

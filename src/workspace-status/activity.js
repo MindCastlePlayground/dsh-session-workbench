@@ -7,6 +7,34 @@ export const MESSAGE_GROUP = Object.freeze({
   FINISHED: 'finished',
 })
 
+// Acquiring and handing off a tab changes retainedBy several times. Only
+// the main selection uses it; none of those changes reorder the activity feed.
+export function createActivitySelection() {
+  let previous, result
+  let count = 0
+  return state => {
+    const next = state?.byId
+    if (!next) return undefined
+    if (previous === next) return result
+    const keys = Object.keys(next)
+    let changed = !previous || keys.length !== count
+    let currentId
+    for (const id of keys) {
+      const row = next[id]
+      if (currentId === undefined && row?.retainedBy?.mainView > 0) currentId = id
+      if (changed || previous[id] === row) continue
+      const old = previous[id]
+      changed = !old || !row || Object.keys(row).some(key => key !== 'retainedBy' && row[key] !== old[key])
+        || Object.keys(old).some(key => key !== 'retainedBy' && !(key in row))
+    }
+    if (changed) result = { sessions: next, currentId }
+    else if (result.currentId !== currentId) result = { sessions: result.sessions, currentId }
+    previous = next
+    count = keys.length
+    return result
+  }
+}
+
 function time(...values) {
   return values.find(value => Number.isFinite(value) && value > 0) ?? 0
 }

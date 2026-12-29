@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { projectActivity } from '../src/workspace-status/activity.js'
+import { createActivitySelection, projectActivity } from '../src/workspace-status/activity.js'
+
+test('tab retention reuses activity rows while selection and session changes stay observable', () => {
+  const select = createActivitySelection()
+  let byId = { main: { title: 'A' }, child: { origin: 'side', parentId: 'main' } }
+  const initial = select({ byId })
+  byId = { ...byId, child: { ...byId.child, retainedBy: { sidechat: 1 } } }
+  assert.equal(select({ byId }), initial)
+  byId = { ...byId, main: { ...byId.main, retainedBy: { mainView: 1 } } }
+  const active = select({ byId })
+  assert.equal(active.currentId, 'main')
+  assert.equal(active.sessions, initial.sessions)
+  byId = { ...byId, main: { ...byId.main, title: 'B' } }
+  assert.equal(select({ byId }).sessions.main.title, 'B')
+  byId = { ...byId, main: { retainedBy: { mainView: 1 } } }
+  assert.equal(select({ byId }).sessions.main.title, undefined)
+  byId = { ...byId, child: { ...byId.child, running: true } }
+  assert.equal(select({ byId }).sessions.child.running, true)
+  assert.deepEqual(Object.keys(select({ byId: { main: {} } }).sessions), ['main'])
+})
 
 test('messages prioritize running sessions and count native unread independently', () => {
   const items = [

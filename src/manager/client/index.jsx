@@ -13,6 +13,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { activityBadges, activityTimeTitle, formatAbsoluteTime, formatRelativeTime } from '../../workspace-status/messages-view.js'
 import { getActivityRows, subscribeActivity } from '../../workspace-status/snapshot.js'
+import { watchSidebarRows } from '../../workspace-status/sidebar.js'
 import { SAVED_SORTS, panelActivityTime, aliveSessionCount, analyzeMoveSource, applyTagFilter, canDropOnWorkspace, classifyMoveError, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterMoveWorkspaces, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, formatSingleMoveResult, formatStorageBytes, isMoveDestinationBlocked, matchWorkspaceFilter, MOVE_ERR_BUSY, MOVE_ERR_RUNNING, normalizeWorkspacePath, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, planSidebarForkFamilies, remainingRows, sameWorkspacePath, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, summarizeBatchMoveResult, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
 import { installBranchPointsIntegration } from './branch-points.jsx'
 import { FilterSelect, ImportFile, PanelIcon, PanelTools, SessionPreferences, SessionViews, TrashContents } from './panel-controls.jsx'
@@ -5240,27 +5241,6 @@ function installSidebarSessionMenuAug(ctx) {
     if (++tries >= 20) { if (switchTimer) { clearInterval(switchTimer); switchTimer = null } }
   }, 100)
   return disposeDomAug
-}
-
-// Both sidebar enhancements follow the mounted sidebar, including a replacement
-// on layout changes. Transcript mutations never need to repaint session rows.
-function watchSidebarRows(schedule, options) {
-  let sidebar
-  const observer = new MutationObserver(records => {
-    if (!sidebar?.isConnected) attach()
-    else if (!records.some(record => sidebar.contains(record.target))) return
-    schedule()
-  })
-  function attach() {
-    observer.disconnect()
-    sidebar = document.querySelector('[data-slot="sidebar"]')
-    observer.observe(sidebar ?? document.body, options)
-    for (let parent = sidebar?.parentElement; parent; parent = parent.parentElement) {
-      observer.observe(parent, { childList: true })
-    }
-  }
-  attach()
-  return observer
 }
 
 // Left-side per-session status dot (DOM shim).
