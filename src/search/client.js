@@ -321,6 +321,7 @@ export function createSearchClient(React) {
     'global.search': '搜索',
     'global.idle': '输入关键词开始全局检索',
     'global.loading': '检索中…',
+    'global.composing': '选字后搜索',
     'global.empty': '没有匹配的内容',
     'global.emptyBody': '换个关键词，或放宽日期/轮次筛选。',
     'global.error': '检索失败',
@@ -499,6 +500,7 @@ export function createSearchClient(React) {
     'global.search': 'Search',
     'global.idle': 'Type keywords to search every session',
     'global.loading': 'Searching…',
+    'global.composing': 'Search starts when you finish typing',
     'global.empty': 'No matches',
     'global.emptyBody': 'Try another keyword, or widen the date/turn filter.',
     'global.error': 'Search failed',
@@ -948,7 +950,7 @@ export function createSearchClient(React) {
   }
 
   /** What the global page shows when the reader comes back to it. */
-  const globalMemory = { query: '', scope: 'all', fields: DEFAULT_GLOBAL_FIELD_IDS.slice(), surface: 'all', order: 'time', offset: 0, result: null, status: 'idle', error: '', picked: '' }
+  const globalMemory = { query: '', scope: 'all', fields: DEFAULT_GLOBAL_FIELD_IDS.slice(), surface: 'all', order: 'time', offset: 0, response: null, picked: '' }
 
   /** Recent global queries, newest first; page memory only, never persisted. */
   const recentQueries = []
@@ -3551,6 +3553,25 @@ export function createSearchClient(React) {
     return h('span', { className: 'dsh-csearch-title' }, h(IconSearch, null), props.t('tab.title'))
   }
 
+  /** Keep uncommitted IME text in the input, out of searches and history. */
+  function useSearchField(query, commit) {
+    const [draft, setDraft] = useState(null)
+    const composing = draft !== null
+    const field = {
+      value: draft ?? query,
+      onCompositionStart: event => setDraft(event.target.value),
+      onCompositionEnd(event) {
+        setDraft(null)
+        if (event.target.value !== query) commit(event.target.value)
+      },
+      onChange(event) {
+        if (composing || event.nativeEvent?.isComposing) setDraft(event.target.value)
+        else commit(event.target.value)
+      },
+    }
+    return { field, composing }
+  }
+
   /** The search panel: input, history notice, and the grouped result list. */
   function SearchPanel(props) {
     const t = props.t
@@ -3570,7 +3591,7 @@ export function createSearchClient(React) {
     const [scope, setScope] = useState(() => panelPositions.get(sessionId)?.scope || 'all')
     /* The row that was opened last (or that a global jump landed on): both lists mark it the same. */
     const [selection, setSelection] = useState(() => panelPositions.get(sessionId)?.selection)
-    const [results, setResults] = useState(EMPTY_RESULTS)
+    const [response, setResponse] = useState(null)
     const [error, setError] = useState('')
     const [autoLoad, setAutoLoad] = useState(false)
     /* The result row waiting for older history; '' when nothing is being loaded. */
@@ -3582,6 +3603,18 @@ export function createSearchClient(React) {
     /* True while the query came from a global jump rather than from typing. */
     const mirrored = useRef(savedPosition.current?.mirrored ?? false)
     const changedFilters = useRef(Boolean(savedPosition.current?.filters))
+    const { field, composing } = useSearchField(query, next => {
+      mirrored.current = false
+      setSelection(null)
+      setLoadingTarget('')
+      pendingJumps.delete(sessionId)
+      setQuery(next)
+      storeQuery(sessionId, next)
+    })
+    // Streaming more text can reuse the current list. Editing its search cannot.
+    const searchKey = JSON.stringify([sessionId, query.trim(), scope, filters])
+    const current = !composing && response?.key === searchKey
+    const results = current ? response.value : EMPTY_RESULTS
 
     /* Focus the box when the header button opened (or re-revealed) this panel. */
     useEffect(() => {
@@ -3674,9 +3707,10 @@ export function createSearchClient(React) {
     /* Enter flushes the latest edit before navigating, even during the debounce. */
     const queuedSearch = useRef(null)
     useEffect(() => {
+      if (composing) return undefined
       const trimmed = query.trim()
       if (trimmed === '') {
-        setResults(EMPTY_RESULTS)
+        setResponse(null)
         setError('')
         return undefined
       }
@@ -3685,7 +3719,7 @@ export function createSearchClient(React) {
         queuedSearch.current = null
         try {
           const results = searchConversation(order, nodeStore, trimmed, filters, scope, mirrored.current)
-          setResults(results)
+          setResponse({ key: searchKey, value: results })
           setError('')
           /* Search itself marks the hits; clicking a result still narrows it to that paragraph. */
           if (inputRef.current?.getClientRects().length && !mirrored.current && !pendingJumps.has(sessionId)) {
@@ -3695,7 +3729,7 @@ export function createSearchClient(React) {
           return results
         } catch (failure) {
           console.error('[conversation-search] search failed', failure)
-          setResults(EMPTY_RESULTS)
+          setResponse({ key: searchKey, value: EMPTY_RESULTS })
           setError(String((failure && failure.message) || failure))
           return EMPTY_RESULTS
         }
@@ -3703,7 +3737,7 @@ export function createSearchClient(React) {
       queuedSearch.current = run
       const timer = setTimeout(run, SEARCH_DEBOUNCE_MS)
       return () => { clearTimeout(timer); queuedSearch.current = null }
-    }, [query, order, nodeStore, running, filters, scope])
+    }, [query, order, nodeStore, running, filters, scope, composing, searchKey])
 
     /* Typing never pages history: the conversation scrollport must stay where the reader left it.
        Only a pick whose row is outside the loaded window loads older pages (see onPick + the
@@ -3731,20 +3765,6 @@ export function createSearchClient(React) {
       }, LOAD_PAGE_DELAY_MS)
       return () => clearTimeout(timer)
     }, [autoLoad, hasMore, loadingOlder, requestOlder, t])
-
-    const onChange = useCallback(
-      (event) => {
-        const next = event.target.value
-        /* Typing takes the search back from the jump that mirrored it. */
-        mirrored.current = false
-        setSelection(null)
-        setLoadingTarget('')
-        pendingJumps.delete(sessionId)
-        setQuery(next)
-        storeQuery(sessionId, next)
-      },
-      [sessionId],
-    )
 
     const onClear = useCallback(() => {
       mirrored.current = false
@@ -3790,7 +3810,7 @@ export function createSearchClient(React) {
       onPick(nextMatch(hits, picked?.id, direction), latest?.words)
     }
     const onKeyDown = event => {
-      if (event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return
+      if (composing || event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return
       if (event.key === 'Enter') {
         event.preventDefault()
         move(event.shiftKey ? -1 : 1)
@@ -3811,7 +3831,9 @@ export function createSearchClient(React) {
     const showBanner = hasMore
 
     let body
-    if (query.trim() === '') {
+    if (composing || (query.trim() && !current)) {
+      body = h('div', { className: 'dsh-csearch-empty', role: 'status' }, t(composing ? 'global.composing' : 'global.loading'))
+    } else if (query.trim() === '') {
       body = h(
         'div',
         { className: 'dsh-csearch-hint' },
@@ -3819,6 +3841,8 @@ export function createSearchClient(React) {
         h('span', null, t('hint.body')),
         h('span', { className: 'dsh-csearch-build' }, BUILD),
       )
+    } else if (total === 0 && error) {
+      body = null
     } else if (total === 0) {
       body = h(
         'div',
@@ -3903,12 +3927,11 @@ export function createSearchClient(React) {
           h('input', {
             ref: inputRef,
             className: 'dsh-csearch-input',
-            value: query,
+            ...field,
             placeholder: t('placeholder'),
             spellCheck: false,
             autoComplete: 'off',
             'aria-label': t('placeholder'),
-            onChange,
             onKeyDown,
           }),
           items.length > 0 && h('span', { className: 'dsh-csearch-count', 'aria-live': 'polite' },
@@ -4059,10 +4082,9 @@ export function createSearchClient(React) {
     const [storageLoading, setStorageLoading] = useState(false)
     const [storageOpen, setStorageOpen] = useState(() => globalMemory.storageOpen ?? false)
     const [offset, setOffset] = useState(() => (typeof globalMemory.offset === 'number' && globalMemory.offset > 0 ? globalMemory.offset : 0))
-    const [status, setStatus] = useState(() => globalMemory.status)
-    const [result, setResult] = useState(() => globalMemory.result)
-    const [error, setError] = useState(() => globalMemory.error)
-    const [expanded, setExpanded] = useState(() => globalMemory.expanded ?? defaultOpen(globalMemory.result))
+    const [response, setResponse] = useState(() => globalMemory.response)
+    const [request, setRequest] = useState(null)
+    const [expanded, setExpanded] = useState(() => globalMemory.expanded ?? defaultOpen(response?.value ?? null))
     const [picked, setPicked] = useState(() => globalMemory.picked)
     const resume = useRef(globalMemory.position)
     const pageRef = useRef(null)
@@ -4089,6 +4111,7 @@ export function createSearchClient(React) {
     const capInputId = useMemo(() => 'dsh-search-capacity-' + ++capacityInputSequence, [])
     const [includeDeleted, setIncludeDeleted] = useState(() => globalMemory.includeDeleted ?? false)
     const [revisionUpdated, setRevisionUpdated] = useState(false)
+    const revealPage = useRef(false)
     /* First-build progress, polled from the Host while the corpus is still being assembled. */
     const [build, setBuild] = useState(null)
     const [indexBuilt, setIndexBuilt] = useState(null)
@@ -4103,14 +4126,26 @@ export function createSearchClient(React) {
     }), [])
     const abortRef = useRef(null)
     const requestSeqRef = useRef(0)
-    const pageRevisionRef = useRef(
-      globalMemory.result !== null && typeof globalMemory.result.revision === 'number' ? globalMemory.result.revision : null,
-    )
+    const pageRevisionRef = useRef(response?.value?.revision ?? null)
     const inputRef = useRef(null)
     const bodyRef = useRef(null)
     const lastQuery = useRef(query)
     const debouncedQueryRef = useRef(query)
     const savedFilters = useRef(Boolean(globalMemory.filters))
+    const focusFirstResult = useRef(null)
+    const { field, composing } = useSearchField(query, next => {
+      setQuery(next)
+      globalMemory.query = next
+      resetPage()
+    })
+    // Stop accepting actions on old rows and page buttons as soon as the search changes.
+    const trimmed = query.trim()
+    const searchKey = !trimmed || !scopeFields.length ? null
+      : JSON.stringify([trimmed, scopeFields, filters, includeDeleted, offset, surface, order])
+    const result = !composing && response?.key === searchKey ? response.value : null
+    const error = request?.key === searchKey ? request.error : ''
+    const status = composing ? 'composing' : !searchKey ? 'idle'
+      : error ? 'error' : request?.key === searchKey ? 'loading' : result ? 'ready' : 'pending'
     useLayoutEffect(() => {
       Object.assign(globalMemory, { expanded, syntaxOpen, storageOpen, filters, includeDeleted })
     }, [expanded, syntaxOpen, storageOpen, filters, includeDeleted])
@@ -4338,8 +4373,7 @@ export function createSearchClient(React) {
     }, [activityKey, offset, query])
 
     useEffect(() => {
-      if (refreshing || indexError) return undefined
-      const trimmed = query.trim()
+      if (composing || refreshing || indexError) return undefined
       const queryChanged = debouncedQueryRef.current !== query
       debouncedQueryRef.current = query
       if (abortRef.current !== null) {
@@ -4347,27 +4381,22 @@ export function createSearchClient(React) {
         abortRef.current = null
       }
       const reqId = ++requestSeqRef.current
-      if (trimmed === '' || scopeFields.length === 0) {
+      if (!searchKey) {
         pageRevisionRef.current = null
         setRevisionUpdated(false)
-        setStatus('idle')
-        setResult(null)
-        setError('')
-        globalMemory.status = 'idle'
-        globalMemory.result = null
-        globalMemory.key = null
-        globalMemory.error = ''
+        setRequest(null)
+        setResponse(null)
+        globalMemory.response = null
         globalMemory.offset = 0
         return undefined
       }
-      const key = JSON.stringify([trimmed, scopeFields, filters, includeDeleted, offset, surface, order])
-      const sameSearch = key === globalMemory.key
+      const sameSearch = searchKey === globalMemory.response?.key
       const controller = new AbortController()
       abortRef.current = controller
       const delay = queryChanged ? GLOBAL_DEBOUNCE_MS : 0
       const timer = setTimeout(() => {
         if (controller.signal.aborted || reqId !== requestSeqRef.current) return
-        setStatus('loading')
+        setRequest({ key: searchKey, error: '' })
         fetchGlobalSearch(trimmed, scope, controller.signal, { ...filters, includeDeleted }, offset, DEFAULT_PAGE_SIZE, pageRevisionRef.current, scopeFields, surface, order, needsRefresh.current).then(
           (value) => {
             if (controller.signal.aborted || reqId !== requestSeqRef.current) return
@@ -4389,14 +4418,10 @@ export function createSearchClient(React) {
               recordRecent(trimmed)
             }
             setRecent(recentQueries.slice())
-            setResult(value)
-            setStatus('ready')
-            setError('')
+            globalMemory.response = { key: searchKey, value }
+            setResponse(globalMemory.response)
+            setRequest(null)
             if (!sameSearch) setExpanded(defaultOpen(value))
-            globalMemory.key = key
-            globalMemory.result = value
-            globalMemory.status = 'ready'
-            globalMemory.error = ''
             globalMemory.offset = offset
           },
           (failure) => {
@@ -4405,10 +4430,7 @@ export function createSearchClient(React) {
               failure !== null && typeof failure === 'object' && typeof failure.message === 'string'
                 ? failure.message
                 : String(failure)
-            setStatus('error')
-            setError(message)
-            globalMemory.status = 'error'
-            globalMemory.error = message
+            setRequest({ key: searchKey, error: message || t('global.error') })
           },
         )
       }, delay)
@@ -4416,7 +4438,7 @@ export function createSearchClient(React) {
         clearTimeout(timer)
         controller.abort()
       }
-    }, [query, scope, scopeFields, tick, filters, offset, refreshing, indexError, includeDeleted, surface, order, outputsEnabled])
+    }, [query, scope, scopeFields, tick, filters, offset, refreshing, indexError, includeDeleted, surface, order, outputsEnabled, composing, searchKey])
 
     /* Highlight the words the RESULTS matched, not what is being typed right now: typing must
        not rebuild the whole tree while the next request is in flight. */
@@ -4429,6 +4451,8 @@ export function createSearchClient(React) {
     }, [result])
 
     const resetPage = useCallback(() => {
+      focusFirstResult.current = null
+      revealPage.current = false
       resume.current = null
       globalMemory.position = null
       globalMemory.picked = ''
@@ -4438,16 +4462,6 @@ export function createSearchClient(React) {
       globalMemory.offset = 0
       setRevisionUpdated(false)
     }, [])
-
-    const onChange = useCallback(
-      (event) => {
-        const next = event.target.value
-        setQuery(next)
-        globalMemory.query = next
-        resetPage()
-      },
-      [resetPage],
-    )
 
     const applyScopeFields = useCallback(
       (nextFields) => {
@@ -4508,13 +4522,14 @@ export function createSearchClient(React) {
     )
 
     const submit = useCallback(() => {
+      if (composing || status === 'loading') return
       if (query.trim() === '') {
         const input = inputRef.current
         if (input !== null && typeof input.focus === 'function') input.focus()
         return
       }
       setTick((value) => value + 1)
-    }, [query])
+    }, [query, composing, status])
 
     /* The window is a preference: debounce the write so typing a date or a count is cheap. */
     const filtersRef = useRef(filters)
@@ -4661,14 +4676,27 @@ export function createSearchClient(React) {
       }
     }, [])
 
+    useLayoutEffect(() => {
+      if (!focusFirstResult.current || status === 'pending' || status === 'loading') return
+      if (status === 'ready' && focusFirstResult.current === searchKey && document.activeElement === inputRef.current) {
+        moveRowFocus(bodyRef.current, 'first')
+      }
+      focusFirstResult.current = null
+    }, [status, searchKey])
+
     const onKeyDown = useCallback(
       (event) => {
-        if (event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return
+        if (composing || event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return
         if (event.key === 'Enter') {
           event.preventDefault()
           submit()
         }
         if (event.key === 'ArrowDown') {
+          if (!result && (status === 'pending' || status === 'loading')) {
+            event.preventDefault()
+            focusFirstResult.current = searchKey
+            return
+          }
           if (moveRowFocus(bodyRef.current, 1)) {
             event.preventDefault()
             return
@@ -4681,7 +4709,7 @@ export function createSearchClient(React) {
           resetPage()
         }
       },
-      [query, submit, resetPage],
+      [query, submit, resetPage, composing, status, searchKey, result],
     )
 
     const toggle = useCallback((key) => {
@@ -5022,11 +5050,23 @@ export function createSearchClient(React) {
     const currentPage = Math.floor(activeOffset / effectivePageSize) + 1
     const totalPages = Math.max(currentPage, Math.ceil(Math.max(totalMatches, pageTo) / effectivePageSize))
 
+    useLayoutEffect(() => {
+      if (!revealPage.current || status !== 'ready' || result?.offset !== offset) return
+      revealPage.current = false
+      const body = bodyRef.current
+      const page = pageRef.current
+      if (!body || !page) return
+      // Narrow layouts scroll the page itself, wide layouts only the results.
+      body.scrollTop = 0
+      if (getComputedStyle(page).overflowY === 'auto') page.scrollTop = body.offsetTop
+      if (document.activeElement === document.body || body.contains(document.activeElement)) {
+        body.querySelector('[data-csearch-row]:not(:disabled)')?.focus({ preventScroll: true })
+      }
+    }, [offset, result, status])
     const scrollBodyTop = useCallback(() => {
       globalMemory.picked = ''
       setPicked('')
-      const el = bodyRef.current
-      if (el !== null && typeof el.scrollTop === 'number') el.scrollTop = 0
+      revealPage.current = true
     }, [])
     const goPrevPage = useCallback(() => {
       if (status === 'loading' || activeOffset <= 0) return
@@ -5203,7 +5243,9 @@ export function createSearchClient(React) {
       : null
 
     let body
-    if (query.trim() === '' || status === 'idle') {
+    if (composing) {
+      body = h('div', { className: 'dsh-cg-state', role: 'status' }, t('global.composing'))
+    } else if (status === 'idle') {
       body = h(
         'div',
         { className: 'dsh-cg-state' },
@@ -5504,14 +5546,14 @@ export function createSearchClient(React) {
             h('input', {
               ref: inputRef,
               className: 'dsh-cg-input',
-              value: query,
+              ...field,
               placeholder: t('global.placeholder'),
               spellCheck: false,
               autoComplete: 'off',
               autoFocus: !resume.current,
               'aria-label': t('global.placeholder'),
               disabled: false,
-              onChange,
+              onBlur: () => { focusFirstResult.current = null },
               onKeyDown,
             }),
             query === ''
@@ -5539,7 +5581,7 @@ export function createSearchClient(React) {
             {
               type: 'button',
               className: 'dsh-cg-submit',
-              disabled: firstBuild || status === 'loading' || scopeFields.length === 0,
+              disabled: firstBuild || composing || status === 'loading' || scopeFields.length === 0,
               onClick: submit,
             },
             h(IconSearch, { size: 14 }),

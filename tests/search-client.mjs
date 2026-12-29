@@ -643,6 +643,9 @@ let panelTree = await settle('panel', bodyRegistration.Component, panelProps)
 const panelInput = findNode(panelTree, 'dsh-csearch-input')
 check('search input rendered', panelInput !== null)
 if (panelInput !== null) panelInput.props.onChange({ target: { value: '侧边栏 宽度' } })
+const beforeMatches = renderComponent('panel', bodyRegistration.Component, panelProps)
+check('the panel waits for a completed search before announcing no matches',
+  flatten(beforeMatches).join('').includes('检索中') && !flatten(beforeMatches).join('').includes('没有匹配'))
 panelTree = await settle('panel', bodyRegistration.Component, panelProps)
 const panelText = flatten(panelTree).join('|')
 const panelPlain = panelText.replace(/\|/g, '')
@@ -730,6 +733,29 @@ check('subtitle names the four match targets', indexedIdleText.includes('标题�
 
 if (pageInput !== null) pageInput.props.onChange({ target: { value: '侧边栏' } })
 pageTree = await settle('page', page.Component, pageProps)
+const renderSearch = () => renderComponent('page', page.Component, pageProps)
+const currentField = () => findNode(renderSearch(), 'dsh-cg-input').props
+const editing = currentField()
+check('the global field separates draft and committed text', typeof editing.onCompositionStart === 'function')
+if (editing.onCompositionStart) {
+  const previous = lastSearchBody
+  editing.onCompositionStart({ target: { value: '侧边栏' } })
+  currentField().onChange({ target: { value: 'cebianlan' }, nativeEvent: { isComposing: true } })
+  const draft = await settle('page', page.Component, pageProps)
+  check('the IME draft is visible without sending it to the host',
+    findNode(draft, 'dsh-cg-input').props.value === 'cebianlan' && lastSearchBody === previous)
+  check('no actionable rows during composition', findNode(draft, 'dsh-cg-session') === null)
+  currentField().onCompositionEnd({ target: { value: '另一项' } })
+  const waiting = renderSearch()
+  check('a new word immediately detaches previous rows and totals',
+    !findNode(waiting, 'dsh-cg-session') && !findNode(waiting, 'dsh-cg-stats'))
+  currentField().onKeyDown({ key: 'Enter', preventDefault() {} })
+  pageTree = await settle('page', page.Component, pageProps)
+  check('a confirmed query starts on the first page', lastSearchBody.query === '另一项' && lastSearchBody.offset === 0)
+  currentField().onChange({ target: { value: '侧边栏' } })
+  check('a regular edit also retires the previous open button', !findNode(renderSearch(), 'dsh-cg-open'))
+  pageTree = await settle('page', page.Component, pageProps)
+}
 const pageText = flatten(pageTree).join('|')
 const pagePlain = pageText.replace(/\|/g, '')
 const findTag = (node, tag) => {
