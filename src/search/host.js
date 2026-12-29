@@ -375,6 +375,11 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     throw error
   }
   const totalMatches = base.ids.length
+  // A note edit can change the order without changing the index revision.
+  // Share the ordered ID digest across pages of the same cached ranking.
+  if (!payload.agent && totalMatches > pageSize) {
+    cached.pageOrder ??= createHash('sha256').update(JSON.stringify(base.ids)).digest('base64url')
+  }
   let sessions = base.sessions
   if (offset > 0 || order === 'relevance') {
     const pageIds = base.ids.slice(offset, offset + pageSize)
@@ -390,6 +395,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
     highlightWords: parsed.highlightWords,
     sessions,
     totalMatches,
+    ...(!payload.agent && cached.pageOrder ? { pageOrder: cached.pageOrder } : {}),
     nextOffset: offset + pageSize < totalMatches ? offset + pageSize : null,
     offset,
     pageSize,

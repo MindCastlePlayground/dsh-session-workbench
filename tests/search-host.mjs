@@ -714,6 +714,18 @@ const scaleSecond = (await post({ ...scaleRequest, offset: scaleFirst.nextOffset
 const scaleLast = (await post({ ...scaleRequest, offset: 420, revision: scaleFirst.revision })).body.value
 const cold = (await post({ ...scaleRequest, query: 'unique overflow hit' })).body.value
 check('pagination reports all 425 body hits', scaleFirst.totalMatches === 425 && scaleFirst.nextOffset === 30)
+check('all pages share one order key and single-page results need none', typeof scaleFirst.pageOrder === 'string' &&
+  scaleFirst.pageOrder === scaleSecond.pageOrder && scaleFirst.pageOrder === scaleLast.pageOrder && cold.pageOrder === undefined)
+const ordered = { ...scaleRequest, query: 'title:"Other thread" OR note:priority', order: 'relevance' }
+const beforeNote = (await post(ordered)).body.value
+metadata.notes['scale-424'] = 'unrelated'
+const unchanged = (await post(ordered)).body.value
+metadata.notes['scale-424'] = 'priority'
+const promoted = (await post(ordered)).body.value
+check('a note can reorder matches without changing their number or the index', beforeNote.totalMatches === 425 &&
+  beforeNote.totalMatches === promoted.totalMatches && beforeNote.revision === promoted.revision &&
+  beforeNote.sessions[0].id === 'scale-000' && promoted.sessions[0].id === 'scale-424' &&
+  beforeNote.pageOrder === unchanged.pageOrder && promoted.pageOrder !== beforeNote.pageOrder)
 check('the second page has 30 distinct results', scaleSecond.sessions.length === 30 && !scaleSecond.sessions.some(row => scaleFirst.sessions.some(first => first.id === row.id)))
 check('the last page includes cold sessions and terminates', scaleLast.sessions.length === 5 && scaleLast.nextOffset === null && scaleLast.sessions.at(-1)?.id === 'scale-424')
 check('assistant content outside the hot cache remains searchable', cold.sessions[0]?.id === 'scale-424' && cold.totalMatches === 1 && cold.coverage.indexed > 400)

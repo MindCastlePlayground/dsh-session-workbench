@@ -398,6 +398,7 @@ export function createSearchClient(React) {
     'global.pager.prev': '上一页',
     'global.pager.next': '下一页',
     'global.revisionChanged': '索引已更新',
+    'global.pageRestarted': '搜索结果已更新，已返回第一页',
   }
 
   const en = {
@@ -584,6 +585,7 @@ export function createSearchClient(React) {
     'global.pager.prev': 'Previous',
     'global.pager.next': 'Next',
     'global.revisionChanged': 'Index updated',
+    'global.pageRestarted': 'Results changed. Back on the first page.',
   }
 
   const SEARCH_CSS = [
@@ -4126,6 +4128,7 @@ export function createSearchClient(React) {
     const capInputId = useMemo(() => 'dsh-search-capacity-' + ++capacityInputSequence, [])
     const [includeDeleted, setIncludeDeleted] = useState(() => globalMemory.includeDeleted ?? false)
     const [revisionUpdated, setRevisionUpdated] = useState(false)
+    const [pageRestarted, setPageRestarted] = useState(false)
     const revealPage = useRef(false)
     /* First-build progress, polled from the Host while the corpus is still being assembled. */
     const [build, setBuild] = useState(null)
@@ -4420,10 +4423,23 @@ export function createSearchClient(React) {
       const timer = setTimeout(() => {
         if (controller.signal.aborted || reqId !== requestSeqRef.current) return
         setRequest({ key: searchKey, error: '' })
+        const last = globalMemory.response?.value
         fetchGlobalSearch(trimmed, scope, controller.signal, { ...filters, includeDeleted }, offset, DEFAULT_PAGE_SIZE, pageRevisionRef.current, scopeFields, surface, order, needsRefresh.current).then(
           (value) => {
             if (controller.signal.aborted || reqId !== requestSeqRef.current) return
             if (offset === 0) needsRefresh.current = false
+            // An offset only refers to the original order. Never present a
+            // disappeared last page as an empty search, even on an older host.
+            const reordered = (offset > 0 || revealPage.current) && last?.pageOrder && last.pageOrder !== value.pageOrder
+            if (offset > 0 && (reordered || value.sessions?.length === 0)) {
+              resetPage()
+              revealPage.current = true
+              setPageRestarted(true)
+              setResponse(null)
+              globalMemory.response = null
+              return
+            }
+            if (offset > 0 || reordered) setPageRestarted(Boolean(reordered))
             /* Track index revision across pages so an index rebuild mid-pagination is visible. */
             const nextRevision = value !== null && typeof value.revision === 'number' ? value.revision : null
             if (offset === 0) {
@@ -4485,6 +4501,7 @@ export function createSearchClient(React) {
       if (bodyRef.current) bodyRef.current.scrollTop = 0
       globalMemory.offset = 0
       setRevisionUpdated(false)
+      setPageRestarted(false)
     }, [])
 
     const applyScopeFields = useCallback(
@@ -5758,6 +5775,7 @@ export function createSearchClient(React) {
           : h(
               'div',
               { className: 'dsh-cg-stats', 'aria-live': 'polite' },
+              pageRestarted ? h('span', { className: 'dsh-cg-coverage-flag', role: 'status' }, t('global.pageRestarted')) : null,
               stats === null
                 ? null
                 : h(

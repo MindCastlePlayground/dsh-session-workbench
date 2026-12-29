@@ -262,6 +262,7 @@ const zh = {
   'global.emptyBody': '换个关键词',
   'global.error': '检索失败',
   'global.retry': '重试',
+  'global.pageRestarted': '搜索结果已更新，已返回第一页',
   'global.stats': '{sessions} 个会话 · {questions} 个问题 · {paragraphs} 个段落 · {ms}ms',
   'global.indexed': '已索引 {count} 个会话',
   'global.truncated': '仅显示前 {count} 个会话',
@@ -400,6 +401,7 @@ const ctx = {
 
 const opened = []
 let lastSearchBody = null
+const pageOffsets = []
 globalThis.fetch = async (url, init) => {
   const body = init === undefined || init.body === undefined ? {} : JSON.parse(init.body)
   if (String(url).includes('/archived-sessions/storage')) {
@@ -486,6 +488,19 @@ globalThis.fetch = async (url, init) => {
     ],
     stats: { sessions: 1, questions: 1, paragraphs: 1, indexed: 3, truncated: false, tookMs: 7 },
     recent: body.action === 'recent' ? ['侧边栏'] : query === '' ? [] : [query],
+  }
+  if (query === '翻页重排' || query === '旧版末页') {
+    pageOffsets.push(body.offset)
+    value.offset = body.offset
+    value.pageSize = 1
+    value.totalMatches = 2
+    value.nextOffset = body.offset === 0 ? 1 : null
+    if (query === '翻页重排') value.pageOrder = body.offset === 0 ? 'first' : 'changed'
+    else if (pageOffsets.length > 1) {
+      if (body.offset > 0) value.sessions = []
+      value.totalMatches = 1
+      value.nextOffset = null
+    }
   }
   if (query === '仅标题命中' && !body.fields?.includes('session')) {
     value.sessions = []
@@ -795,6 +810,19 @@ if (editing.onCompositionStart) {
   currentField().onChange({ target: { value: '侧边栏' } })
   pageTree = await settle('page', page.Component, pageProps)
 }
+for (const query of ['翻页重排', '旧版末页']) {
+  pageOffsets.length = 0
+  currentField().onChange({ target: { value: query }, nativeEvent: { inputType: 'insertFromPaste' } })
+  const first = await settle('page', page.Component, pageProps)
+  check(query + ': a fresh query does not inherit the restart notice', !flatten(first).includes('搜索结果已更新，已返回第一页'))
+  findAll(first, 'dsh-cg-page-btn')[1].props.onClick()
+  const restored = await settle('page', page.Component, pageProps)
+  check(query + ': a changed page is fetched again from the start', pageOffsets.join() === '0,1,0' &&
+    lastSearchBody.query === query && findNode(restored, 'dsh-cg-session') &&
+    flatten(restored).includes('搜索结果已更新，已返回第一页'), [pageOffsets.join(), ...flatten(restored)].join('|').slice(0, 550))
+}
+currentField().onChange({ target: { value: '侧边栏' }, nativeEvent: { inputType: 'insertFromPaste' } })
+pageTree = await settle('page', page.Component, pageProps)
 const pageText = flatten(pageTree).join('|')
 const pagePlain = pageText.replace(/\|/g, '')
 const findTag = (node, tag) => {
