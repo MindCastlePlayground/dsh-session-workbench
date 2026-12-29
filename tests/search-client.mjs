@@ -299,7 +299,7 @@ const zh = {
   'global.question.empty': '（无提问文本）',
   'global.paragraph.label': '第 {index} 段',
   'global.paragraph.hits': '{count} 处',
-  'global.paragraph.more': '还有 {count} 段未显示',
+  'global.paragraph.more': '还有 {count} 条匹配未显示',
   'global.file.input': '输入',
   'global.file.output': '输出',
   'global.jumpFailed': '未能定位这条原文，请返回搜索结果重试。',
@@ -499,6 +499,14 @@ globalThis.fetch = async (url, init) => {
     ],
     stats: { sessions: 1, questions: 1, paragraphs: 1, indexed: 3, truncated: false, tookMs: 7 },
     recent: body.action === 'recent' ? ['侧边栏'] : query === '' ? [] : [query],
+  }
+  if (query === '限量复核' || query === '仅两段') {
+    const row = value.sessions[0]
+    row.questions[0].paragraphTotal = 12
+    if (query === '限量复核') {
+      row.questions[0].omittedMatches = 2
+      row.omittedHits = 5
+    }
   }
   if (['note:侧边栏', 'title:侧边栏 OR -note:排除', 'note:复核 OR -tag:隐藏', 'in:demo'].includes(query)) {
     const row = value.sessions[0]
@@ -863,6 +871,11 @@ if (editing.onCompositionStart) {
     const tree = await settle('page', page.Component, pageProps)
     return findAllInClass(tree, 'dsh-cg-session')[0]
   }
+  const clipped = flatten(await show('限量复核'))
+  check('hidden rows and their hit counts use different units',
+    clipped.includes('10 处命中') && clipped.includes('还有 2 条匹配未显示'))
+  check('unmatched replies do not create a hidden match badge',
+    !flatten(await show('仅两段')).some(text => String(text).includes('未显示')))
   const note = await show('note:侧边栏')
   check('a note hit does not highlight the same word in a title',
     findNode(note, 'dsh-cg-session-title')?.props.children[0] === '侧边栏宽度调整' &&

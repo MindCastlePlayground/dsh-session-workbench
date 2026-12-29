@@ -1747,6 +1747,7 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
       const tagMatches = meta?.tag?.filter(tag => matchesTextForField(tag, parsed, 'tag', rowOptions))
       const hasMetadataMatch = Boolean(noteMatched || tagMatches?.length)
       const questions = []
+      let omittedHits = 0
       for (const question of (hasTurnScope && !filterOnlyQuery ? entry.questions : [])) {
         if (question.turn < minTurn) continue
         if (!inWindow(question.time, sinceMs, untilMs)) continue
@@ -1761,6 +1762,8 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
           : undefined
         const matchedPart = partTextHit !== undefined ? partTextHit : partFileHit
         const questionMatched = matchedPart !== undefined
+        const omittedTurn = questions.length >= MAX_RESULT_QUESTIONS
+        if (matchSources && omittedTurn && questionMatched) omittedHits++
         /* Input files are display metadata: keep them for every scope, match them only for question/file scope. */
         const questionFiles = []
         for (const part of parts) {
@@ -1791,6 +1794,8 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
           const fileHits = spec.file && isFile ? matchesFiles(paragraph.files, parsed, paragraph.filePaths, fileOptions) : []
           if (!textMatched && fileHits.length === 0) continue
           paragraphCount += 1
+          const hits = (textMatched ? countHits(paragraph.text, words) : 0) + fileHits.length
+          if (matchSources && (omittedTurn || paragraphs.length >= MAX_RESULT_PARAGRAPHS)) omittedHits += hits || 1
           paragraphs.push({
             seq: paragraph.seq,
             index: isText ? paragraphIndex : 0,
@@ -1800,7 +1805,7 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
             ...(isFile && paragraph.edited ? { edited: true } : {}),
             text: isFile ? '' : snippetOf(paragraph.text, words, SNIPPET_CHARS),
             anchor: isFile ? paragraph.files[0] || '' : paragraph.text.slice(0, ANCHOR_CHARS),
-            hits: (textMatched ? countHits(paragraph.text, words) : 0) + fileHits.length,
+            hits,
             matched: true,
             textMatched: !!textMatched,
             outputFiles: paragraph.files,
@@ -1822,6 +1827,8 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
           inputFiles: questionFiles,
           matchedFiles,
           paragraphTotal: paragraphTotal,
+          ...(matchSources && paragraphs.length > MAX_RESULT_PARAGRAPHS
+            ? { omittedMatches: paragraphs.length - MAX_RESULT_PARAGRAPHS } : {}),
           paragraphs: paragraphs.slice(0, MAX_RESULT_PARAGRAPHS),
         })
         questionCount += 1
@@ -1862,6 +1869,7 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
               ...(tagMatches?.length ? { tagMatches } : {}),
             }),
         questionTotal: entry.questions.length,
+        ...(omittedHits ? { omittedHits } : {}),
         paragraphTotal: entry.questions.reduce((sum, question) => sum + question.paragraphs.length, 0),
         questions: questions.slice(0, MAX_RESULT_QUESTIONS),
       })

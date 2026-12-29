@@ -749,6 +749,36 @@ const unknownScope = await post({ action: 'search', query: '侧边栏', scope: '
 check('unrecognized search scope uses all', unknownScope.body.value?.scope === 'all')
 
 
+{
+  const answer = Array.from({ length: 12 }, (_, i) => i % 6 ? '极轴复查' : '观测笔记').join('\n\n')
+  logs.push(makeSession('reply-limits', '星图测试', '/search-limits', [
+    { user: '赤道仪校准', replies: [{ text: answer }] },
+    { user: '附件匹配', replies: [{ text: Array(8).fill('校核项').join('\n\n'), files: ['校核项.md'] }] },
+  ]))
+  logs.push(makeTurnSession('turn-limits', '多轮测试', Array.from({ length: 13 }, (_, i) => ({
+    number: i + 1, users: ['月相轨迹'], replies: ['月相轨迹、月相轨迹'],
+  }))))
+  await post({ action: 'warm' })
+  const first = async (query, matchSources = true, order = 'time') =>
+    (await post({ action: 'search', query, matchSources, order, filters: { turns: 0 } })).body.value.sessions[0].questions[0]
+  for (const [query, shown, omitted] of [['赤道仪校准', 0, 0], ['观测笔记', 2, 0], ['极轴复查', 8, 2]]) {
+    const row = await first(query)
+    check('omitted results count only unseen matches for ' + query, row.paragraphTotal === 12 &&
+      row.paragraphs.length === shown && (row.omittedMatches ?? 0) === omitted)
+  }
+  const mixed = await first('校核项', true, 'relevance')
+  check('file hits also use the row limit', mixed.paragraphTotal === 8 && mixed.paragraphs.length === 8 && mixed.omittedMatches === 1)
+  const old = await first('极轴复查', false)
+  check('requests without Web display details keep the original totals and fields', old.paragraphTotal === 12 &&
+    old.paragraphs.length === 8 && !('omittedMatches' in old))
+  const turns = async matchSources =>
+    (await post({ action: 'search', query: '月相轨迹', matchSources, filters: { turns: 0 } })).body.value.sessions[0]
+  const clipped = await turns(true)
+  check('the thirteenth turn contributes one question and two reply occurrences to the Web header',
+    clipped.questions.length === 12 && clipped.omittedHits === 3)
+  check('omitted hit totals are Web-only', !('omittedHits' in await turns(false)))
+}
+
 for (let index = 0; index < 425; index += 1) {
   const log = makeSession('scale-' + String(index).padStart(3, '0'), 'Other thread', '/search-scale', [
     { user: 'Some question', replies: [{ text: 'archive-wide reply marker' + (index === 424 ? ' unique overflow hit' : '') }] },

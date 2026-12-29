@@ -338,7 +338,7 @@ export function createSearchClient(React) {
     'global.question.empty': '（无输入文本）',
     'global.paragraph.label': '第 {index} 段',
     'global.paragraph.hits': '{count} 处',
-    'global.paragraph.more': '还有 {count} 段未显示',
+    'global.paragraph.more': '还有 {count} 条匹配未显示',
     'global.file.input': '输入',
     'global.file.output': '输出',
     'global.sideFailed': '未能在右侧边栏打开这条侧聊。',
@@ -530,7 +530,7 @@ export function createSearchClient(React) {
     'global.question.empty': '(no input text)',
     'global.paragraph.label': 'Paragraph {index}',
     'global.paragraph.hits': '{count} hits',
-    'global.paragraph.more': '{count} more paragraphs not shown',
+    'global.paragraph.more': '{count} more matching items not shown',
     'global.file.input': 'in',
     'global.file.output': 'out',
     'global.sideFailed': 'Could not open this side chat in the right sidebar.',
@@ -2986,6 +2986,13 @@ export function createSearchClient(React) {
     '@media (max-width:760px){.dsh-cg-storage-wrap{padding:10px 16px 0}.dsh-cg-storage-grid{grid-template-columns:1fr}}',
     '@media (max-width:760px),(max-height:620px){.dsh-cg-page{overflow-y:auto}.dsh-cg-page .dsh-cg-body{flex:1 0 auto;overflow:visible}}',
     '@media (max-width:760px){.dsh-cg-options select{min-height:32px}}',
+    '@media (max-width:760px){',
+    '.dsh-cg-question-row{display:grid;grid-template-columns:auto minmax(0,1fr);row-gap:0}',
+    '.dsh-cg-question-toggle{display:grid;grid-template-columns:minmax(0,1fr) auto;row-gap:2px}',
+    '.dsh-cg-q-tag{overflow:hidden;text-overflow:ellipsis}',
+    '.dsh-cg-q-text{grid-area:2/1/3/-1;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}',
+    '.dsh-cg-question-row>.dsh-cg-hits{grid-column:2;justify-self:start;margin:0 0 4px 5px}',
+    '}',
     '@media (max-width:520px){.dsh-cg-index-actions{width:100%}.dsh-cg-index-input{width:70px}}',
   ].join('')
 
@@ -4962,7 +4969,7 @@ export function createSearchClient(React) {
       const open = expanded.has(openKey)
       const paragraphs = Array.isArray(question.paragraphs) ? question.paragraphs : []
       const inputFiles = Array.isArray(question.inputFiles) ? question.inputFiles : []
-      const hidden = typeof question.paragraphTotal === 'number' ? question.paragraphTotal - paragraphs.length : 0
+      const hidden = question.omittedMatches ?? 0
       const expandable = paragraphs.length > 0
       const traceOnly = question.surface && question.surface !== 'current'
       const label = h('span', { className: 'dsh-cg-q-tag' }, t('global.question.label', { number: question.logicalTurn ?? question.number }),
@@ -5038,7 +5045,7 @@ export function createSearchClient(React) {
       const detailRow = (label, text, highlights) => h('div', { className: 'dsh-cg-detail' },
         h('span', { className: 'dsh-cg-detail-label' }, t(label)),
         h('span', { className: 'dsh-cg-snippet', title: text }, markSegments(segmentsOf(text, highlights))))
-      let hits = Number(titleHit) + Number(Boolean(note)) + tags.length
+      let hits = Number(titleHit) + Number(Boolean(note)) + tags.length + (session.omittedHits ?? 0)
       let snippetCount = 0
       for (const question of questions) {
         if (question.matched) hits += 1
