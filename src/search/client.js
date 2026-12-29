@@ -3566,7 +3566,7 @@ export function createSearchClient(React) {
       },
       onChange(event) {
         if (composing || event.nativeEvent?.isComposing) setDraft(event.target.value)
-        else commit(event.target.value)
+        else commit(event.target.value, event.nativeEvent?.inputType)
       },
     }
     return { field, composing }
@@ -4130,13 +4130,16 @@ export function createSearchClient(React) {
     const inputRef = useRef(null)
     const bodyRef = useRef(null)
     const lastQuery = useRef(query)
-    const debouncedQueryRef = useRef(query)
+    const searchDue = useRef(0)
     const savedFilters = useRef(Boolean(globalMemory.filters))
     const focusFirstResult = useRef(null)
-    const { field, composing } = useSearchField(query, next => {
+    const { field, composing } = useSearchField(query, (next, source) => {
       setQuery(next)
       globalMemory.query = next
       resetPage()
+      if (source !== 'insertFromPaste' && source !== 'insertFromDrop') {
+        searchDue.current = performance.now() + GLOBAL_DEBOUNCE_MS
+      }
     })
     // Stop accepting actions on old rows and page buttons as soon as the search changes.
     const trimmed = query.trim()
@@ -4374,8 +4377,6 @@ export function createSearchClient(React) {
 
     useEffect(() => {
       if (composing || refreshing || indexError) return undefined
-      const queryChanged = debouncedQueryRef.current !== query
-      debouncedQueryRef.current = query
       if (abortRef.current !== null) {
         abortRef.current.abort()
         abortRef.current = null
@@ -4393,7 +4394,8 @@ export function createSearchClient(React) {
       const sameSearch = searchKey === globalMemory.response?.key
       const controller = new AbortController()
       abortRef.current = controller
-      const delay = queryChanged ? GLOBAL_DEBOUNCE_MS : 0
+      // An index refresh must neither flush nor restart the typing delay.
+      const delay = Math.max(0, searchDue.current - performance.now())
       const timer = setTimeout(() => {
         if (controller.signal.aborted || reqId !== requestSeqRef.current) return
         setRequest({ key: searchKey, error: '' })
@@ -4451,6 +4453,7 @@ export function createSearchClient(React) {
     }, [result])
 
     const resetPage = useCallback(() => {
+      searchDue.current = 0
       focusFirstResult.current = null
       revealPage.current = false
       resume.current = null
@@ -4528,6 +4531,7 @@ export function createSearchClient(React) {
         if (input !== null && typeof input.focus === 'function') input.focus()
         return
       }
+      searchDue.current = 0
       setTick((value) => value + 1)
     }, [query, composing, status])
 
@@ -4695,6 +4699,7 @@ export function createSearchClient(React) {
           if (!result && (status === 'pending' || status === 'loading')) {
             event.preventDefault()
             focusFirstResult.current = searchKey
+            if (status === 'pending') submit()
             return
           }
           if (moveRowFocus(bodyRef.current, 1)) {
