@@ -248,6 +248,7 @@ export function createSearchClient(React) {
     'scope.selectAllTip': '勾选全部检索范围',
     'scope.invert': '反选',
     'scope.invertTip': '反转当前检索范围的勾选状态',
+    'scope.none': '未选范围',
     'scope.noneHint': '请至少勾选一个检索范围',
     'global.title': '全局搜索',
     /* The rail is icon-only: this longer label is the tooltip/aria text, so the scope is clear
@@ -317,6 +318,8 @@ export function createSearchClient(React) {
     'global.idle': '输入关键词开始全局检索',
     'global.loading': '检索中…',
     'global.composing': '选字后搜索',
+    'global.indexSettings': '索引设置',
+    'global.defaultFields': '标题、问答等',
     'global.empty': '没有匹配的内容',
     'global.partialEmpty': '已索引的内容中没有匹配项',
     'global.partialBody': '部分会话未能读取或更新，结果可能不完整。',
@@ -442,6 +445,7 @@ export function createSearchClient(React) {
     'scope.selectAllTip': 'Check every searchable scope',
     'scope.invert': 'Invert',
     'scope.invertTip': 'Invert the current scope selection',
+    'scope.none': 'No scope selected',
     'scope.noneHint': 'Select at least one search scope',
     'global.title': 'Global search',
     'global.railLabel': 'Global search · all sessions',
@@ -509,6 +513,8 @@ export function createSearchClient(React) {
     'global.idle': 'Type keywords to search every session',
     'global.loading': 'Searching…',
     'global.composing': 'Search starts when you finish typing',
+    'global.indexSettings': 'Index settings',
+    'global.defaultFields': 'Titles, messages and more',
     'global.empty': 'No matches',
     'global.partialEmpty': 'No matches in indexed content',
     'global.partialBody': 'Some sessions could not be read or updated. Results may be incomplete.',
@@ -1226,7 +1232,7 @@ export function createSearchClient(React) {
   }
 
   function shortDate(value) {
-    return value.length === 10 ? value.slice(5) : value
+    return value.length === 10 && value.startsWith(new Date().getFullYear() + '-') ? value.slice(5) : value
   }
 
   /** Whether two windows are the same, so an unchanged load never re-runs a search. */
@@ -1234,8 +1240,7 @@ export function createSearchClient(React) {
     return a.since === b.since && a.until === b.until && a.turns === b.turns
   }
 
-  /** One-line description of the active window, shown next to both filter panels. */
-  function filtersSummary(t, filters) {
+  function filterPeriods(t, filters) {
     const parts = []
     if (filters.since !== '' || filters.until !== '') {
       parts.push(
@@ -1246,7 +1251,7 @@ export function createSearchClient(React) {
       )
     }
     if (filters.turns > 0) parts.push(t('filters.summary.turns', { count: filters.turns }))
-    return parts.length === 0 ? t('filters.summary.all') : parts.join(' · ')
+    return parts.length === 0 ? [t('filters.summary.all')] : parts
   }
 
   // #endregion
@@ -3010,6 +3015,25 @@ export function createSearchClient(React) {
     '.dsh-cg-question-row>.dsh-cg-hits{grid-column:2;justify-self:start;margin:0 0 4px 5px}',
     '}',
     '@media (max-width:520px){.dsh-cg-index-actions{width:100%}.dsh-cg-index-input{width:70px}}',
+    '.dsh-cg-compact{display:none}',
+    '@media (max-width:760px){',
+    '.dsh-cg-head{align-items:center;gap:10px;padding-top:12px}',
+    '.dsh-cg-head .dsh-cg-sub,.dsh-cg-toast,.dsh-cg-body .dsh-cg-legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;padding:0;margin:0;border:0}',
+    '.dsh-cg-storage-wrap[data-folded="true"],.dsh-cg-bar[data-folded="true"]>:is(.dsh-cg-scopes,.dsh-filters){display:none}',
+    '.dsh-cg-compact{display:flex;align-items:center;gap:6px}',
+    'button.dsh-cg-compact{color:inherit;background:transparent;min-height:44px;font:inherit;font-size:13px;border:0;padding:4px 2px;border-radius:6px;text-align:start;cursor:pointer}',
+    'button.dsh-cg-compact:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4f6ef7);outline-offset:2px}',
+    'button.dsh-cg-compact:active,button.dsh-cg-compact:hover{background:var(--dsw-alias-interactive-bg-hover)}',
+    '.dsh-cg-compact-label{flex:none;font-weight:500}',
+    '.dsh-cg-period{display:inline-block;max-width:100%;vertical-align:bottom}',
+    '.dsh-cg-compact-summary{flex:1;min-width:0;line-height:1.5;text-align:end;color:var(--dsw-alias-label-secondary);font-size:12px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}',
+    '.dsh-cg-bar[data-folded="true"]+.dsh-cg-body .dsh-cg-active-window{display:none}',
+    '.dsh-cg-bar[data-folded="true"]{padding-bottom:4px;gap:6px}',
+    '.dsh-cg-body .dsh-cg-stats{padding-top:6px}',
+    '.dsh-cg-body .dsh-cg-stats-actions{width:auto;margin-left:auto}',
+    '.dsh-cg-compact.dsh-cg-index-msg{margin:4px 16px 0;padding:6px 10px;border-radius:6px;overflow-wrap:anywhere}',
+    '.dsh-cg-bar[data-folded="true"]>.dsh-cg-options:not(:has(.dsh-cg-scope-warn)),.dsh-cg-bar[data-folded="true"]>.dsh-cg-options>:not(.dsh-cg-scope-warn){display:none}',
+    '}',
   ].join('')
 
 
@@ -3550,7 +3574,7 @@ export function createSearchClient(React) {
     )
   }
 
-  /** The page's always-visible bar. */
+  /** Date and turn controls on the global page. */
   function filterBarWide(t, value, onChange) {
     return h(
       'div',
@@ -4136,6 +4160,8 @@ export function createSearchClient(React) {
     const [storageStats, setStorageStats] = useState(null)
     const [storageLoading, setStorageLoading] = useState(false)
     const [storageOpen, setStorageOpen] = useState(() => globalMemory.storageOpen ?? false)
+    const [indexOpen, setIndexOpen] = useState(() => globalMemory.indexOpen ?? false)
+    const [filtersOpen, setFiltersOpen] = useState(() => globalMemory.filtersOpen ?? false)
     const [offset, setOffset] = useState(() => (typeof globalMemory.offset === 'number' && globalMemory.offset > 0 ? globalMemory.offset : 0))
     const [response, setResponse] = useState(() => globalMemory.response)
     const [request, setRequest] = useState(null)
@@ -4213,8 +4239,8 @@ export function createSearchClient(React) {
     const status = composing ? 'composing' : !searchKey ? 'idle' : waitingForOutput ? 'loading'
       : error ? 'error' : request?.key === searchKey ? 'loading' : result ? 'ready' : 'pending'
     useLayoutEffect(() => {
-      Object.assign(globalMemory, { expanded, syntaxOpen, storageOpen, filters, includeDeleted })
-    }, [expanded, syntaxOpen, storageOpen, filters, includeDeleted])
+      Object.assign(globalMemory, { expanded, syntaxOpen, storageOpen, filters, includeDeleted, indexOpen, filtersOpen })
+    }, [expanded, syntaxOpen, storageOpen, filters, includeDeleted, indexOpen, filtersOpen])
     useLayoutEffect(() => {
       const body = bodyRef.current
       const page = pageRef.current
@@ -5371,6 +5397,7 @@ export function createSearchClient(React) {
       type: 'button', className: showOutputState && !widerScope ? 'dsh-cg-submit dsh-cg-recover' : 'dsh-cg-link',
       'aria-controls': capInputId + '-output', disabled: indexBusy || indexStatus === null,
       onClick: () => {
+        setIndexOpen(true)
         requestAnimationFrame(() => {
           outputToggleRef.current?.focus({ preventScroll: true })
           outputToggleRef.current?.scrollIntoView({ block: 'nearest' })
@@ -5464,6 +5491,17 @@ export function createSearchClient(React) {
       ? Math.min(100, Math.round((indexBytes / indexStatus.maxBytes) * 100))
       : null
     const topWorkspaces = storageStats && Array.isArray(storageStats.workspaces) ? storageStats.workspaces.slice(0, 5) : []
+    const selectedFields = scopeFields.join() === DEFAULT_GLOBAL_FIELD_IDS.join()
+      ? t('global.defaultFields')
+      : GLOBAL_SCOPE_FIELDS.filter(option => scopeFields.includes(option.id)).map(option => t(option.label)).join(' · ')
+    const periods = filterPeriods(t, {
+      ...filters, since: parsedInput.since || filters.since, until: parsedInput.until || filters.until,
+    })
+    const optionSummary = [
+      supportsSurfaces && surface !== 'all' && t('global.' + surface),
+      order !== 'time' && t('global.' + order),
+      includeDeleted && t('global.includeDeleted'),
+    ].filter(Boolean)
     const syntaxExamples = [
       { code: '"exact phrase"', desc: '精确短语' },
       { code: '发布 AND 回滚', desc: '同时包含' },
@@ -5501,10 +5539,25 @@ export function createSearchClient(React) {
           h('h1', { className: 'dsh-cg-title' }, t('global.title')),
           h('p', { className: 'dsh-cg-sub' }, t('global.subtitle')),
         ),
+        h('button', {
+          type: 'button', className: 'dsh-cg-compact dsh-cg-index-toggle',
+          'aria-expanded': indexOpen, 'aria-controls': capInputId + '-settings',
+          'aria-label': t('global.indexSettings') + ' · ' + t(indexLabel),
+          onClick: () => setIndexOpen(open => !open),
+        },
+        h('span', { className: 'dsh-cg-index-dot dsh-cg-index-dot--' + indexDot, 'aria-hidden': 'true' }),
+        t(indexLabel),
+        h(IconCaret, { className: 'dsh-cg-caret', open: indexOpen })),
       ),
+      !indexOpen && (capError || capNotice)
+        ? h('div', {
+            className: 'dsh-cg-compact dsh-cg-index-msg dsh-cg-index-msg--' + (capError ? 'err' : 'ok'),
+            role: capError ? 'alert' : 'status',
+          }, capError || capNotice)
+        : null,
       h(
         'section',
-        { className: 'dsh-cg-storage-wrap', 'aria-label': t('spacePanelTitle') },
+        { className: 'dsh-cg-storage-wrap', id: capInputId + '-settings', 'data-folded': !indexOpen, 'aria-label': t('spacePanelTitle') },
         h(
           'div',
           { className: 'dsh-cg-storage-bar' },
@@ -5694,7 +5747,7 @@ export function createSearchClient(React) {
       ),
       h(
         'div',
-        { className: 'dsh-cg-bar' },
+        { className: 'dsh-cg-bar', 'data-folded': !filtersOpen },
         h(
           'div',
           { className: 'dsh-cg-row' },
@@ -5783,6 +5836,16 @@ export function createSearchClient(React) {
               ),
             )
           : null,
+        h('button', {
+          type: 'button', className: 'dsh-cg-compact dsh-cg-filter-toggle',
+          'aria-expanded': filtersOpen, onClick: () => setFiltersOpen(open => !open),
+        },
+        h('span', { className: 'dsh-cg-compact-label' }, t('filters.label')),
+        h('span', { className: 'dsh-cg-compact-summary' }, selectedFields || t('scope.none'),
+          periods.map(part => h('span', { key: part, className: 'dsh-cg-period' }, ' · ' + part)),
+          h('span', { className: 'dsh-cg-summary-options' },
+            optionSummary.map(part => h('span', { key: part, className: 'dsh-cg-period' }, ' · ' + part)))),
+        h(IconCaret, { className: 'dsh-cg-caret', open: filtersOpen })),
         h(
           'div',
           { className: 'dsh-cg-scopes', role: 'group', 'aria-label': t('global.scope.label') },
@@ -5886,7 +5949,7 @@ export function createSearchClient(React) {
                 ? h('span', { className: 'dsh-cg-stats-text' }, `build ${stats.buildMs || 0}ms · match ${stats.matchMs || 0}ms · jump ${jumpTiming.lastMs}ms`)
                 : null,
               h('span', { className: 'dsh-cg-stats-text' }, t('global.scopeHint.' + (!parsedInput.empty && !parsedInput.clauses.length ? 'filterOnly' : scope))),
-              h('span', { className: 'dsh-cg-stats-text' }, filtersSummary(t, filters)),
+              h('span', { className: 'dsh-cg-stats-text dsh-cg-active-window' }, periods.join(' · ')),
               status === 'loading' && !refreshing
                 ? h('span', { className: 'dsh-cg-pulse' }, spinner('sm'), t('global.loading'))
                 : null,
