@@ -265,8 +265,9 @@ export function createSearchClient(React) {
     'global.fieldTip.summary': '搜索压缩检查点的正文，可用 summary: 指定',
     'global.fieldTip.output': '搜索工具返回的文本，可用 output: 指定',
     'global.outputIndex': '索引工具输出',
-    'global.outputTip': '在本机保存工具返回的文本，可能包含敏感信息并增加磁盘占用',
-    'global.outputOff': '要搜索工具输出，请先在上方开启「索引工具输出」。',
+    'global.outputTip': '开启后会在本机保存工具返回的文本，可能包含敏感信息并增加磁盘占用。',
+    'global.outputOff': '工具输出未纳入索引',
+    'global.outputSettings': '查看索引设置',
     'global.surface': '消息范围',
     'global.all': '全部记录',
     'global.current': '当前上下文',
@@ -452,8 +453,9 @@ export function createSearchClient(React) {
     'global.fieldTip.summary': 'Search compaction checkpoints with summary:',
     'global.fieldTip.output': 'Search tool response text with output:',
     'global.outputIndex': 'Index tool output',
-    'global.outputTip': 'Store tool response text locally. It may contain sensitive information and increase disk usage.',
-    'global.outputOff': 'Enable “Index tool output” above to search tool responses.',
+    'global.outputTip': 'Indexing saves tool responses locally. They may contain sensitive information and use more disk space.',
+    'global.outputOff': 'Tool output is not indexed',
+    'global.outputSettings': 'View index settings',
     'global.surface': 'Message scope',
     'global.all': 'All records',
     'global.current': 'Current context',
@@ -2891,8 +2893,8 @@ export function createSearchClient(React) {
     '.dsh-cg-icon-wrap{position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}',
     '.dsh-cg-index-marker{position:absolute;top:-1px;right:-1px;width:6px;height:6px;border-radius:999px;background:var(--dsh-cg-accent,#0284c7);box-shadow:0 0 0 1.5px var(--dsh-cg-surface,#fff);animation:dsh-cg-idx-pulse 1.5s ease-in-out infinite}',
     '.dsh-cg-storage-wrap{flex:none;width:100%;max-width:1080px;margin:0 auto;padding:12px 32px 0;box-sizing:border-box}',
-    '.dsh-cg-storage-bar{display:flex;flex-wrap:nowrap;align-items:center;justify-content:space-between;gap:8px 14px;min-height:44px;padding:8px 12px;box-sizing:border-box;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);background:color-mix(in srgb,currentColor 3.5%,transparent);font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums}',
-    '.dsh-cg-storage-summary{display:flex;flex-wrap:nowrap;align-items:center;gap:6px 10px;flex:1;min-width:0;overflow:hidden}',
+    '.dsh-cg-storage-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;min-height:44px;padding:8px 12px;box-sizing:border-box;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);background:color-mix(in srgb,currentColor 3.5%,transparent);font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums}',
+    '.dsh-cg-storage-summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;flex:1 1 400px;min-width:0}',
     '.dsh-cg-storage-chip{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}',
     '.dsh-cg-storage-sep{opacity:.3;user-select:none}',
     '.dsh-cg-storage-panel{margin-top:8px;padding:12px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 13%,transparent);background:var(--dsw-alias-bg-layer-1,color-mix(in srgb,currentColor 3%,transparent));font-size:12px;font-variant-numeric:tabular-nums}',
@@ -2917,7 +2919,7 @@ export function createSearchClient(React) {
     '.dsh-cg-index-dot--full,.dsh-cg-index-dot--warn{background:#d97706}.dsh-cg-index-dot--ready{background:#16a34a}.dsh-cg-index-dot--err{background:#dc2626}',
     '.dsh-cg-index-stat{font-weight:500;letter-spacing:-0.01em}',
     '.dsh-cg-index-size{opacity:.78;font-weight:400}',
-    '.dsh-cg-index-msg{font-size:11px;padding:1px 6px;border-radius:999px}',
+    '.dsh-cg-index-msg{box-sizing:border-box;max-width:100%;overflow-wrap:anywhere;font-size:11px;padding:1px 6px;border-radius:6px}',
     '.dsh-cg-index-msg--err{color:#dc2626;background:color-mix(in srgb,#dc2626 10%,transparent)}',
     '.dsh-cg-index-msg--ok{color:#15803d;background:color-mix(in srgb,#16a34a 11%,transparent)}',
     '.dsh-cg-index-actions{display:flex;flex-wrap:wrap;max-width:100%;align-items:center;gap:6px;flex:none}',
@@ -2967,10 +2969,13 @@ export function createSearchClient(React) {
     '.dsh-cg-stage-fill--tools{background:#7c3aed}',
     '.dsh-cg-tools-toggle{box-sizing:border-box;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px;border-radius:var(--dsw-radius-sm,8px);border:1px solid color-mix(in srgb,currentColor 16%,transparent);font-size:11.5px;cursor:pointer;user-select:none;white-space:nowrap}',
     '.dsh-cg-tools-toggle input{margin:0;width:13px;height:13px;accent-color:var(--dsh-cg-accent,#0284c7);cursor:pointer}',
+    '.dsh-cg-tools-toggle:focus-within{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary));outline-offset:2px}',
+    '.dsh-cg-scope-warn .dsh-cg-link{color:var(--dsw-alias-brand-primary);text-decoration:underline;text-underline-offset:3px}',
     '@keyframes dsh-cg-idx-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.85)}}',
     '@media (prefers-reduced-motion:reduce){.dsh-cg-index-marker,.dsh-cg-index-dot,.dsh-cg-storage-wrap *{animation:none!important;transition:none!important}}',
-    '@media (max-width:760px){.dsh-cg-storage-wrap{padding:10px 16px 0}.dsh-cg-storage-bar{flex-wrap:wrap}.dsh-cg-storage-summary{flex-wrap:wrap;overflow:visible}.dsh-cg-index-actions{flex-wrap:wrap}.dsh-cg-storage-grid{grid-template-columns:1fr}}',
-    '@media (max-width:760px){.dsh-cg-page{overflow-y:auto}.dsh-cg-page .dsh-cg-body{flex:1 0 auto;overflow:visible}.dsh-cg-options select{min-height:32px}}',
+    '@media (max-width:760px){.dsh-cg-storage-wrap{padding:10px 16px 0}.dsh-cg-storage-grid{grid-template-columns:1fr}}',
+    '@media (max-width:760px),(max-height:620px){.dsh-cg-page{overflow-y:auto}.dsh-cg-page .dsh-cg-body{flex:1 0 auto;overflow:visible}}',
+    '@media (max-width:760px){.dsh-cg-options select{min-height:32px}}',
     '@media (max-width:520px){.dsh-cg-index-actions{width:100%}.dsh-cg-index-input{width:70px}}',
   ].join('')
 
@@ -4089,6 +4094,7 @@ export function createSearchClient(React) {
     const sessionIndex = useSessions((snapshot) => snapshot.byId)
 
     const [query, setQuery] = useState(() => globalMemory.query)
+    const parsedInput = useMemo(() => parseSearchQuery(query), [query])
     const [scopeFields, setScopeFields] = useState(() => (Array.isArray(globalMemory.fields) ? globalMemory.fields.slice() : DEFAULT_GLOBAL_FIELD_IDS.slice()))
     const [surface, setSurface] = useState(globalMemory.surface)
     const [supportsSurfaces, setSupportsSurfaces] = useState(true)
@@ -4115,15 +4121,17 @@ export function createSearchClient(React) {
     const [capNotice, setCapNotice] = useState('')
     const [capError, setCapError] = useState('')
     const [savingCap, setSavingCap] = useState(false)
-    const [savingTools, setSavingTools] = useState(false)
+    const [savingOption, setSavingOption] = useState(null)
     const [toolsEnabled, setToolsEnabled] = useState(false)
     const [outputsEnabled, setOutputsEnabled] = useState(false)
     const [stages, setStages] = useState(null)
     const [startingUpdate, setStartingUpdate] = useState(false)
+    const indexBusy = savingCap || savingOption !== null || startingUpdate
     const [pollSeq, setPollSeq] = useState(0)
     const capDirtyRef = useRef(false)
     const actionAbortRef = useRef(null)
     const storageAbortRef = useRef(null)
+    const outputToggleRef = useRef(null)
     const noticeTimerRef = useRef(null)
     const capInputId = useMemo(() => 'dsh-search-capacity-' + ++capacityInputSequence, [])
     const [includeDeleted, setIncludeDeleted] = useState(() => globalMemory.includeDeleted ?? false)
@@ -4161,11 +4169,16 @@ export function createSearchClient(React) {
     })
     // Stop accepting actions on old rows and page buttons as soon as the search changes.
     const trimmed = query.trim()
+    const outputSelected = scopeFields.includes('output')
+    const usesOutput = term => term.field === 'output' || (!term.field && outputSelected)
+    const searchesOutput = parsedInput.clauses.some(clause =>
+      clause.positives.some(usesOutput) || clause.negatives.some(usesOutput))
+    const waitingForOutput = searchesOutput && savingOption?.output === true
     const searchKey = !trimmed || !scopeFields.length ? null
-      : JSON.stringify([trimmed, scopeFields, filters, includeDeleted, offset, surface, order])
-    const result = !composing && response?.key === searchKey ? response.value : null
-    const error = request?.key === searchKey ? request.error : ''
-    const status = composing ? 'composing' : !searchKey ? 'idle'
+      : JSON.stringify([trimmed, scopeFields, filters, includeDeleted, offset, surface, order, searchesOutput && outputsEnabled])
+    const result = !composing && !waitingForOutput && response?.key === searchKey ? response.value : null
+    const error = !waitingForOutput && request?.key === searchKey ? request.error : ''
+    const status = composing ? 'composing' : !searchKey ? 'idle' : waitingForOutput ? 'loading'
       : error ? 'error' : request?.key === searchKey ? 'loading' : result ? 'ready' : 'pending'
     useLayoutEffect(() => {
       Object.assign(globalMemory, { expanded, syntaxOpen, storageOpen, filters, includeDeleted })
@@ -4283,6 +4296,7 @@ export function createSearchClient(React) {
     }
     function handleSaveCapacity(event) {
       event.preventDefault()
+      if (indexBusy) return
       const parsed = parseMibInput(capInput)
       if (!parsed.ok) { setCapNotice(''); setCapError(t('indexMinErr')); return }
       const c = startActionController()
@@ -4319,20 +4333,19 @@ export function createSearchClient(React) {
       const setEnabled = output ? setOutputsEnabled : setToolsEnabled
       const nextEnabled = event.target.checked === true
       const c = startActionController()
-      setSavingTools(true)
-      setEnabled(nextEnabled)
+      setSavingOption({ output, enabled: nextEnabled })
       setCapError('')
       saveIndexOptions(output ? 'includeOutputs' : 'includeTools', nextEnabled, c.signal).then(
         (st) => {
           if (c.signal.aborted) return
-          setSavingTools(false)
+          setSavingOption(null)
+          setEnabled(nextEnabled)
           const info = applyIndexStatus(st, false)
           if (info.next && info.next.active === true) setPollSeq((n) => n + 1)
         },
         (err) => {
           if (!c.signal.aborted) {
-            setSavingTools(false)
-            setEnabled(!nextEnabled)
+            setSavingOption(null)
             setCapError(String(err.message ?? err))
           }
         },
@@ -4400,7 +4413,7 @@ export function createSearchClient(React) {
     }, [activityKey, offset, query])
 
     useEffect(() => {
-      if (composing || refreshing || indexError) return undefined
+      if (composing || refreshing || indexError || waitingForOutput) return undefined
       if (abortRef.current !== null) {
         abortRef.current.abort()
         abortRef.current = null
@@ -4460,7 +4473,7 @@ export function createSearchClient(React) {
             globalMemory.response = { key: searchKey, value }
             setResponse(globalMemory.response)
             setRequest(null)
-            if (!sameSearch) setExpanded(defaultOpen(value))
+            if (!sameSearch || !last?.sessions?.length) setExpanded(defaultOpen(value))
             globalMemory.offset = offset
           },
           (failure) => {
@@ -4477,7 +4490,7 @@ export function createSearchClient(React) {
         clearTimeout(timer)
         controller.abort()
       }
-    }, [query, scope, scopeFields, tick, filters, offset, refreshing, indexError, includeDeleted, surface, order, outputsEnabled, composing, searchKey])
+    }, [query, scope, scopeFields, tick, filters, offset, refreshing, indexError, includeDeleted, surface, order, waitingForOutput, composing, searchKey])
 
     /* Highlight the words the RESULTS matched, not what is being typed right now: typing must
        not rebuild the whole tree while the next request is in flight. */
@@ -4537,7 +4550,7 @@ export function createSearchClient(React) {
     function recoverScope() {
       // Explicit qualifiers select their own fields. Widening the default set
       // can only help a search that also contains unqualified words.
-      if (scopeFields.length && !parseSearchQuery(trimmed).clauses.some(clause =>
+      if (scopeFields.length && !parsedInput.clauses.some(clause =>
         clause.positives.some(term => !term.field))) return null
       const missing = DEFAULT_GLOBAL_FIELD_IDS.filter(id =>
         !scopeFields.includes(id) && (id !== 'session' || surface === 'all'))
@@ -5302,6 +5315,23 @@ export function createSearchClient(React) {
         )
       : null
 
+    const outputOff = !waitingForOutput && !outputsEnabled && (searchesOutput || (!trimmed && outputSelected))
+    const outputRequired = outputOff && parsedInput.clauses.length > 0 && parsedInput.clauses.every(clause =>
+      clause.positives.some(term => term.field === 'output' ||
+        (!term.field && scopeFields.length === 1 && scopeFields[0] === 'output')))
+    const showOutputState = outputRequired && result && !sessions.length && !coverage?.unreadable && !coverage?.limited
+    const widerScope = showOutputState ? recoverScope() : null
+    const outputSettings = outputOff && h('button', {
+      type: 'button', className: showOutputState && !widerScope ? 'dsh-cg-submit dsh-cg-recover' : 'dsh-cg-link',
+      'aria-controls': capInputId + '-output', disabled: indexBusy || indexStatus === null,
+      onClick: () => {
+        requestAnimationFrame(() => {
+          outputToggleRef.current?.focus({ preventScroll: true })
+          outputToggleRef.current?.scrollIntoView({ block: 'nearest' })
+        })
+      },
+    }, t('global.outputSettings'))
+
     let body
     if (composing) {
       body = h('div', { className: 'dsh-cg-state', role: 'status' }, t('global.composing'))
@@ -5337,9 +5367,15 @@ export function createSearchClient(React) {
       body = h(
         'div',
         { className: 'dsh-cg-state', role: 'status', 'aria-live': 'polite' },
-        h('div', { className: 'dsh-cg-state dsh-cg-state--row' }, spinner(), h('span', null, t('global.loading'))),
+        h('div', { className: 'dsh-cg-state dsh-cg-state--row' }, spinner(), h('span', null, t(waitingForOutput ? 'indexSaving' : 'global.loading'))),
         buildBar,
       )
+    } else if (showOutputState) {
+      body = h('div', { className: 'dsh-cg-state', role: 'status' },
+        h('strong', null, t('global.outputOff')),
+        h('span', null, t('global.outputTip')),
+        widerScope,
+        outputSettings)
     } else if (sessions.length === 0 && (coverage?.unreadable > 0 || coverage?.limited > 0)) {
       const canRetry = coverage.unreadable > 0 && !isIndexFull(indexStatus)
       body = h('div', { className: 'dsh-cg-state', role: 'status' },
@@ -5347,7 +5383,7 @@ export function createSearchClient(React) {
         h('span', null, t(coverage.unreadable > 0 ? 'global.partialBody' : 'global.limitedBody')),
         canRetry ? h('button', {
           type: 'button', className: 'dsh-cg-submit dsh-cg-recover',
-          disabled: building || startingUpdate || savingCap || savingTools || indexStatus === null,
+          disabled: building || indexBusy || indexStatus === null,
           onClick: handleManualUpdate,
         }, t(building || startingUpdate ? 'indexUpdating' : 'global.partialRetry')) : null)
     } else if (sessions.length === 0) {
@@ -5464,15 +5500,18 @@ export function createSearchClient(React) {
               { className: 'dsh-cg-tools-toggle', title: t('indexToolsToggleTip') },
               h('input', {
                 type: 'checkbox',
-                checked: toolsEnabled,
-                disabled: savingTools || indexStatus === null,
+                checked: savingOption?.output === false ? savingOption.enabled : toolsEnabled,
+                disabled: indexBusy || indexStatus === null,
                 onChange: handleToggleTools,
               }),
               h('span', null, t('indexToolsToggle')),
             ),
             h('label', { className: 'dsh-cg-tools-toggle', title: t('global.outputTip') },
               h('input', {
-                type: 'checkbox', checked: outputsEnabled, disabled: savingTools || indexStatus === null,
+                type: 'checkbox', id: capInputId + '-output', ref: outputToggleRef,
+                checked: savingOption?.output === true ? savingOption.enabled : outputsEnabled,
+                disabled: indexBusy || indexStatus === null,
+                'aria-description': t('global.outputTip'),
                 onChange: event => handleToggleTools(event, true),
               }),
               h('span', null, t('global.outputIndex')),
@@ -5492,7 +5531,7 @@ export function createSearchClient(React) {
               {
                 type: 'button',
                 className: 'dsh-cg-index-btn dsh-cg-index-btn--primary',
-                disabled: building || startingUpdate || savingCap || indexStatus === null,
+                disabled: building || indexBusy || indexStatus === null,
                 onClick: () => { handleManualUpdate(); refreshStorageStats() },
               },
               t('indexUpdate'),
@@ -5544,12 +5583,12 @@ export function createSearchClient(React) {
                       h('input', {
                         id: capInputId, className: 'dsh-cg-index-input', type: 'number', inputMode: 'numeric', min: 1, step: 'any',
                         value: capInput, placeholder: t('indexBlankHint'), title: t('indexBlankHint'),
-                        'aria-label': t('indexLimitAria'), disabled: savingCap || building || startingUpdate,
+                        'aria-label': t('indexLimitAria'), disabled: indexBusy || building,
                         onChange: (e) => { capDirtyRef.current = true; setCapError(''); setCapNotice(''); setCapInput(e.target.value) },
                       }),
                       h('span', { className: 'dsh-cg-index-unit', 'aria-hidden': 'true' }, 'MiB'),
                     ),
-                    h('button', { type: 'submit', className: 'dsh-cg-index-btn', disabled: building || startingUpdate || savingCap || indexStatus === null }, t(savingCap ? 'indexSaving' : 'indexSave')),
+                    h('button', { type: 'submit', className: 'dsh-cg-index-btn', disabled: building || indexBusy || indexStatus === null }, t(savingCap ? 'indexSaving' : 'indexSave')),
                   ),
                 ),
                 h(
@@ -5762,8 +5801,9 @@ export function createSearchClient(React) {
               saveFilters({ ...filters, includeDeleted: event.target.checked })
             } }),
             ' ', t('global.includeDeleted')),
-          !outputsEnabled && (scopeFields.includes('output') || result?.coverage?.outputDisabled)
-            ? h('span', { className: 'dsh-cg-scope-warn', role: 'status' }, t('global.outputOff')) : null,
+          outputOff && !showOutputState
+            ? h('span', { className: 'dsh-cg-scope-warn', role: 'status' }, t('global.outputOff'), outputSettings)
+            : null,
         ),
       ),
       h(

@@ -263,6 +263,8 @@ const zh = {
   'global.error': '检索失败',
   'global.retry': '重试',
   'global.pageRestarted': '搜索结果已更新，已返回第一页',
+  'global.outputOff': '工具输出未纳入索引',
+  'global.outputSettings': '查看索引设置',
   'global.stats': '{sessions} 个会话 · {questions} 个问题 · {paragraphs} 个段落 · {ms}ms',
   'global.indexed': '已索引 {count} 个会话',
   'global.truncated': '仅显示前 {count} 个会话',
@@ -402,6 +404,8 @@ const ctx = {
 const opened = []
 let lastSearchBody = null
 const pageOffsets = []
+let rejectOutputChange
+let outputQueries = 0
 globalThis.fetch = async (url, init) => {
   const body = init === undefined || init.body === undefined ? {} : JSON.parse(init.body)
   if (String(url).includes('/archived-sessions/storage')) {
@@ -419,6 +423,13 @@ globalThis.fetch = async (url, init) => {
     }
   }
   if (body.action === 'search') lastSearchBody = body
+  if (body.action === 'options' && body.includeOutputs) {
+    return new Promise(resolve => {
+      rejectOutputChange = () => resolve({
+        ok: true, status: 200, json: async () => ({ ok: false, error: { message: '本次设置未保存' } }),
+      })
+    })
+  }
   if (['status', 'start', 'activity'].includes(body.action)) {
     return {
       ok: true,
@@ -501,6 +512,12 @@ globalThis.fetch = async (url, init) => {
       value.totalMatches = 1
       value.nextOffset = null
     }
+  }
+  if (query === 'output:观测') {
+    outputQueries++
+    value.sessions = []
+    value.stats.sessions = 0
+    value.coverage = { indexed: 3, total: 3, outputDisabled: true }
   }
   if (query === '仅标题命中' && !body.fields?.includes('session')) {
     value.sessions = []
@@ -809,6 +826,23 @@ if (editing.onCompositionStart) {
   check('recovering keeps the current query', currentField().value === '仅标题命中')
   currentField().onChange({ target: { value: '侧边栏' } })
   pageTree = await settle('page', page.Component, pageProps)
+}
+{
+  currentField().onChange({ target: { value: 'output:观测' }, nativeEvent: { inputType: 'insertFromPaste' } })
+  const disabled = await settle('page', page.Component, pageProps)
+  const text = flatten(disabled)
+  check('disabled tool output offers settings without changing them', !text.includes('没有匹配的内容') &&
+    text.includes('工具输出未纳入索引') && text.includes('查看索引设置') && !rejectOutputChange)
+  const toggle = () => findAll(renderSearch(), 'dsh-cg-tools-toggle')[1].props.children[0].props
+  const count = outputQueries
+  toggle().onChange({ target: { checked: true } })
+  const waiting = await settle('page', page.Component, pageProps)
+  check('search waits for the tool output setting to take effect',
+    toggle().disabled && !findNode(waiting, 'dsh-cg-stats') && outputQueries === count)
+  rejectOutputChange()
+  const failed = await settle('page', page.Component, pageProps)
+  check('a failed save restores the previous option', !toggle().checked && !toggle().disabled &&
+    flatten(failed).includes('本次设置未保存') && currentField().value === 'output:观测')
 }
 for (const query of ['翻页重排', '旧版末页']) {
   pageOffsets.length = 0
