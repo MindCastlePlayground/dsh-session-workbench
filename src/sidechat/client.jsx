@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { requestSidechat as request } from './navigation.js'
+import { getHiddenSides, getSideUsage, subscribeSideUsage } from './visibility.js'
+import { activeSidechatId, openSidechat, requestSidechat as request } from './navigation.js'
 
 const style = `
 .dswb-side-btn{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 6px;border:0;border-radius:8px;background:none;font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}
@@ -97,6 +98,11 @@ function SideTools({ ctx, sessionId, parentId }) {
     if (sidebar?.isFullscreen?.()) sidebar.exitFullscreen()
     dialog.current.close()
   })
+  const branch = () => run(async () => {
+    const child = await forkInPane(ctx, sessionId)
+    dialog.current?.close()
+    showChild(ctx, child)
+  })
   const fork = () => run(async () => {
     const id = await sessions.fork({ sessionId })
     dialog.current.close()
@@ -142,6 +148,7 @@ function SideTools({ ctx, sessionId, parentId }) {
       </div>
       {error && <p role="alert">{error}</p>}
       <footer>
+        <button type="button" disabled={busy || !items.length || !canQuote} onClick={branch}>分叉为侧聊</button>
         <button type="button" disabled={busy || !items.length || sessions.list.getSnapshot().byId[sessionId]?.running} title="复制到最近已完成的轮次，保留原侧聊" onClick={fork}>另存为独立会话</button>
         <button type="button" className="dswb-side-primary" disabled={busy || !canQuote || !selected.size} onClick={quote}>引用到主对话{selected.size ? ' (' + selected.size + ')' : ''}</button>
       </footer>
@@ -149,7 +156,101 @@ function SideTools({ ctx, sessionId, parentId }) {
   </>
 }
 
+async function forkInPane(ctx, sessionId, atSeq) {
+  const child = await request(sessionId, { action: 'fork', atSeq })
+  const list = ctx.get('sessions').list
+  if (!list.getSnapshot().byId[child.id]) {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        off()
+        reject(new Error('已创建侧聊，但未收到会话列表更新'))
+      }, 10000)
+      const check = () => {
+        if (list.getSnapshot().byId[child.id]) { clearTimeout(timer); off(); resolve() }
+      }
+      const off = list.subscribe(check)
+      check()
+    })
+  }
+  return child
+}
+
+function showChild(ctx, child) {
+  if (!openSidechat(ctx, child.id, { origin: 'side', parentSession: child.parentSession }, { reuseMounted: true })) {
+    throw new Error('无法在来源会话中打开侧聊')
+  }
+}
+
+// DSH's turn-tail action calls forkSession followed by openSession(child).
+// Consume only that freshly created side id. Explicit independent saves use sessions.fork.
+export function installSideFork(ctx) {
+  const ui = ctx.get('uiWorkspace')
+  if (!ui?.forkSession || !ui.openSession || !Object.isExtensible(ui)) return
+  const fork = ui.forkSession, open = ui.openSession
+  const previousFork = Object.getOwnPropertyDescriptor(ui, 'forkSession')
+  const previousOpen = Object.getOwnPropertyDescriptor(ui, 'openSession')
+  if ([previousFork, previousOpen].some(descriptor => descriptor && !descriptor.configurable)) return
+  const children = new Map()
+  const report = error => {
+    window.dispatchEvent(new CustomEvent('dswb:side-fork-failed', { detail: error.message || '无法创建侧聊分支' }))
+    throw error
+  }
+  const forkSession = async function (sid, onCreated, options) {
+    if (ctx.get('sessions').list.getSnapshot().byId[sid]?.origin !== 'side') return fork.apply(this, arguments)
+    const child = await forkInPane(ctx, sid, options?.atSeq).catch(report)
+    children.set(child.id, child)
+    setTimeout(() => children.delete(child.id), 1000)
+    onCreated?.(child.id)
+    return child.id
+  }
+  const openSession = function (target) {
+    const child = children.get(target)
+    if (!child) return open.apply(this, arguments)
+    children.delete(target)
+    try { showChild(ctx, child) } catch (error) { report(error) }
+  }
+  Object.defineProperties(ui, {
+    forkSession: { value: forkSession, configurable: true, writable: true },
+    openSession: { value: openSession, configurable: true, writable: true },
+  })
+  return () => {
+    for (const [key, value, old] of [['forkSession', forkSession, previousFork], ['openSession', openSession, previousOpen]]) {
+      if (ui[key] !== value) continue
+      if (old) Object.defineProperty(ui, key, old)
+      else delete ui[key]
+    }
+  }
+}
+
+function followVersions(ctx) {
+  const sidebar = ctx.get('sidebarRight')
+  const parked = new Map()
+  const sync = () => {
+    const hidden = getHiddenSides()
+    for (const tab of sidebar.openTabs?.getSnapshot?.() ?? []) {
+      if (!tab.contentId?.startsWith('dsh-resource://sidechat/session/')) continue
+      const id = decodeURIComponent(tab.contentId.split('/').at(-1))
+      if (!hidden.has(id)) continue
+      const active = sidebar.mounted.getSnapshot() === tab.sessionId && activeSidechatId(sidebar) === id
+      parked.set(id, { parent: tab.sessionId, active: active || parked.get(id)?.active })
+      // Closing an unused official side archives it, including unsent drafts.
+      if (getSideUsage().get(id)) sidebar.closeIn(tab.sessionId, tab.tabId)
+      else if (active) sidebar.toggleExpanded()
+    }
+    for (const [id, old] of parked) {
+      if (hidden.has(id)) continue
+      parked.delete(id)
+      if (!old.active || sidebar.mounted.getSnapshot() !== old.parent) continue
+      if (ctx.get('sessions').list.getSnapshot().byId[id]) openSidechat(ctx, id, null, { reuseMounted: true })
+    }
+  }
+  sync()
+  return subscribeSideUsage(sync)
+}
+
 export function applySideTools(ctx) {
+  ctx.effect(() => installSideFork(ctx))
+  ctx.effect(() => followVersions(ctx))
   ctx.effect(() => {
     const css = document.createElement('style')
     css.textContent = style

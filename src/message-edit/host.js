@@ -10,6 +10,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { inactiveSegments } from './targets.js'
+import { editTurnNumbers } from '../manager/fork-family-tree.js'
 import { activeMessages, projectTools } from '../compaction/tool-context.js'
 import {
   collectModifiedFilesAfter,
@@ -203,6 +205,8 @@ export function applyMessageEdit(ctx, projection = {}) {
     const tree = rebuildEditTree(events)
     const view = computeTreeView(tree)
     st.tree = tree
+    st.inactive = inactiveSegments(tree, events)
+    st.turnNumbers = undefined
     st.hiddenRanges = view.hiddenRanges
     st.hiddenTurns = view.hiddenRanges.length ? events
       .filter(e => e?.type === 'turn/start' && isSeqHidden(e.seq, view.hiddenRanges))
@@ -228,6 +232,8 @@ export function applyMessageEdit(ctx, projection = {}) {
       hiddenRanges: st.hiddenRanges.map((r) => ({ start: r.start, end: r.end })),
       hiddenTurns: st.hiddenTurns,
       switchers: st.switchers,
+      inactive: st.inactive,
+      turnNumbers: st.tree.branchPoints.size ? (st.turnNumbers ??= editTurnNumbers(eventsOf(session), st.tree)) : undefined,
     }
   }
 
@@ -397,10 +403,9 @@ export function applyMessageEdit(ctx, projection = {}) {
       return writeJson(res, 400, { ok: false, error: 'missing sessionId' })
     }
     const sid = body.sessionId
-    const branchPointId = typeof body.branchPointId === 'string' ? body.branchPointId : ''
-    const targetVersionId = typeof body.targetVersionId === 'string' ? body.targetVersionId : ''
-    if (!branchPointId || !targetVersionId) {
-      return writeJson(res, 400, { ok: false, error: 'missing branchPointId or targetVersionId' })
+    const edits = Array.isArray(body.edits) ? body.edits : [{ branchPointId: body.branchPointId, versionId: body.targetVersionId }]
+    if (!edits.length || edits.some(e => typeof e?.branchPointId !== 'string' || typeof e?.versionId !== 'string')) {
+      return writeJson(res, 400, { ok: false, error: '请选择编辑版本' })
     }
 
     return withSessionLock(sid, async () => {
@@ -410,25 +415,31 @@ export function applyMessageEdit(ctx, projection = {}) {
         return writeJson(res, 501, { ok: false, error: '当前 DSH 版本不支持版本切换' })
       }
 
-      if (agent && agent.status === 'running') {
-        await interruptAgentIfRunning(agent)
-      }
-
-      const events = eventsOf(session)
       const st = syncSessionState(session, { force: true })
-      const nextHookSeq = nextSeqOf(session, events)
-      let record
-      try {
-        record = planSwitchRecord(st.tree, branchPointId, targetVersionId, nextHookSeq)
-      } catch (err) {
-        return writeJson(res, 404, { ok: false, error: String(err?.message || err) })
+      let parent
+      let changed = false
+      for (const edit of edits) {
+        const bp = st.tree.branchPoints.get(edit.branchPointId)
+        if (!bp?.versionIds.includes(edit.versionId) || (parent && bp.parentVersionId !== parent)) {
+          return writeJson(res, 409, { ok: false, error: '该编辑版本已变化，请重新选择' })
+        }
+        parent = edit.versionId
+        changed ||= bp.activeVersionId !== edit.versionId
       }
-
-      if (record) {
-        session.append('hook/invoked', record)
+      const running = agent?.status === 'running'
+      if (body.checkOnly) return writeJson(res, 200, { ok: true, running })
+      if (changed && running && body.allowInterrupt !== true) {
+        return writeJson(res, 409, { ok: false, requiresInterrupt: true })
       }
+      if (changed && running) await interruptAgentIfRunning(agent)
+      for (const edit of edits) {
+        const events = eventsOf(session)
+        const record = planSwitchRecord(rebuildEditTree(events), edit.branchPointId, edit.versionId, nextSeqOf(session, events))
+        if (record) session.append('hook/invoked', record)
+      }
+      const { branchPointId, versionId: targetVersionId } = edits.at(-1)
       const nextState = syncSessionState(session, { force: true })
-      if (record) {
+      if (changed) {
         try {
           ctx.emit?.('dswb:message-edit/context-changed', {
             sessionId: sid,

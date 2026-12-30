@@ -1,6 +1,6 @@
 // Adapted from Stijnus/dsh-workspace-status v0.3.2 (c3ca1a0). See LICENSE.
-import { getSideUsage, subscribeSideUsage } from '../sidechat/visibility.js'
-import { cancelSidechatOpen, openSidechat } from '../sidechat/navigation.js'
+import { getHiddenSides, getSideUsage, subscribeSideUsage } from '../sidechat/visibility.js'
+import { activeSidechatId, cancelSidechatOpen, openSidechat } from '../sidechat/navigation.js'
 import React from 'react'
 import { createPortal } from 'react-dom'
 import { measureClientPerf } from '../perf/client.js'
@@ -160,6 +160,7 @@ export function WorkspaceStatus({
   useSessionStatus,
   usePanelInfo,
   openSession,
+  sidebarRight,
   jobsState,
 }) {
   const isWide = wide !== false
@@ -171,7 +172,16 @@ export function WorkspaceStatus({
   const projections = useStandard(useSessions, state => state?.projectionsBySession, EMPTY_SESSIONS)
   const statuses = useStandard(useSessionStatus, state => state, EMPTY_STATUSES)
   const activePanelId = useStandard(usePanelInfo, info => info?.activePanelId ?? null, null)
-  const currentId = activePanelId !== null ? undefined : activity?.currentId
+  const [sideId, setSideId] = React.useState(null)
+  React.useEffect(() => {
+    const sync = () => setSideId(activeSidechatId(sidebarRight))
+    sync()
+    const off = sidebarRight?.openTabs?.subscribe?.(sync)
+    const unwatch = sidebarRight?.mounted?.subscribe?.(sync)
+    window.addEventListener('dswb:sidebar-selection', sync)
+    return () => { off?.(); unwatch?.(); window.removeEventListener('dswb:sidebar-selection', sync) }
+  }, [sidebarRight])
+  const currentId = activePanelId !== null ? undefined : sideId && sessions[sideId]?.parentId === activity?.currentId ? sideId : activity?.currentId
 
   const titleMap = React.useMemo(() => {
     const map = new Map()
@@ -218,6 +228,7 @@ export function WorkspaceStatus({
       ? projectActivity(items, sessions, statuses, archived, liveMap, {
         projections,
         sideUsage: getSideUsage(),
+        hiddenSides: getHiddenSides(),
         bgJobsMap: liveJobs,
         draftMap: getActiveDraftMap(),
         draftSortMode: getDraftSortMode(),
@@ -602,6 +613,7 @@ export function apply(ctx) {
         order: SLOT_CONFIG.ORDER,
         inject: () => ({
           openSession: sessionId => openNativeSession(ctx, sessionId),
+          sidebarRight: ctx.get('sidebarRight'),
           jobsState: ctx.get?.('jobs')?.state,
         }),
       },

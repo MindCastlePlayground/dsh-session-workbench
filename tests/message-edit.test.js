@@ -417,6 +417,21 @@ test('host routes: submit interrupts running turn, preserves attachments, patche
   )
   assert.ok(host.tokenMeterDeleted >= 2)
 
+  // A search preview and an unconfirmed switch must both leave a running response intact.
+  host.agent.status = 'running'
+  const edits = swRes.data.inactive[0].edits
+  const switchBack = extra => host.callRoute(`${EDIT_API_BASE}/switch`, {
+    method: 'POST', body: { sessionId: session.id, edits, ...extra },
+  })
+  const before = session.seq
+  assert.equal((await switchBack({ checkOnly: true })).data.running, true)
+  assert.equal((await switchBack({})).data.requiresInterrupt, true)
+  assert.equal(host.agent.status, 'running')
+  assert.equal(session.seq, before)
+  const accepted = await switchBack({ allowInterrupt: true })
+  assert.equal(accepted.data.switchers[0].activeIndex, 1)
+  assert.equal(host.agent.status, 'idle')
+
   // 5) Plugin dispose cleanly unwinds deriveMessages patch
   host.dispose()
   assert.equal(session.deriveMessages, original)

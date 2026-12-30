@@ -1,3 +1,5 @@
+import { editsAt, eventVersions } from '../message-edit/targets.js'
+import { sideOriginCut } from '../sidechat/fork.js'
 import { createDiskIndex, MIN_INDEX_BYTES } from './disk-index.js'
 import { fieldMatchWords, ftsClauseWords, matchingSearchClauses, matchesTextForField, parseSearchQuery } from './query-syntax.js'
 import { firstHitOffset, sliceText } from './text-offsets.js'
@@ -5,7 +7,7 @@ import { actionGroup } from '../tools.js'
 import { normalizeWorkspacePath } from '../manager/client/logic.js'
 import { mainDirectory, workspaceLookup } from '../manager/compat/workspaces.js'
 import { hasSideUsage } from '../sidechat/usage.js'
-import { extractSessionTurns } from '../manager/fork-family-tree.js'
+import { editTurnNumbers, extractSessionTurns } from '../manager/fork-family-tree.js'
 import { createHash } from 'node:crypto'
 import { promises as fsPromises } from 'node:fs'
 import os from 'node:os'
@@ -256,10 +258,11 @@ async function sidebarSearch(query, index, raw, archivedSessionIds = []) {
   const items = []
   for await (const entry of snapshot.scan([term], false)) {
     if (!entry || !visible.has(entry.id) || entry.deleted) continue
+    if (editsAt(entry.sourceInactive, entry.sourceCut - 1)) continue
     if (entry.origin === 'side' && (entry.sideUsed !== true || !visible.has(entry.parentSession))) continue
     for (const question of entry.questions) {
       const match = [...question.parts, ...question.paragraphs].find(row =>
-        row.surface === 'current' && (!row.kind || row.kind === 'text') && row.text.toLowerCase().includes(term))
+        !editsAt(entry.inactive, row.seq) && row.surface === 'current' && (!row.kind || row.kind === 'text') && row.text.toLowerCase().includes(term))
       if (!match) continue
       if (items.length === DEFAULT_RESULT_SESSIONS) return { items, hasMore: true }
       const isInput = question.parts.includes(match)
@@ -306,6 +309,7 @@ async function executeSearch(index, recent, filters, responseCache, readMetadata
   const order = payload.order === 'relevance' ? 'relevance' : 'time'
   if (surface !== 'all') Object.assign(spec, { session: false, tag: false, note: false })
   const active = normalizeFilters(payload.filters)
+  if (payload.includeInactive === true) active.includeInactive = true
   if (query.trim() === '') {
     const value = emptyResult(query, scope, started)
     value.recent = await recent.read()
@@ -782,20 +786,21 @@ function createIndex(ctx, directory, deletedSessionIds) {
   }
 
   function markSideUsage(entry, header, log) {
-    if (header.origin !== 'side') return entry
+    if (header.origin !== 'side') {
+      const ranges = eventVersions(log.events)
+      if (ranges.length) entry.inactive = ranges
+      return entry
+    }
     const boundary = log.inheritedEventCount
+    if (Number.isSafeInteger(boundary)) entry.sourceCut = sideOriginCut(log.events, boundary)
     entry.sideUsed = Number.isSafeInteger(boundary) && boundary >= 0 && boundary <= log.events.length
       && hasSideUsage(log.events, boundary)
     return entry
   }
 
   return createDiskIndex({
-    contentVersion: 4,
-    // Only side sessions need their own displayed turn numbers in v4.
-    canReuseContent: ({ fromVersion, toVersion, record, entry }) =>
-      toVersion === 4 && [1, 2, 3].includes(fromVersion) &&
-      entry.id === record.header.id && Array.isArray(entry.questions) &&
-      record.header.origin !== 'side' && entry.origin !== 'side',
+    // Previous payloads lack ownership for inactive edit segments.
+    contentVersion: 5,
     filename: path.join(directory, 'sessions-v1.sqlite'),
     async catalog() {
       const persistence = ctx.get('sessionPersistence')
@@ -1023,7 +1028,11 @@ function parseSessionCoreAndExtras(id, header, events, surfaces = new Map()) {
   const kept = questions.filter((question) => question.parts.length > 0 || question.paragraphs.length > 0)
   // Keep the host turn for landing. Display the same local numbering as
   // the tree, including automatic continuations grouped with their input.
-  if (header.origin === 'side' && hasTurnBoundary) {
+  if (hasTurnBoundary && header.origin !== 'side' && events.some(event =>
+    event?.type === 'hook/invoked' && event.data?.source === 'dswb.msg-edit')) {
+    const numbers = editTurnNumbers(events)
+    for (const q of kept) if (numbers?.[q.turn]) q.logicalTurn = numbers[q.turn]
+  } else if (hasTurnBoundary && header.origin === 'side') {
     const turns = extractSessionTurns(events)
     let index = 0
     for (const q of kept) {
@@ -1669,7 +1678,6 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
   const turnLimit = filters.turns > 0 ? filters.turns : 0
   const workspace = normalizeWorkspacePath(filters.workspacePath)
   const scores = new Map()
-  const accepts = row => surface === 'all' || row.surface === surface
   const contentPage = []
   const titlePage = []
   const contentIds = []
@@ -1689,6 +1697,10 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
       // Older retained snapshots have no verified usage marker. Hide them until
       // rebuilt, including during a partial or capacity-limited update.
       if (entry.origin === 'side' && entry.sideUsed !== true) continue
+      const sourceEdits = editsAt(entry.sourceInactive, entry.sourceCut - 1)
+      if (sourceEdits && !filters.includeInactive) continue
+      const accepts = row => (surface === 'all' || row.surface === surface) &&
+        (filters.includeInactive || !editsAt(entry.inactive, row.seq))
       const project = membership?.(entry)
       if (filters.workspaceId && project?.id !== filters.workspaceId) continue
       const directory = project?.path ?? entry.cwd
@@ -1700,9 +1712,11 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
       /* Only the last N Turns of each Session are candidates; the date window narrows further.
          The window is computed from Turn NUMBERS, exactly like the panel's maxTurn - N + 1, so a
          Turn gap (an aborted Turn yields no row) cannot shift the two windows apart. */
-      const lastTurn = entry.questions.length === 0 ? -1 : entry.questions[entry.questions.length - 1].turn
+      const searchable = entry.inactive && !filters.includeInactive
+        ? entry.questions.filter(q => q.parts.some(accepts) || q.paragraphs.some(accepts)) : entry.questions
+      const lastTurn = searchable.at(-1)?.turn ?? -1
       const minTurn = turnLimit > 0 && lastTurn >= 0 ? lastTurn - turnLimit + 1 : Number.NEGATIVE_INFINITY
-      const eligibleQuestions = entry.questions.filter(q => q.turn >= minTurn && inWindow(q.time, sinceMs, untilMs))
+      const eligibleQuestions = searchable.filter(q => q.turn >= minTurn && inWindow(q.time, sinceMs, untilMs))
       const values = { ...metadata.get(entry.id) }
       const inputFiles = []
       if (spec.session) values.title = entry.title
@@ -1743,7 +1757,7 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
         (words.length > 1 && clauses[0].positives.some(term => term.field !== null)))
       const questions = []
       let omittedHits = 0
-      for (const question of (hasTurnScope && !filterOnlyQuery ? entry.questions : [])) {
+      for (const question of (hasTurnScope && !filterOnlyQuery ? searchable : [])) {
         if (question.turn < minTurn) continue
         if (!inWindow(question.time, sinceMs, untilMs)) continue
         /* The Turn number DSH itself shows; the panel reads the same number off its Chat nodes. */
@@ -1795,6 +1809,7 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
           if (showRowSources && (omittedTurn || paragraphs.length >= MAX_RESULT_PARAGRAPHS)) omittedHits += hits || 1
           paragraphs.push({
             seq: paragraph.seq,
+            ...(entry.inactive && { edits: editsAt(entry.inactive, paragraph.seq) }),
             index: isText ? paragraphIndex : 0,
             surface: paragraph.surface,
             turn: questionNumber,
@@ -1819,6 +1834,7 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
           : splitWords ? fieldMatchWords('question', anchorText, clauses, unqualifiedFields) : words
         questions.push({
           seq: questionSeq,
+          ...(entry.inactive && { edits: editsAt(entry.inactive, questionSeq) }),
           surface: anchorPart?.surface,
           number: questionNumber,
           ...(question.logicalTurn != null && { logicalTurn: question.logicalTurn }),
@@ -1873,9 +1889,10 @@ async function searchCorpus(corpus, query, scope, spec, originalParsed, started,
               ...(noteMatched ? { noteMatch: snippetOf(meta.note, words, SNIPPET_CHARS) } : {}),
               ...(tagMatches?.length ? { tagMatches } : {}),
             }),
-        questionTotal: entry.questions.length,
+        ...(sourceEdits && { sourceEdits }),
+        questionTotal: searchable.length,
         ...(omittedHits ? { omittedHits } : {}),
-        paragraphTotal: entry.questions.reduce((sum, question) => sum + question.paragraphs.length, 0),
+        paragraphTotal: searchable.reduce((sum, question) => sum + question.paragraphs.filter(accepts).length, 0),
         questions: questions.slice(0, MAX_RESULT_QUESTIONS),
       })
     }

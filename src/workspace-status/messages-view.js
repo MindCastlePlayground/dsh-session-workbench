@@ -1,5 +1,5 @@
 import React from 'react'
-import { activityViews, activityViewRows, MESSAGE_GROUP } from './activity.js'
+import { activityViews, messageFamilies, MESSAGE_GROUP } from './activity.js'
 import { CLS, DOM_ATTRS, LIMITS, VIEW_MODE } from './styles.js'
 
 const h = React.createElement
@@ -599,7 +599,7 @@ export function partitionMessageRows(rows, { visibleLimit = LIMITS.INITIAL_PAGE_
   }
 }
 
-function renderMessageRow({ row, session, status, currentId, now, onSelectSession }) {
+function renderMessageRow({ row, session, status, currentId, now, onSelectSession, children }) {
   const isCurrent = row.id === currentId
   const rawTitle = typeof row.title === 'string' ? row.title.trim() : ''
   const title = rawTitle !== ''
@@ -618,7 +618,6 @@ function renderMessageRow({ row, session, status, currentId, now, onSelectSessio
     : extractNativeSummary(row, session, title)
 
   const badges = activityBadges(row, status)
-  if (row.origin === 'side') badges.unshift({ cls: CLS.TAG_BG, text: currentLanguage() === 'zh' ? '侧聊' : 'Side chat' })
   const edited = row.hasDraft && row.lastInputAt > 0 && row.lastInputAt === displayTime
 
   const rowClasses = [CLS.MSG_ROW]
@@ -685,6 +684,7 @@ function renderMessageRow({ row, session, status, currentId, now, onSelectSessio
         summary !== '' && h('span', { className: CLS.MSG_SUMMARY, title: summary }, summary),
       ),
     ),
+    children,
   )
 }
 
@@ -693,14 +693,19 @@ function renderRowList(items, context) {
   return h(
     'ul',
     { className: CLS.MSG_LIST },
-    items.map(row => renderMessageRow({
-      row,
-      session: context.sessions?.[row.id],
-      status: context.statuses?.get?.(row.id),
-      currentId: context.currentId,
-      now: context.now,
-      onSelectSession: context.onSelectSession,
-    })),
+    items.map(family => {
+      const render = (row, children) => renderMessageRow({
+        row, children, session: context.sessions?.[row.id], status: context.statuses?.get?.(row.id),
+        currentId: context.currentId, now: context.now, onSelectSession: context.onSelectSession,
+      })
+      const nested = family.children.length ? h('ul', {
+        className: CLS.MSG_LIST + ' dswb-side-children',
+        'aria-label': currentLanguage() === 'zh' ? '侧聊' : 'Side chats',
+      }, family.children.map(row => render(row))) : null
+      return family.parent ? render(family.parent, nested)
+        : h('li', { key: family.id, className: CLS.MSG_ITEM },
+          h('span', { className: 'dswb-side-missing' }, currentLanguage() === 'zh' ? '来源会话不可用' : 'Source unavailable'), nested)
+    }),
   )
 }
 
@@ -779,7 +784,7 @@ export function MessagesView({
   onReturnToTabs,
 }) {
   const grouped = activityView === 'grouped'
-  const rows = activityViewRows(allRows, activityView)
+  const rows = messageFamilies(allRows, activityView)
   const { totals, slices, shownCount, expandedTotal, remaining } = partitionMessageRows(rows, {
     visibleLimit,
     readCollapsed: grouped && readCollapsed,

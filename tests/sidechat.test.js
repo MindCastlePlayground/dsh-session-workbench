@@ -8,6 +8,7 @@ import { createActiveSessionTracker } from '../src/manager/active-session.js'
 import { projectActivity } from '../src/workspace-status/activity.js'
 import { openSidechat } from '../src/sidechat/navigation.js'
 import { sideMessages } from '../src/sidechat/history.js'
+import { sideSourceVersion } from '../src/sidechat/locations.js'
 
 function turn(number) {
   const start = (number - 1) * 4
@@ -19,6 +20,33 @@ function turn(number) {
     { seq: start + 3, type: 'turn/end', data: { turn: number } },
   ]
 }
+
+function versionedSourceEvents() {
+  return [
+    { seq: 0, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, type: 'user/message', data: { id: 'old', content: 'old', source: { kind: 'user' } } },
+    { seq: 2, type: 'turn/end', data: { turn: 1 } },
+    { seq: 3, type: 'hook/invoked', data: { source: 'dswb.msg-edit', op: 'branch', branchPointId: 'bp:1', parentVersionId: 'root', existingVersionId: 'v0', newVersionId: 'v1', anchorCutSeq: 0, existingUserMsgSeq: 1, closedTailEnd: 2, newStartSeq: 4 } },
+    { seq: 4, type: 'turn/start', data: { turn: 2 } },
+    { seq: 5, type: 'user/message', data: { id: 'new', content: 'new', source: { kind: 'user' } } },
+    { seq: 6, type: 'turn/end', data: { turn: 2 } },
+    { seq: 7, type: 'hook/invoked', data: { source: 'dswb.msg-edit', op: 'switch', branchPointId: 'bp:1', toVersionId: 'v0', closedTailEnd: 6, newTailStart: 8 } },
+    { seq: 8, type: 'turn/start', data: { turn: 3 } },
+    { seq: 9, type: 'user/message', data: { id: 'old-next', content: 'old next', source: { kind: 'user' } } },
+  ]
+}
+
+test('side source cuts identify inactive edit versions and ordered switch targets', () => {
+  const events = versionedSourceEvents()
+  assert.deepEqual(sideSourceVersion(events, 6), { hidden: true, edits: [{ branchPointId: 'bp:1', versionId: 'v1', index: 2 }] })
+  assert.deepEqual(sideSourceVersion(events, 8), { hidden: false, edits: [{ branchPointId: 'bp:1', versionId: 'v0', index: 1 }] })
+  assert.deepEqual(sideSourceVersion(events, 10), { hidden: false, edits: [{ branchPointId: 'bp:1', versionId: 'v0', index: 1 }] })
+  assert.deepEqual(sideSourceVersion(events, 2), { hidden: false, edits: [{ branchPointId: 'bp:1', versionId: 'v0', index: 1 }] })
+  assert.equal(sideSourceVersion(events, 11), null)
+  assert.deepEqual(sideSourceVersion(turn(1), 4), { hidden: false, edits: [] })
+  const switchedAwayAgain = [...events, { seq: 10, type: 'hook/invoked', data: { source: 'dswb.msg-edit', op: 'switch', branchPointId: 'bp:1', toVersionId: 'v1', closedTailEnd: 9, newTailStart: 11 } }]
+  assert.deepEqual(sideSourceVersion(switchedAwayAgain, 8), { hidden: true, edits: [{ branchPointId: 'bp:1', versionId: 'v0', index: 1 }] })
+})
 
 test('side chats keep their source without entering fork counts or the family tree', () => {
   const parent = { id: 'main', events: turn(1) }

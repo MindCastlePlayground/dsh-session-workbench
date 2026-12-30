@@ -47,6 +47,8 @@ const BUILD_STAMP = typeof __BUILD_STAMP__ !== 'undefined' ? __BUILD_STAMP__ : '
 export const name = 'dsh-sessions-manager'
 import { createSideMetadata, createSideReader, readSideAnchors } from '../sidechat/reader.js'
 import { sideMessages } from '../sidechat/history.js'
+import { editsAt, eventVersions } from '../message-edit/targets.js'
+import { forkSidechat } from '../sidechat/fork.js'
 import { resolveSideSourceTurn, sideOwnTurns } from '../sidechat/locations.js'
 import { sideModel } from '../coordination/index.js'
 
@@ -181,6 +183,24 @@ export function apply(ctx) {
   const sq = ctx.sessionQuery
   const sideMetadata = createSideMetadata(ctx)
   const readSide = createSideReader(ctx, sideMetadata)
+  // Cache only the small ownership map, never the source transcripts.
+  const sourceEdits = new Map()
+  async function editRangesFor(id, entry) {
+    const live = ctx.get('sessions')?.get?.(id)
+    const stamp = live?.snapshotEvents ? 'live:' + (live.seq ?? live.snapshotEvents().length)
+      : entry?.revision ?? entry?.sizeBytes
+    if (stamp != null && sourceEdits.get(id)?.stamp === stamp) return sourceEdits.get(id).pending
+    const pending = (async () => {
+      const events = live?.snapshotEvents?.() ?? (await sq.readSession(id))?.events
+      return events ? eventVersions(events) : []
+    })()
+    if (stamp != null) {
+      sourceEdits.set(id, { stamp, pending })
+      if (sourceEdits.size > 512) sourceEdits.delete(sourceEdits.keys().next().value)
+    }
+    try { return await pending }
+    catch (err) { sourceEdits.delete(id); throw err }
+  }
   const dom = () => ctx.storageDomain.get('workspace')
   const authorityTitleCache = new Map()
   // 会话原始元数据缓存（title / cwd / createdAt），按日志文件 (mtime, size) 指纹校验。
@@ -2149,10 +2169,18 @@ export function apply(ctx) {
       if (session.header?.origin === 'side' && !sides.has(session.id)) sides.set(session.id, session)
     }
     const sideEntries = [...sides.values()]
+    const sources = new Map(entries.map(entry => [entry.id, entry]))
     for (let start = 0; start < sideEntries.length; start += 8) {
       await Promise.all(sideEntries.slice(start, start + 8).map(async entry => {
         const state = await readSide(entry.id, entry)
-        lineage[entry.id] = { ...classifyLineage(entry.header), empty: state ? !state.used : null }
+        const parent = entry.header.parentSession
+        const info = { ...classifyLineage(entry.header), empty: state ? !state.used : null }
+        if (parent && state?.cut) {
+          info.sourceCut = state.cut
+          const ranges = await editRangesFor(parent, sources.get(parent)).catch(() => null)
+          if (ranges) info.inactive = Boolean(editsAt(ranges, state.cut - 1))
+        }
+        lineage[entry.id] = info
       }))
     }
     let emptyStore = null
@@ -2781,9 +2809,12 @@ export function apply(ctx) {
 
     const sides = []
     const sideMessageIds = new Set()
+    const ranges = sideRows.size && live?.get?.(sid)?.snapshotEvents
+      ? await editRangesFor(sid) : await sourceEdits.get(sid)?.pending
     for (const [id, entry] of sideRows) {
       const state = await readSide(id, entry)
       if (!state?.used) continue
+      if (editsAt(ranges, state.cut - 1)) continue
       const child = { ...describe(id, entry.header), origin: 'side', parentSession: sid }
       sides.push({ cut: state.cut, child })
       if (state.messageId) sideMessageIds.add(state.messageId)
@@ -2922,7 +2953,8 @@ export function apply(ctx) {
     }
     const result = mergeBranchPoints(explicit, groupBranchPoints(sourceEvents, matched))
     if (!sideRows.size) return result
-    const grouped = groupSidePoints(sourceEvents, sides)
+    const mask = eventVersions(sourceEvents)
+    const grouped = groupSidePoints(sourceEvents, sides.filter(s => !editsAt(mask, s.cut - 1)))
     return { ...result, sidePoints: grouped.points, sideUnanchored: grouped.unanchored }
   }
 
@@ -3157,7 +3189,7 @@ export function apply(ctx) {
     }).sort().join('\n')
     const compositeFp = memberIds.slice().sort().map(memberFpOf).join('\n') + '\nSIDE\n' + sideFp
     const cachedTree = lruGet(forkFamilyTreeCache, sortedMemberKey)
-    if (cachedTree && cachedTree.compositeFp === compositeFp) {
+    if (cachedTree?.treeIds.has(sid) && cachedTree.compositeFp === compositeFp) {
       return patchTreeCurrentSession(cachedTree.tree, sid)
     }
 
@@ -3224,6 +3256,7 @@ export function apply(ctx) {
       const summaryEntry = {
         fp,
         turns,
+        inactive: eventVersions(events),
         ownTitle,
         inheritedEventCount: canonicalCut,
       }
@@ -3255,6 +3288,7 @@ export function apply(ctx) {
           inheritedEventCount: summary.inheritedEventCount,
           isRunning: liveRunningSet.has(id),
           turns: summary.turns,
+          inactive: summary.inactive,
           events: needsRawEvents ? summary.events : undefined,
         }
       }))
@@ -3270,16 +3304,17 @@ export function apply(ctx) {
     }
     collectTreeIds(tree.root)
     const sourceTurns = new Map(familySessions.map(s => [s.id, s.turns]))
+    const masks = new Map(familySessions.map(s => [s.id, s.inactive]))
     const sideChats = []
     for (const [id, row] of sideMembers) {
       const parentSession = row.header.parentSession
       if (!treeIds.has(parentSession)) continue
       const state = await readSide(id, row.entry ?? { header: row.header })
-      if (!state?.used) continue
+      if (!state?.used || editsAt(masks.get(parentSession), state.cut - 1)) continue
       const [sideLog, sourceLog] = await Promise.all([
         readFull(id).catch(() => null), readFull(parentSession).catch(() => null),
       ])
-      const turns = sideOwnTurns(sideLog?.events, state.cut)
+      const turns = sideOwnTurns(sideLog?.events, state.inheritedCut ?? state.cut)
       const sourceTurn = resolveSideSourceTurn(sourceLog?.events, state.cut, sourceTurns.get(parentSession))
       if (!turns.length || !sourceTurn) continue
       const title = sideLog.events.findLast(e => e?.type === 'session/title' && e.seq >= state.cut)?.data?.title
@@ -3287,7 +3322,7 @@ export function apply(ctx) {
       sideChats.push({ id, title, origin: 'side', parentSession, sourceTurn, turns })
     }
     tree.sideChats = sideChats
-    lruSet(forkFamilyTreeCache, sortedMemberKey, { compositeFp, tree }, FORK_TREE_CACHE_MAX)
+    lruSet(forkFamilyTreeCache, sortedMemberKey, { compositeFp, tree, treeIds }, FORK_TREE_CACHE_MAX)
     return tree
   }
 
@@ -4250,6 +4285,15 @@ export function apply(ctx) {
           const sid = requireSessionId(body?.sessionId)
           const sessions = ctx.get('sessions')
           const live = sessions?.get(sid)
+          if (body.action === 'fork') {
+            const sessionController = ctx.get('sessionController')
+            const result = await forkSidechat({
+              sessionController, sessions, workspaceRegistry: ctx.get('workspaceRegistry'),
+              sessionQuery: sq, agents: ctx.get('agents'), agentPresets: ctx.get('agentPresets'),
+              agentDefaultModel: ctx.get('agentDefaultModel'),
+            }, sid, body.atSeq)
+            return json(res, result)
+          }
           if (body.action === 'location') {
             const none = { parentSession: null, sourceTurn: null }
             const trash = await readTrashStore()
@@ -4270,6 +4314,7 @@ export function apply(ctx) {
             const parentLive = sessions?.get(parentSession)
             const source = parentLive?.snapshotEvents ? { events: parentLive.snapshotEvents() }
               : await (ctx.get('sessionQuery')?.readSession?.(parentSession) ?? persistence.readSession(parentSession)).catch(() => null)
+            if (source?.events && editsAt(eventVersions(source.events), state.cut - 1)) return json(res, none)
             const sourceTurn = resolveSideSourceTurn(source?.events, state.cut)
             return json(res, sourceTurn ? { parentSession, sourceTurn } : none)
           }

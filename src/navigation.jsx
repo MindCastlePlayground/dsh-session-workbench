@@ -197,9 +197,16 @@ export function installNavigation(ctx) {
     return <><style>{CSS}</style>{target && current?.settings == null &&
       createPortal(<Navigation place={strip ? 'strip' : 'logo'} />, target)}</>
   }
+  let lastSessionId
   function View({ sessionId, useStore, selectView }) {
     const view = useStore(state => state.view) ?? 'chat'
     useLayoutEffect(() => {
+      const switched = lastSessionId && lastSessionId !== sessionId
+      lastSessionId = sessionId
+      if (view === 'dswb-fork-family-tree' && switched && !pending) {
+        selectView('chat')
+        return
+      }
       const seat = { id: sessionId, select: selectView, view }
       session = seat
       schedule()
@@ -209,7 +216,10 @@ export function installNavigation(ctx) {
   }
   function Right({ sessionId, useStore }) {
     const surface = useStore(state => state.bySession[sessionId]?.layout)
-    useLayoutEffect(schedule, [surface])
+    useLayoutEffect(() => {
+      schedule()
+      window.dispatchEvent(new Event('dswb:sidebar-selection'))
+    }, [surface])
     return null
   }
   function Settings({ useStore, actions }) {

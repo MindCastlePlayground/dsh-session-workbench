@@ -1,5 +1,27 @@
 import { extractSessionTurns } from '../manager/fork-family-tree.js'
 import { groupSidePoints } from '../manager/lineage.js'
+import { findOwnerVersionForSeq, rebuildEditTree } from '../message-edit/tree.js'
+import { editsAt, inactiveSegments, versionPath } from '../message-edit/targets.js'
+
+/** Resolve the edit-version path containing the event immediately before cut. */
+export function sideSourceVersion(events, cut) {
+  if (!Array.isArray(events) || !Number.isSafeInteger(cut) || cut <= 0 || cut > events.length || events[cut - 1]?.seq !== cut - 1) return null
+  const tree = rebuildEditTree(events)
+  if (!tree.branchPoints.size) return { hidden: false, edits: [] }
+  const seq = cut - 1
+  const eventPath = editsAt(inactiveSegments(tree, events), seq)
+  let targetVersionId = eventPath?.at(-1)?.versionId ?? findOwnerVersionForSeq(tree, seq)
+  if (targetVersionId === 'root') {
+    const switchEvent = events.find(event => event?.seq === seq && event.type === 'hook/invoked'
+      && event.data?.source === 'dswb.msg-edit' && event.data?.op === 'switch')
+    targetVersionId = switchEvent?.data?.toVersionId ?? targetVersionId
+  }
+  const path = versionPath(tree, targetVersionId)
+  return {
+    hidden: path.some(edit => !edit.active),
+    edits: path.map(({ branchPointId, versionId, index }) => ({ branchPointId, versionId, index })),
+  }
+}
 
 function turnSummary(turn, index = null) {
   return {
@@ -25,8 +47,15 @@ export function resolveSideSourceTurn(events, cut, turns = extractSessionTurns(e
     if (events[i]?.type === 'turn/start') { start = i; break }
   }
   if (start === null) return null
-  const owner = turns.findLast(t => t.startSeq <= start && t.endSeq >= start)
-  if (!owner) return null
+  let owner = turns.findLast(t => t.startSeq <= start && t.endSeq >= start)
+  if (!owner) {
+    // A switch at the tail may leave the last physical turn on an inactive path.
+    const version = sideSourceVersion(events, cut)
+    if (!version || version.hidden) return null
+    owner = turns.findLast(t => t.startSeq < cut)
+    if (!owner) return null
+    return turnSummary(owner)
+  }
   const rawTurn = events[start].data?.turn
   if (!Number.isSafeInteger(rawTurn)) return null
   // Preserve the exact host turn and event range inside the logical group.

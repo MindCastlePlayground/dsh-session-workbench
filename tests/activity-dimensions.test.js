@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { activityViewRows, projectActivity, syncLiveTimestamps } from '../src/workspace-status/activity.js'
+import { activityViewRows, messageFamilies, projectActivity, syncLiveTimestamps } from '../src/workspace-status/activity.js'
 import { buildActiveDraftMap } from '../src/input-history/store.js'
 import { panelActivityTime, filterShapeFromSaved, filterSnapshotOf } from '../src/manager/client/logic.js'
 
@@ -18,6 +18,21 @@ test('an unused side draft is sortable in management without creating a message 
   assert.equal('text' in draft, false)
   publishActivity(rows, new Map())
   assert.equal(getActivityRows().has('side'), false)
+})
+
+test('only active sides join the parent and a matching child keeps its parent in a filtered view', () => {
+  const byId = {
+    root: { id: 'root' },
+    side: { id: 'side', origin: 'side', parentId: 'root', running: true },
+    older: { id: 'older', origin: 'side', parentId: 'root', running: true },
+  }
+  const { rows } = projectActivity(ws, byId, new Map(), [], null, { hiddenSides: new Set(['older']) })
+  for (const view of ['grouped', 'running']) {
+    const groups = messageFamilies(rows, view)
+    assert.equal(groups.length, 1)
+    assert.equal(groups[0].parent.id, 'root')
+    assert.deepEqual(groups[0].children.map(row => row.id), ['side'])
+  }
 })
 
 const ws = [{ workspaceId: 'w', sessionIds: ['root', 'other'] }]

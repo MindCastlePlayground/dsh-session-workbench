@@ -198,6 +198,21 @@ export function SessionPreferences({
       </div>
       <div className="dsm-pref">
         <div>
+          <label className="dsm-pref-name" htmlFor="dswb-subagent-button">侧栏子代理按钮</label>
+          <p>展开或收起会话下的子代理。悬停模式也支持键盘聚焦。</p>
+        </div>
+        <select id="dswb-subagent-button" defaultValue={localStorage.getItem('dswb-subagent-button') || 'hover'}
+          onChange={event => {
+            localStorage.setItem('dswb-subagent-button', event.target.value)
+            window.dispatchEvent(new Event('dswb:subagent-button'))
+          }}>
+          <option value="hover">悬停时显示</option>
+          <option value="always">始终显示</option>
+          <option value="off">隐藏</option>
+        </select>
+      </div>
+      <div className="dsm-pref">
+        <div>
           <label className="dsm-pref-name" htmlFor="dsm-draft-sort">侧栏草稿排序</label>
           <p>置顶草稿在消息栏单独分组。手动排序时只显示图标。</p>
         </div>

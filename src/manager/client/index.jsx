@@ -21,6 +21,8 @@ import { installForkFamilyTreeIntegration } from './fork-family-tree.jsx'
 import { installHeaderActionsIntegration } from './header-actions.jsx'
 import { installWorkspaceMenuIcons, registerWorkspaceContextMenus } from './workspace-menus.js'
 import { flushClientPerfReport, measureClientPerf } from '../../perf/client.js'
+import { VERSION_CHANGE } from '../../message-edit/switch.js'
+import { editsAt } from '../../message-edit/targets.js'
 import { updateSideUsage } from '../../sidechat/visibility.js'
 import { openSidechat } from '../../sidechat/navigation.js'
 import { openSessionImageExport, SessionImageExportController } from '../../session-export/client.jsx'
@@ -3919,9 +3921,13 @@ const SIDEBAR_AUG_CSS = `
    不占位：隐藏时标题拿全宽，悬停时才让位给徽标。 */
 [role="treeitem"]>.dsm-kids-badge,[role="treeitem"]>.dsm-tag{display:none}
 [role="treeitem"]:hover>.dsm-kids-badge,[role="treeitem"]:hover>.dsm-tag,
-[role="treeitem"].dsm-row-active>.dsm-kids-badge,[role="treeitem"].dsm-row-active>.dsm-tag,
+[role="treeitem"].dsm-row-active>.dsm-tag,
+[role="treeitem"]>.dsm-kids-badge[data-mode="always"],
 [role="treeitem"].dsm-row-open>.dsm-kids-badge,
 [role="treeitem"]:focus-within>.dsm-kids-badge,[role="treeitem"]:focus-within>.dsm-tag{display:inline-flex}
+.dsm-kids-badge[data-mode]{margin-left:2px;padding:1px 4px;font-variant-numeric:tabular-nums;border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary)}
+[role="treeitem"]>.dsm-kids-badge[data-mode="off"]{display:none}
+@media (hover:none){[role="treeitem"]>.dsm-kids-badge[data-mode="hover"]{display:inline-flex}}
 @media (prefers-reduced-motion:reduce){.dsm-row-sub{transition:none}.dsm-row-flash{transition:none}}
 `
 
@@ -4081,7 +4087,7 @@ function dsmForkChildrenSigFor(parentId) {
   if (!pid) return ''
   const kids = []
   for (const [id, info] of dsmLineage.entries()) {
-    if (!info || info.origin === 'subagent' || (info.origin === 'side' && info.empty !== false) || String(info.parentSession || '') !== pid) continue
+    if (!info || info.origin === 'subagent' || (info.origin === 'side' && (info.empty !== false || info.inactive)) || String(info.parentSession || '') !== pid) continue
     kids.push(id)
   }
   kids.sort()
@@ -5909,7 +5915,7 @@ function installSidebarStatusDots() {
         // 收不回来了。隐藏状态不占位：标题拿全宽，悬停才让位给徽标。
         row.classList.toggle('dsm-row-open', open)
         if (kids) {
-          const text = (open ? '▾ ' : '▸ ') + kids + ' 子代理'
+          const text = (open ? '▾' : '▸') + kids
           let badge = existingKids
           if (!badge) {
             badge = document.createElement('button')
@@ -5924,6 +5930,7 @@ function installSidebarStatusDots() {
           }
           // 父会话 id 存 dataset、每次 paint 刷新：React 复用行 DOM 时旧闭包
           // 里的 id 可能已过期，点击时读 dataset 才不会切错父会话。
+          if (badge.dataset.mode !== kidsMode) badge.dataset.mode = kidsMode
           if (badge.dataset.dsmParentId !== id) badge.dataset.dsmParentId = id
           // 同值赋值会替换文本节点、触发 observer——只在变化时写。
           if (badge.textContent !== text) badge.textContent = text
@@ -6207,6 +6214,26 @@ function installSidebarStatusDots() {
   // 全表定时扫描；保留一个低频兜底 tick 处理无 DOM 变化的状态迁移，且后台
   // 标签页完全不跑。回收站/墓碑集合的刷新也挂在这个兜底上（每 8 拍 ≈ 32s）。
   let raf = 0
+  let kidsMode = localStorage.getItem('dswb-subagent-button') || 'hover'
+  const changeMode = () => {
+    kidsMode = localStorage.getItem('dswb-subagent-button') || 'hover'
+    if (kidsMode === 'off') dsmSubsOpen.clear()
+    schedulePaint()
+  }
+  const changeVersion = ({ detail }) => {
+    for (const info of dsmLineage.values()) {
+      if (info.origin === 'side' && info.parentSession === detail.sessionId && info.sourceCut) {
+        info.inactive = Boolean(editsAt(detail.inactive, info.sourceCut - 1))
+      }
+    }
+    updateSideUsage(dsmLineage)
+    dsmNotifyForkLineageWatchers()
+    dsmLoadTrashIds()
+  }
+  window.addEventListener('dswb:subagent-button', changeMode)
+  const forkFailed = ({ detail }) => dsmShowFloatingToast(detail, 'err')
+  window.addEventListener('dswb:side-fork-failed', forkFailed)
+  window.addEventListener(VERSION_CHANGE, changeVersion)
   const schedulePaint = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; measureClientPerf('sidebar.paint', paint) }) }
   const FALLBACK_TICK_MS = 4000
   const tick = () => {
@@ -6283,6 +6310,9 @@ function installSidebarStatusDots() {
     clearTimeout(coldSecondBeat)
     unsubActivity()
     try { unsubDraftState() } catch (e) {}
+    window.removeEventListener('dswb:subagent-button', changeMode)
+    window.removeEventListener('dswb:side-fork-failed', forkFailed)
+    window.removeEventListener(VERSION_CHANGE, changeVersion)
     try { unsubDraftMode() } catch (e) {}
     if (sessionSyncTimer !== null) clearTimeout(sessionSyncTimer)
     if (typeof unsubSessionSync === 'function') { try { unsubSessionSync() } catch (e) {} }

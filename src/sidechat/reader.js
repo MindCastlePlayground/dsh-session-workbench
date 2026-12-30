@@ -1,6 +1,7 @@
 import { normalizeReadResult } from '../manager/compat/persistence.js'
 import { groupSidePoints } from '../manager/lineage.js'
 import { hasSideUsage, isSideUsageEvent } from './usage.js'
+import { sideOriginCut, SIDE_ORIGIN_EVENT } from './fork.js'
 
 // A cut can fall inside a streaming answer or after the turn's metadata.
 // Read the surrounding turn, even when it straddles two storage pages.
@@ -54,19 +55,25 @@ export async function readSideAnchors(sides, read) {
 }
 
 function inspectOwn(events, cut, offset = cut) {
+  const originCut = sideOriginCut(events, cut)
+  const originEvent = events.findLast(event => event?.type === SIDE_ORIGIN_EVENT && event.ignorable === true)?.data
   const first = events[offset]
   if (first?.type !== 'session/end-seed' || first.data?.inherited !== true) return null
   // A normal session saved from a side may contain the same seed marker as
   // a direct fork. Only a copied message ID proves it came through the side.
-  if (!hasSideUsage(events, offset)) return { cut, used: false }
+  const info = originEvent
+    ? { cut: originCut, sideOriginCut: originCut, inheritedCut: cut,
+      ...(typeof originEvent.sourceSideSession === 'string' ? { sourceSideSession: originEvent.sourceSideSession } : {}) }
+    : { cut }
+  if (!hasSideUsage(events, offset)) return { ...info, used: false }
   const end = Math.min(offset + 64, events.length)
   for (let i = offset + 1; i < end; i++) {
     const event = events[i]
     const id = event?.type === 'user/message' ? event.data?.id
       : event?.type === 'assistant/message' ? event.data?.message?.id : null
-    if (id) return { cut, used: true, messageId: id }
+    if (id) return { ...info, used: true, messageId: id }
   }
-  return { cut, used: true }
+  return { ...info, used: true }
 }
 
 function fromLog(events, cut) {
@@ -76,13 +83,15 @@ function fromLog(events, cut) {
 
 async function readOwn(cut, read) {
   if (!Number.isSafeInteger(cut) || cut <= 0) return null
+  let info = { cut }
   for (let offset = cut; ; offset += 64) {
     const events = await read(offset, 64)
     if (offset === cut) {
       const result = inspectOwn(events, cut, 0)
       if (!result || result.used) return result
-    } else if (events.some(isSideUsageEvent)) return { cut, used: true }
-    if (events.length < 64) return { cut, used: false }
+      info = result
+    } else if (events.some(isSideUsageEvent)) return { ...info, used: true }
+    if (events.length < 64) return { ...info, used: false }
   }
 }
 

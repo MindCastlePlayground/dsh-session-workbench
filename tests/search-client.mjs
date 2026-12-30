@@ -117,7 +117,7 @@ async function settle(name, Component, props) {
     const changed = dirty
     dirty = false
     await new Promise((resolve) => setTimeout(resolve, 200))
-    if (!changed) {
+    if (!changed && !dirty) {
       tree = renderComponent(name, Component, props)
       break
     }
@@ -408,6 +408,9 @@ let rejectOutputChange
 let outputQueries = 0
 globalThis.fetch = async (url, init) => {
   const body = init === undefined || init.body === undefined ? {} : JSON.parse(init.body)
+  if (String(url).includes('/dswb-msg-edit/state')) {
+    return { ok: true, json: async () => ({ ok: true, inactive: [] }) }
+  }
   if (String(url).includes('/archived-sessions/storage')) {
     return {
       ok: true,

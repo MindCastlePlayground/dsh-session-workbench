@@ -7,7 +7,8 @@
 // inherited prefixes).
 
 import { canonicalForkCut, sharesForkPrefixAt } from './lineage.js'
-import { EDIT_EVENT_SOURCE, isSeqHidden, mergeRanges, rebuildEditTree } from '../message-edit/tree.js'
+import { EDIT_EVENT_SOURCE, computeTreeView, isSeqHidden, rebuildEditTree } from '../message-edit/tree.js'
+import { editsAt, eventVersions } from '../message-edit/targets.js'
 
 const MAX_PREVIEW_LEN = 76
 
@@ -71,12 +72,11 @@ function classifyAutoSourceKind(msg) {
 }
 
 /**
- * Compute the "latest/main" view of an in-session edit tree:
- * for each branchPoint on the main path, its latest resent version is treated
- * as the primary trunk, while older versions are collected in `supersededRanges`
- * and surfaced via `editHistoryByStartSeq`.
+ * Compute the selected view of an in-session edit tree:
+ * for each branchPoint on the active path, its selected version is treated as
+ * the primary trunk, while inactive versions are collected in `supersededRanges`.
  */
-function buildLatestEditView(events) {
+function buildActiveEditView(events) {
   let hasEditHook = false
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i]
@@ -89,43 +89,23 @@ function buildLatestEditView(events) {
   const tree = rebuildEditTree(events)
   if (!tree.branchPoints.size) return null
 
-  const mainVersions = new Set(['root'])
-  let changed = true
-  while (changed) {
-    changed = false
-    for (const bp of tree.branchPoints.values()) {
-      if (!mainVersions.has(bp.parentVersionId) || !bp.versionIds.length) continue
-      const latestId = bp.versionIds[bp.versionIds.length - 1]
-      if (!mainVersions.has(latestId)) {
-        mainVersions.add(latestId)
-        changed = true
-      }
-    }
-  }
-
-  const rawSuperseded = []
-  for (const ver of tree.versions.values()) {
-    if (mainVersions.has(ver.id)) continue
-    for (const seg of ver.segments) {
-      rawSuperseded.push({ start: seg.start, end: seg.end === null ? Infinity : seg.end })
-    }
-  }
-  const supersededRanges = mergeRanges(rawSuperseded)
+  const { activeVersionIds, hiddenRanges: supersededRanges } = computeTreeView(tree)
+  const mainVersions = new Set(activeVersionIds)
 
   const editHistories = []
   for (const bp of tree.branchPoints.values()) {
     if (!mainVersions.has(bp.parentVersionId) || bp.versionIds.length < 2) continue
     const latestId = bp.versionIds[bp.versionIds.length - 1]
-    const latestVer = tree.versions.get(latestId)
-    if (!latestVer) continue
-    const latestStart = latestVer.segments?.[0]?.start ?? null
+    const activeVer = tree.versions.get(bp.activeVersionId)
+    if (!activeVer) continue
+    const activeStart = activeVer.segments?.[0]?.start ?? null
     editHistories.push({
       branchPointId: bp.id,
       anchorCutSeq: bp.anchorCutSeq,
       latestVersionId: latestId,
       activeVersionId: bp.activeVersionId,
-      latestUserMsgSeq: latestVer.userMsgSeq,
-      latestStartSeq: latestStart,
+      activeUserMsgSeq: activeVer.userMsgSeq,
+      activeStartSeq: activeStart,
       totalVersions: bp.versionIds.length,
       versions: bp.versionIds.map((vid, idx) => {
         const v = tree.versions.get(vid)
@@ -151,15 +131,45 @@ function buildLatestEditView(events) {
 /**
  * Extract lightweight turn descriptors from a session event log.
  * - Filters out superseded edit versions from the main trunk while attaching
- *   `editHistory` to the latest resent turn (so old messages remain accessible).
+ *   `editHistory` to the selected turn (so old messages remain accessible).
  * - Merges Goal-mode triggered turns into the preceding triggering turn node
  *   with `goalGroup` metadata instead of emitting standalone Goal nodes.
  * - Assigns continuous 1-based logical `turn` numbers while preserving `rawTurn`.
  */
 export function extractSessionTurns(events) {
   if (!Array.isArray(events) || events.length === 0) return []
-  const editView = buildLatestEditView(events)
+  const editView = buildActiveEditView(events)
   const supersededRanges = editView?.supersededRanges ?? []
+  const rawTurns = collectRawTurns(events, supersededRanges)
+  return groupTurns(rawTurns, editView)
+}
+
+// Each edit starts at its parent's last logical turn. A switch resumes that
+// version's counter, even when a different version was appended in between.
+export function editTurnNumbers(events, tree = rebuildEditTree(events)) {
+  if (!tree.branchPoints.size) return
+  const ranges = []
+  for (const version of tree.versions.values()) {
+    const parent = tree.branchPoints.get(version.branchPointId)?.parentVersionId
+    for (const segment of version.segments) ranges.push({ ...segment, id: version.id, parent })
+  }
+  ranges.sort((a, b) => a.start - b.start)
+  const counters = new Map()
+  const numbers = {}
+  let index = 0
+  for (const turn of collectRawTurns(events, [])) {
+    while (index < ranges.length && (ranges[index].end ?? Infinity) < turn.endSeq) index++
+    const range = ranges[index]?.start <= turn.endSeq ? ranges[index] : null
+    const id = range?.id ?? 'root'
+    let number = counters.get(id) ?? counters.get(range?.parent) ?? 0
+    if (turn.hasRealUser || !number) number++
+    counters.set(id, number)
+    if (number !== turn.rawTurn) numbers[turn.rawTurn] = number
+  }
+  return numbers
+}
+
+function collectRawTurns(events, supersededRanges) {
   const rawTurns = []
   let current = null
   let pendingUserText = ''
@@ -274,12 +284,20 @@ export function extractSessionTurns(events) {
 
     if (ev.type === 'turn/end') {
       if (current) {
+        if (ev.data?.interrupted === true || ['interrupted', 'aborted', 'cancelled', 'canceled'].includes(ev.data?.reason?.kind)) {
+          current.interrupted = true
+          current.interruption = { seq, ...(ev.data?.reason ? { reason: ev.data.reason } : {}) }
+        }
         flushCurrent(seq)
       }
       continue
     }
 
     if (current) {
+      if (ev.data?.interrupted === true) {
+        current.interrupted = true
+        current.interruption = { seq, ...(ev.data?.reason ? { reason: ev.data.reason } : {}) }
+      }
       current.endSeq = Math.max(current.endSeq, seq)
     }
   }
@@ -300,6 +318,10 @@ export function extractSessionTurns(events) {
     })
   }
 
+  return rawTurns
+}
+
+function groupTurns(rawTurns, editView) {
   // Merge non-user auto-triggered turns (goal, background job wake, subagent wake,
   // schedule, or other non-human triggers) into the preceding turn node, and assign
   // continuous 1-based logical turn numbers while keeping `rawTurn`.
@@ -309,6 +331,10 @@ export function extractSessionTurns(events) {
       const prev = turns[turns.length - 1]
       const kind = rt.autoKind || 'auto'
       prev.endSeq = Math.max(prev.endSeq, rt.endSeq)
+      if (rt.interrupted) {
+        prev.interrupted = true
+        prev.interruption = rt.interruption
+      }
       if (!prev.autoGroup) {
         prev.autoGroup = {
           count: 2,
@@ -350,6 +376,8 @@ export function extractSessionTurns(events) {
       preview: rt.preview,
       messageId: rt.messageId,
       timestamp: rt.timestamp,
+      interrupted: rt.interrupted === true,
+      ...(rt.interruption ? { interruption: rt.interruption } : {}),
     }
     turns.push(entry)
   }
@@ -358,11 +386,11 @@ export function extractSessionTurns(events) {
   if (editView?.editHistories?.length && turns.length) {
     for (const eh of editView.editHistories) {
       let target = null
-      if (Number.isSafeInteger(eh.latestUserMsgSeq)) {
-        target = turns.find((t) => eh.latestUserMsgSeq >= t.startSeq && eh.latestUserMsgSeq <= t.endSeq)
+      if (Number.isSafeInteger(eh.activeUserMsgSeq)) {
+        target = turns.find((t) => eh.activeUserMsgSeq >= t.startSeq && eh.activeUserMsgSeq <= t.endSeq)
       }
-      if (!target && Number.isSafeInteger(eh.latestStartSeq)) {
-        target = turns.find((t) => t.startSeq >= eh.latestStartSeq)
+      if (!target && Number.isSafeInteger(eh.activeStartSeq)) {
+        target = turns.find((t) => t.startSeq >= eh.activeStartSeq)
       }
       if (target) {
         target.editHistory = {
@@ -447,6 +475,7 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
       isRunning: raw.isRunning === true,
       events,
       turns,
+      inactive: Array.isArray(raw.inactive) ? raw.inactive : null,
     })
   }
 
@@ -489,6 +518,13 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
   for (const s of byId.values()) {
     const p = s.parentSession
     if (!p || p === s.id || !byId.has(p)) continue
+    // A fork made on an unselected edit can still be opened independently.
+    // Do not draw an edge to a different version of its parent.
+    const parent = byId.get(p)
+    if (Number.isSafeInteger(s.inheritedEventCount) && s.inheritedEventCount > 0) {
+      parent.inactive ??= eventVersions(parent.events)
+      if (editsAt(parent.inactive, s.inheritedEventCount - 1)) continue
+    }
     // Verify adding s -> p does not create a cycle.
     let walker = p
     let cycle = false
@@ -565,7 +601,6 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
   let totalTurns = 0
   let branchPointCount = 0
   let maxFanout = 0
-
   const buildNode = (id, parentNode, depth) => {
     const s = nodeById.get(id)
     if (!s) return null
@@ -654,6 +689,8 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
         preview: t.preview || `第 ${t.turn} 轮`,
         messageId: t.messageId ?? null,
         timestamp: t.timestamp,
+        interrupted: t.interrupted === true,
+        ...(t.interruption ? { interruption: { ...t.interruption } } : {}),
         ...(t.autoGroup ? { autoGroup: { ...t.autoGroup, kinds: { ...t.autoGroup.kinds } } } : {}),
         ...(t.goalGroup ? { goalGroup: { ...t.goalGroup } } : {}),
         ...(t.editHistory ? {

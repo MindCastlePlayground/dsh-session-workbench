@@ -992,11 +992,21 @@ export function createDiskIndex({ filename, catalog, read, readStage, readLive, 
         }
         found = matches.map(row => row.id)
       }
+      const versions = new Map()
+      const parent = db.prepare("SELECT json_extract(payload, '$.inactive') AS ranges FROM sessions WHERE id=? AND deleted=0")
       for (let offset = 0; offset < found.length; offset += SCAN_BATCH_SIZE) {
         for (const id of found.slice(offset, offset + SCAN_BATCH_SIZE)) {
           const row = direct.get(id)
           if (row && (includeDeleted || !row.deleted)) {
-            yield { ...JSON.parse(row.payload), deleted: Boolean(row.deleted) }
+            const entry = JSON.parse(row.payload)
+            if (entry.origin === 'side' && entry.parentSession && entry.sourceCut) {
+              if (!versions.has(entry.parentSession)) {
+                const raw = parent.get(entry.parentSession)?.ranges
+                versions.set(entry.parentSession, raw ? JSON.parse(raw) : [])
+              }
+              entry.sourceInactive = versions.get(entry.parentSession)
+            }
+            yield { ...entry, deleted: Boolean(row.deleted) }
           }
         }
       }

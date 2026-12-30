@@ -1,3 +1,5 @@
+import { editsAt } from '../message-edit/targets.js'
+import { switchEdits, VERSION_CHANGE } from '../message-edit/switch.js'
 import { activeSidechatId, openSidechat, requestSidechat } from '../sidechat/navigation.js'
 import { resolveBranchPointAnchor } from '../manager/client/logic.js'
 import { extractHighlightWords, fieldMatchWords, matchingSearchClauses, matchesTextForField, parseSearchQuery } from './query-syntax.js'
@@ -296,6 +298,8 @@ export function createSearchClient(React) {
     'file.edited': '改动文件',
     'error.only': '报错',
     'global.building': '正在建立核心索引（标题 / 输入 / 输出）…',
+    'global.includeInactive': '包含未选中的编辑版本',
+    'global.inactive': '未选中版本',
     'global.includeDeleted': '包含已删除会话',
     'global.deleted': '已删除',
     'global.ready': '核心索引已就绪 · 共 {count} 个会话',
@@ -491,6 +495,8 @@ export function createSearchClient(React) {
     'file.edited': 'Edited file',
     'error.only': 'Error',
     'global.building': 'Building core index (titles / inputs / outputs)…',
+    'global.includeInactive': 'Include inactive edits',
+    'global.inactive': 'Inactive edit',
     'global.includeDeleted': 'Include deleted sessions',
     'global.deleted': 'Deleted',
     'global.ready': 'Core index ready · {count} sessions',
@@ -1484,7 +1490,9 @@ export function createSearchClient(React) {
    * `filters` narrows the window to the last N Turns and/or a calendar date range; `scope`
    * keeps only questions, only replies, or both (the panel never indexes Session titles).
    */
-  function searchConversation(order, nodes, query, filters, scope, mirrored) {
+  function searchConversation(order, nodes, query, filters, scope, mirrored, inactive, includeInactive, turnNumbers) {
+    const editOf = node => editsAt(inactive, messageSeq(node))
+    if (inactive?.length && !includeInactive) order = order.filter(key => !editOf(nodes.get(key) ?? {}))
     if (scope === 'none') return EMPTY_RESULTS
     const parsed = parseSearchQuery(query)
     const local = term => !term.field || ['question', 'paragraph', 'file'].includes(term.field)
@@ -1570,7 +1578,7 @@ export function createSearchClient(React) {
       if (matches >= MAX_RESULTS) { truncated = true; break }
       const header = turnQuestions.get(turn)
       if (group === null || group.turn !== turn) {
-        group = { turn, question: header?.text ?? '', questionWords: new Set(), items: [] }
+        group = { turn, logicalTurn: turnNumbers?.[turn], question: header?.text ?? '', questionWords: new Set(), items: [] }
         groups.push(group)
       }
       const fileWords = unit.files.map(name => fieldMatchWords('file', name, active.clauses, unqualifiedFields))
@@ -1581,7 +1589,7 @@ export function createSearchClient(React) {
       }
       group.items.push({
         id: node.key + ':' + unit.index,
-        key: node.key, seq: messageSeq(node), turn, role,
+        key: node.key, seq: messageSeq(node), turn, role, edits: editOf(node),
         index: base + unit.index, localIndex: unit.index,
         kind: unit.kind, total: numbered,
         anchor: unit.kind === 'file' ? fileHits[0] : sliceText(unit.text, 0, PARAGRAPH_ANCHOR_CHARS),
@@ -2818,7 +2826,7 @@ export function createSearchClient(React) {
 
   /** Ask the Host for one page of global results. */
   function fetchGlobalSearch(query, scope, signal, filters, offset, pageSize, revision, fields, surface, order, refresh) {
-    const body = { action: 'search', query, scope, surface, order, refresh, matchSources: true }
+    const body = { action: 'search', query, scope, surface, order, refresh, matchSources: true, includeInactive: filters?.includeInactive === true }
     if (Array.isArray(fields)) body.fields = fields
     if (filters !== undefined) body.filters = filters
     if (typeof offset === 'number' && Number.isFinite(offset) && offset >= 0) body.offset = Math.floor(offset)
@@ -3261,6 +3269,8 @@ export function createSearchClient(React) {
       beginOpening(sessionId, title, { ...jump, turn: jump.logicalTurn ?? jump.turn })
       requestJump(sessionId, { ...jump, side: true })
     }
+    // Only an explicit branch-tree navigation may move the main reader.
+    if (jump?.kind !== 'side-turn') return true
     const sourceFailed = () => {
       if (signal.aborted) return
       if (openingState.active) {
@@ -3675,6 +3685,31 @@ export function createSearchClient(React) {
     const loadingOlder = useSession((snapshot) => snapshot.loadingOlder)
 
     const [query, setQuery] = useState(() => storedQuery(sessionId))
+    const [includeInactive, setIncludeInactive] = useState(false)
+    const [inactive, setInactive] = useState(null)
+    const [turnNumbers, setTurnNumbers] = useState(null)
+    useEffect(() => {
+      const controller = new AbortController()
+      setInactive(null)
+      setResponse(null)
+      const update = ({ detail }) => {
+        if (detail.sessionId === sessionId) {
+          controller.abort()
+          setResponse(null)
+          setTurnNumbers(detail.turnNumbers)
+          setInactive(detail.inactive ?? [])
+        }
+      }
+      window.addEventListener?.(VERSION_CHANGE, update)
+      fetch(apiUrl('/dswb-msg-edit/state') + '?sessionId=' + encodeURIComponent(sessionId), { signal: controller.signal })
+        .then(res => res.json()).then(data => {
+          if (controller.signal.aborted) return
+          if (!data.ok) throw new Error(data.error || '无法读取编辑版本')
+          setTurnNumbers(data.turnNumbers)
+          setInactive(data.inactive ?? [])
+        }).catch(err => { if (!controller.signal.aborted) setError(err.message) })
+      return () => { controller.abort(); window.removeEventListener?.(VERSION_CHANGE, update) }
+    }, [sessionId])
     const [filters, setFilters] = useState(() => panelPositions.get(sessionId)?.filters || defaultFilters())
     const [scope, setScope] = useState(() => panelPositions.get(sessionId)?.scope || 'all')
     /* The row that was opened last (or that a global jump landed on): both lists mark it the same. */
@@ -3700,7 +3735,7 @@ export function createSearchClient(React) {
       storeQuery(sessionId, next)
     })
     // Streaming more text can reuse the current list. Editing its search cannot.
-    const searchKey = JSON.stringify([sessionId, query.trim(), scope, filters])
+    const searchKey = JSON.stringify([sessionId, query.trim(), scope, filters, includeInactive])
     const current = !composing && response?.key === searchKey
     const results = current ? response.value : EMPTY_RESULTS
 
@@ -3795,7 +3830,7 @@ export function createSearchClient(React) {
     /* Enter flushes the latest edit before navigating, even during the debounce. */
     const queuedSearch = useRef(null)
     useEffect(() => {
-      if (composing) return undefined
+      if (composing || !inactive) return undefined
       const trimmed = query.trim()
       if (trimmed === '') {
         setResponse(null)
@@ -3806,7 +3841,7 @@ export function createSearchClient(React) {
         clearTimeout(timer)
         queuedSearch.current = null
         try {
-          const results = searchConversation(order, nodeStore, trimmed, filters, scope, mirrored.current)
+          const results = searchConversation(order, nodeStore, trimmed, filters, scope, mirrored.current, inactive, includeInactive, turnNumbers)
           setResponse({ key: searchKey, value: results })
           setError('')
           /* Search itself marks the hits; clicking a result still narrows it to that paragraph. */
@@ -3825,7 +3860,7 @@ export function createSearchClient(React) {
       queuedSearch.current = run
       const timer = setTimeout(run, SEARCH_DEBOUNCE_MS)
       return () => { clearTimeout(timer); queuedSearch.current = null }
-    }, [query, order, nodeStore, running, filters, scope, composing, searchKey])
+    }, [query, order, nodeStore, running, filters, scope, composing, searchKey, inactive, includeInactive, turnNumbers])
 
     /* Typing never pages history: the conversation scrollport must stay where the reader left it.
        Only a pick whose row is outside the loaded window loads older pages (see onPick + the
@@ -3876,8 +3911,13 @@ export function createSearchClient(React) {
       if (picked) bodyRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
     }, [sessionId, selection, picked, scope, filters, query])
 
-    const onPick = (item) => {
+    const onPick = async (item) => {
       if (!item) return
+      if (item.edits) {
+        try {
+          if (!await switchEdits(sessionId, item.edits, true)) return
+        } catch (failure) { setError(failure.message); return }
+      }
       setSelection(item)
       setLoadingTarget(item.id)
       setError('')
@@ -3955,7 +3995,7 @@ export function createSearchClient(React) {
             h(
               'div',
               { className: 'dsh-csearch-group-head' },
-              h('span', { className: 'dsh-csearch-turn' }, t('group.turn', { turn: group.turn })),
+              h('span', { className: 'dsh-csearch-turn' }, t('group.turn', { turn: group.logicalTurn ?? group.turn })),
               h(
                 'span',
                 { className: 'dsh-csearch-question', title: group.question },
@@ -3979,6 +4019,7 @@ export function createSearchClient(React) {
                   'span',
                   { className: 'dsh-csearch-meta' },
                   h('span', null, t('role.' + item.role)),
+                  item.edits && h('span', null, t('global.inactive') + ' ' + item.edits.at(-1).index),
                   h('span', null, item.kind === 'file' ? t('file.only') : t('para.index', { index: item.index })),
                   typeof item.hits === 'number' && item.hits > 1
                     ? h('span', { className: 'dsh-csearch-hits' }, t('global.paragraph.hits', { count: item.hits }))
@@ -4049,6 +4090,9 @@ export function createSearchClient(React) {
               return h(
                 'div',
                 { className: 'dsh-csearch-scopes', role: 'group', 'aria-label': t('panel.scope.label') },
+                inactive?.length > 0 && h('label', { className: 'dsh-csearch-scope-check' },
+                  h('input', { type: 'checkbox', checked: includeInactive, onChange: e => setIncludeInactive(e.target.checked) }),
+                  t('global.includeInactive')),
                 PANEL_SCOPE_FIELDS.map((item) => {
                   const checked = activeSet.has(item.id)
                   return h(
@@ -4201,6 +4245,8 @@ export function createSearchClient(React) {
     const outputToggleRef = useRef(null)
     const noticeTimerRef = useRef(null)
     const capInputId = useMemo(() => 'dsh-search-capacity-' + ++capacityInputSequence, [])
+    const [includeInactive, setIncludeInactive] = useState(() => globalMemory.includeInactive === true)
+    const [versionError, setVersionError] = useState('')
     const [includeDeleted, setIncludeDeleted] = useState(() => globalMemory.includeDeleted ?? false)
     const [revisionUpdated, setRevisionUpdated] = useState(false)
     const [pageRestarted, setPageRestarted] = useState(false)
@@ -4242,7 +4288,7 @@ export function createSearchClient(React) {
       clause.positives.some(usesOutput) || clause.negatives.some(usesOutput))
     const waitingForOutput = searchesOutput && savingOption?.output === true
     const searchKey = !trimmed || !scopeFields.length ? null
-      : JSON.stringify([trimmed, scopeFields, filters, includeDeleted, offset, surface, order, searchesOutput && outputsEnabled])
+      : JSON.stringify([trimmed, scopeFields, filters, includeDeleted, includeInactive, offset, surface, order, searchesOutput && outputsEnabled])
     const result = !composing && !waitingForOutput && response?.key === searchKey ? response.value : null
     const error = !waitingForOutput && request?.key === searchKey ? request.error : ''
     const status = composing ? 'composing' : !searchKey ? 'idle' : waitingForOutput ? 'loading'
@@ -4468,7 +4514,18 @@ export function createSearchClient(React) {
     const activityKey = useMemo(() => JSON.stringify(Object.entries(sessionIndex ?? {}).map(
       ([id, row]) => [id, row?.updatedAt, row?.running, row?.title])), [sessionIndex])
     const lastActivity = useRef(activityKey)
-    const needsRefresh = useRef(false)
+    const needsRefresh = useRef(globalMemory.editsChanged === true)
+    useEffect(() => {
+      const changed = () => {
+        needsRefresh.current = true
+        globalMemory.editsChanged = true
+        globalMemory.response = null
+        setOffset(0)
+        setTick(n => n + 1)
+      }
+      window.addEventListener?.(VERSION_CHANGE, changed)
+      return () => window.removeEventListener?.(VERSION_CHANGE, changed)
+    }, [])
     useEffect(() => {
       if (activityKey === lastActivity.current) return undefined
       const timer = setTimeout(() => {
@@ -4504,10 +4561,10 @@ export function createSearchClient(React) {
         if (controller.signal.aborted || reqId !== requestSeqRef.current) return
         setRequest({ key: searchKey, error: '' })
         const last = globalMemory.response?.value
-        fetchGlobalSearch(trimmed, scope, controller.signal, { ...filters, includeDeleted }, offset, DEFAULT_PAGE_SIZE, pageRevisionRef.current, scopeFields, surface, order, needsRefresh.current).then(
+        fetchGlobalSearch(trimmed, scope, controller.signal, { ...filters, includeDeleted, includeInactive }, offset, DEFAULT_PAGE_SIZE, pageRevisionRef.current, scopeFields, surface, order, needsRefresh.current).then(
           (value) => {
             if (controller.signal.aborted || reqId !== requestSeqRef.current) return
-            if (offset === 0) needsRefresh.current = false
+            if (offset === 0) { needsRefresh.current = false; globalMemory.editsChanged = false }
             // An offset only refers to the original order. Never present a
             // disappeared last page as an empty search, even on an older host.
             const reordered = (offset > 0 || revealPage.current) && last?.pageOrder && last.pageOrder !== value.pageOrder
@@ -4873,8 +4930,20 @@ export function createSearchClient(React) {
       setPicked(key)
       setPendingRow(key)
     }, [])
+    const prepareTarget = async (session, row) => {
+      setVersionError('')
+      try {
+        if (session.sourceEdits && !await switchEdits(session.parentSession, session.sourceEdits, true)) return false
+        if (row?.edits && !await switchEdits(session.id, row.edits, true)) return false
+        return true
+      } catch (failure) {
+        setVersionError(failure.message)
+        return false
+      }
+    }
     const openSession = useCallback(
-      (session) => {
+      async (session) => {
+        if (session.sourceEdits && !await prepareTarget(session)) return
         markOpened('s:' + session.id)
         openTarget(session.id, null, titleOf(session), session)
       },
@@ -4883,7 +4952,8 @@ export function createSearchClient(React) {
     /* The panel mirrors this query after the jump: same words, same window, same landing. */
     const jumpQuery = result === null || typeof result.query !== 'string' ? '' : result.query
     const openQuestion = useCallback(
-      (session, question) => {
+      async (session, question) => {
+        if ((session.sourceEdits || question.edits) && !await prepareTarget(session, question)) return
         markOpened('q:' + session.id + ':' + question.seq)
         openTarget(
           session.id,
@@ -4906,7 +4976,8 @@ export function createSearchClient(React) {
     const pickKey = (session, question, paragraph) =>
       [session.id, question.seq, paragraph.kind, paragraph.seq, paragraph.index].join('|')
     const openParagraph = useCallback(
-      (session, question, paragraph) => {
+      async (session, question, paragraph) => {
+        if ((session.sourceEdits || paragraph.edits) && !await prepareTarget(session, paragraph)) return
         markOpened(pickKey(session, question, paragraph))
         openTarget(
           session.id,
@@ -4992,7 +5063,8 @@ export function createSearchClient(React) {
             : editedFile
               ? h('span', { className: 'dsh-cg-para-tag--edit' }, t('file.edited'))
               : h('span', null, fileOnly ? t('file.only') : t('global.paragraph.label', { index: paragraph.index })),
-          paragraph.surface ? h('span', { className: 'dsh-cg-surface' }, t('global.' + paragraph.surface)) : null,
+          paragraph.edits || session.sourceEdits ? h('span', { className: 'dsh-cg-surface' }, t('global.inactive') + ' ' + (paragraph.edits ?? session.sourceEdits).at(-1).index)
+            : paragraph.surface ? h('span', { className: 'dsh-cg-surface' }, t('global.' + paragraph.surface)) : null,
           typeof paragraph.hits === 'number' && paragraph.hits > 1
             ? h('span', { className: 'dsh-cg-para-hits' }, t('global.paragraph.hits', { count: paragraph.hits }))
             : null,
@@ -5024,7 +5096,8 @@ export function createSearchClient(React) {
       const expandable = paragraphs.length > 0
       const traceOnly = question.surface && question.surface !== 'current'
       const label = h('span', { className: 'dsh-cg-q-tag' }, t('global.question.label', { number: question.logicalTurn ?? question.number }),
-        question.surface ? ' · ' + t('global.' + question.surface) : '')
+        question.edits || session.sourceEdits ? ' · ' + t('global.inactive') + ' ' + (question.edits ?? session.sourceEdits).at(-1).index
+          : question.surface ? ' · ' + t('global.' + question.surface) : '')
       const text = h(
         'span',
         { className: 'dsh-cg-q-text', title: question.text },
@@ -5152,6 +5225,8 @@ export function createSearchClient(React) {
             !canExpand && titleHit && !details
               ? h('span', { className: 'dsh-cg-kind-pill dsh-cg-kind-pill--title' }, t('global.badge.titleOnly'))
               : null,
+            !canExpand && session.sourceEdits ? h('span', { className: 'dsh-cg-kind-pill' },
+              t('global.inactive') + ' ' + session.sourceEdits.at(-1).index) : null,
             hits > 0 ? h('span', { className: 'dsh-cg-hits' }, t('global.resultCount', { count: hits })) : null,
             session.deleted
               ? h('span', { className: 'dsh-cg-kind-pill dsh-cg-deleted' }, t('global.deleted'))
@@ -5513,6 +5588,7 @@ export function createSearchClient(React) {
     const optionSummary = [
       supportsSurfaces && surface !== 'all' && t('global.' + surface),
       order !== 'time' && t('global.' + order),
+      includeInactive && t('global.includeInactive'),
       includeDeleted && t('global.includeDeleted'),
     ].filter(Boolean)
     const syntaxExamples = [
@@ -5918,6 +5994,12 @@ export function createSearchClient(React) {
             resetPage()
           } }, ['time', 'relevance'].map(id => h('option', { key: id, value: id }, t('global.' + id)))),
           h('label', { className: 'dsh-cg-scope-label' },
+            h('input', { type: 'checkbox', checked: includeInactive, onChange: event => {
+              globalMemory.includeInactive = event.target.checked
+              setIncludeInactive(event.target.checked)
+              resetPage()
+            } }), ' ', t('global.includeInactive')),
+          h('label', { className: 'dsh-cg-scope-label' },
             h('input', { type: 'checkbox', checked: includeDeleted, onChange: (event) => {
               savedFilters.current = true
               setIncludeDeleted(event.target.checked)
@@ -5979,6 +6061,7 @@ export function createSearchClient(React) {
                   ),
             ),
         stats === null || contentCount === 0 ? null : h('div', { className: 'dsh-cg-legend' }, t('global.legend')),
+        versionError && h('div', { className: 'dsh-cg-state', role: 'alert' }, versionError),
         indexError
           ? h('div', { className: 'dsh-cg-state', role: 'alert' },
               h('strong', null, t('global.error')),
@@ -6140,6 +6223,15 @@ export function createSearchClient(React) {
   }
 
   function apply(ctx, history) {
+    ctx.effect(() => {
+      const invalidate = () => {
+        globalMemory.editsChanged = true
+        globalMemory.response = null
+        globalMemory.offset = 0
+      }
+      window.addEventListener?.(VERSION_CHANGE, invalidate)
+      return () => window.removeEventListener?.(VERSION_CHANGE, invalidate)
+    })
     navigation = history
     const t = ctx.locale.bind(NS)
 

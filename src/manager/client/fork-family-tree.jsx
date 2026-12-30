@@ -16,6 +16,7 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { switchEdits, VERSION_CHANGE } from '../../message-edit/switch.js'
 import { activeSidechatId, requestSidechat } from '../../sidechat/navigation.js'
 
 const VIEW_SLOT_NAME = 'conversation.view'
@@ -206,7 +207,15 @@ const FORK_TREE_CSS = `
 @media (hover:hover){.dswb-fft-turn-card:hover{border-color:var(--fft-stroke)}}
 .dswb-fft-turn-card.is-selected{border-color:var(--dsw-alias-state-business-primary,#5b7cfa);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 26%,transparent)}
 .dswb-fft-turn-head{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:10px;color:var(--dsw-alias-label-tertiary,#8b95a7);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.dswb-fft-turn-badges{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.dswb-fft-turn-badges{display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:100%}
+.dswb-fft-interrupted{color:var(--dsw-alias-state-warn-primary,#c0782a);font-size:10px;line-height:16px;font-weight:600;white-space:nowrap}
+.dswb-fft-turn-badges .dswb-fft-side{padding:1px 3px;font-size:10px;gap:2px}
+.dswb-fft-turn-badges .dswb-fft-edit-pill{padding:0 4px;color:var(--dsw-alias-label-primary);background:var(--fft-tint)}
+.dswb-fft-turn-badges .dswb-fft-goal-pill{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dswb-fft-stack-top-row .dswb-fft-stack-range{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dswb-fft-stack-top-row .dswb-fft-stack-count,.dswb-fft-stack-top-row .dswb-fft-stack-badges{flex:none}
+.dswb-fft-stack-top-row .dswb-fft-stack-count{padding:1px 3px;gap:1px}
+.dswb-fft-stack-top .dswb-fft-stack-top-row{gap:3px}
 .dswb-fft-turn-card.is-edited,.dswb-fft-fork-card.is-edited{border-color:color-mix(in srgb,#f59e0b 65%,var(--dsw-alias-border-l2,#8885));box-shadow:3px 3px 0 color-mix(in srgb,#f59e0b 24%,var(--dsw-alias-bg-layer-1,#161b26)),6px 6px 0 color-mix(in srgb,#f59e0b 12%,var(--dsw-alias-bg-layer-1,#161b26))}
 .dswb-fft-edit-pill{appearance:none;display:inline-flex;align-items:center;gap:2px;font-size:9.5px;font-weight:600;padding:0 5px;height:16px;line-height:16px;border-radius:999px;border:.5px solid color-mix(in srgb,#f59e0b 48%,transparent);background:color-mix(in srgb,#f59e0b 16%,transparent);color:color-mix(in srgb,#fbbf24 82%,var(--dsw-alias-label-primary,inherit));cursor:pointer;white-space:nowrap}
 @media (hover:hover){.dswb-fft-edit-pill:hover{background:color-mix(in srgb,#f59e0b 28%,transparent)}}
@@ -220,9 +229,9 @@ const FORK_TREE_CSS = `
 .dswb-fft-branch-card.is-working,.dswb-fft-turn-card.is-working,.dswb-fft-fork-card.is-working,.dswb-fft-stack.is-working .dswb-fft-stack-top{border-color:var(--dsw-alias-state-business-primary,#5b7cfa)!important;animation:dswb-fft-working-pulse 1.5s ease-in-out infinite}
 .dswb-fft-working-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#38bdf8;box-shadow:0 0 0 2px color-mix(in srgb,#38bdf8 30%,transparent);flex:none;animation:dswb-fft-working-pulse 1.5s ease-in-out infinite}
 @media (prefers-reduced-motion:reduce){.dswb-fft-flow-line{stroke-dasharray:none;animation:none}.dswb-fft-branch-card.is-working,.dswb-fft-turn-card.is-working,.dswb-fft-fork-card.is-working,.dswb-fft-stack.is-working .dswb-fft-stack-top,.dswb-fft-working-dot{animation:none;box-shadow:0 0 0 2px var(--dsw-alias-state-business-primary,#5b7cfa)}}
-.dswb-fft-edit-pop{position:fixed;z-index:2147483610;width:min(320px,calc(100vw - 24px));max-height:min(340px,calc(100vh - 80px));overflow-y:auto;padding:8px;border-radius:12px;background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-layer-2,#1b2230));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(20px) saturate(140%));box-shadow:var(--dsw-elevation-prominent,0 10px 28px rgba(0,0,0,.38)),inset 0 0 0 1px color-mix(in srgb,#f59e0b 42%,var(--dsw-alias-border-l2,#8884));color:var(--dsw-alias-label-primary,#e6eaf2);display:flex;flex-direction:column;gap:5px}
+.dswb-fft-edit-pop{position:fixed;box-sizing:border-box;z-index:2147483610;width:min(320px,calc(100vw - 24px));max-height:min(340px,calc(100vh - 80px));overflow-y:auto;padding:8px;border-radius:12px;background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-layer-2,#1b2230));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(20px) saturate(140%));box-shadow:var(--dsw-elevation-prominent,0 10px 28px rgba(0,0,0,.38)),inset 0 0 0 1px color-mix(in srgb,#f59e0b 42%,var(--dsw-alias-border-l2,#8884));color:var(--dsw-alias-label-primary,#e6eaf2);display:flex;flex-direction:column;gap:5px}
 .dswb-fft-edit-pop-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 5px;font-size:11px;font-weight:600;color:color-mix(in srgb,#fbbf24 80%,var(--dsw-alias-label-primary,inherit));border-bottom:.5px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2))}
-.dswb-fft-edit-ver{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border-radius:8px;border:.5px solid transparent;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#161b26) 75%,transparent);color:inherit;font:inherit;font-size:11.5px;text-align:left;cursor:pointer;transition:background-color .14s ease,border-color .14s ease}
+.dswb-fft-edit-ver{display:flex;flex:none;box-sizing:border-box;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border-radius:8px;border:.5px solid transparent;background:color-mix(in srgb,var(--dsw-alias-bg-layer-1,#161b26) 75%,transparent);color:inherit;font:inherit;font-size:11.5px;text-align:left;cursor:pointer;transition:background-color .14s ease,border-color .14s ease}
 @media (hover:hover){.dswb-fft-edit-ver:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.16))}}
 .dswb-fft-edit-ver.is-latest{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 42%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#5b7cfa) 12%,transparent)}
 .dswb-fft-edit-ver-main{flex:1;min-width:0;display:flex;align-items:center;gap:5px;overflow:hidden}
@@ -341,7 +350,7 @@ export function segmentBranchTurns(sessionId, ownTurns, forkTurnsSet, foldThresh
     if (forkTurnsSet.has(t.turn)) {
       flushRun()
       segments.push({ kind: 'fork', id: `${sessionId}:fork-${t.turn}`, turn: t })
-    } else if (sideTurns?.has(t.turn)) {
+    } else if (sideTurns?.has(t.turn) || t.editHistory || t.interrupted) {
       flushRun()
       segments.push({ kind: 'turn', id: sessionId + ':t' + t.turn, turn: t })
     } else {
@@ -1307,7 +1316,8 @@ function ForkFamilyTreeCanvas({ sessionId, getSideId, openSession, liveRunningId
   const [pages, setPages] = useState(() => position?.pages ?? {})
   const [zoom, setZoom] = useState(() => position?.zoom ?? 1)
   const [menu, setMenu] = useState(null)
-  const [editPopover, setEditPopover] = useState(null) // { x, y, node, turn }
+  const [editPopover, setEditPopover] = useState(null)
+  const editPopoverRef = useRef(null)
   const [renameForm, setRenameForm] = useState(null)
   const [pendingOps, setPendingOps] = useState({})
   const [notice, setNotice] = useState(null)
@@ -1589,36 +1599,92 @@ function ForkFamilyTreeCanvas({ sessionId, getSideId, openSession, liveRunningId
 
   const openEditPopover = useCallback((ev, node, turn) => {
     ev.stopPropagation()
-    const rect = ev.currentTarget.getBoundingClientRect()
-    const x = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - 332))
-    const y = Math.min(rect.bottom + 6, Math.max(12, window.innerHeight - 280))
-    setEditPopover((prev) => (prev && prev.turn === turn && prev.node?.id === node?.id ? null : { x, y, node, turn }))
+    const anchor = ev.currentTarget
+    setEditPopover(prev => prev?.anchor === anchor ? null : { anchor, node, turn })
   }, [])
 
-  const switchEditVersion = useCallback(async (node, branchPointId, version) => {
-    if (!node || node.virtual || !branchPointId || !version?.id) return
-    setEditPopover(null)
-    try {
-      if (!version.isActive) {
-        await fetch('/dswb-msg-edit/switch', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({
-            sessionId: node.id,
-            branchPointId,
-            versionId: version.id,
-          }),
-        })
-      }
-      openSession(node, {
-        turn: version.userMsgSeq != null ? undefined : undefined,
-        startSeq: version.userMsgSeq ?? undefined,
-        messageId: version.messageId ?? null,
-      })
-    } catch {
-      openSession(node)
+  useLayoutEffect(() => {
+    const popup = editPopoverRef.current
+    const viewport = viewportRef.current
+    if (!editPopover || !popup || !viewport) return
+    const { anchor } = editPopover
+    const close = () => setEditPopover(null)
+    const outside = ev => {
+      if (!popup.contains(ev.target) && !anchor.contains(ev.target)) close()
     }
-  }, [openSession])
+    const position = () => {
+      if (!anchor.isConnected) return close()
+      const bounds = viewport.getBoundingClientRect()
+      const card = anchor.closest('.dswb-fft-turn-card, .dswb-fft-fork-card')
+      const rect = (card || anchor).getBoundingClientRect()
+      if (rect.bottom < bounds.top || rect.top > bounds.bottom || rect.right < bounds.left || rect.left > bounds.right) return close()
+      const width = Math.min(320, Math.max(0, bounds.width - 16))
+      const below = bounds.bottom - rect.bottom - 14
+      const above = rect.top - bounds.top - 14
+      popup.style.width = width + 'px'
+      popup.style.left = Math.max(bounds.left + 8, Math.min(rect.left, bounds.right - width - 8)) + 'px'
+      const down = below >= Math.min(340, popup.scrollHeight) || below >= above
+      popup.style.maxHeight = Math.max(0, Math.min(340, down ? below : above)) + 'px'
+      popup.style.top = (down ? rect.bottom + 6 : rect.top - popup.offsetHeight - 6) + 'px'
+    }
+    position()
+    popup.querySelector('[aria-current="true"]')?.focus({ preventScroll: true })
+    const resize = new ResizeObserver(position)
+    resize.observe(viewport)
+    viewport.addEventListener('scroll', position)
+    document.addEventListener('pointerdown', outside, true)
+    return () => {
+      resize.disconnect()
+      viewport.removeEventListener('scroll', position)
+      document.removeEventListener('pointerdown', outside, true)
+    }
+  }, [editPopover])
+
+  const switchingRef = useRef(false)
+  const switchAnchor = useRef(null)
+  const switchEditVersion = useCallback(async (node, branchPointId, version) => {
+    if (switchingRef.current || !version?.id || !branchPointId || node?.virtual) return
+    setEditPopover(null)
+    if (version.isActive) return
+    switchingRef.current = true
+    const previous = layout.items.find(i => i.node.id === node.id && i.seg?.turn?.editHistory?.branchPointId === branchPointId)
+    try {
+      const state = await switchEdits(node.id, [{ branchPointId, versionId: version.id, index: version.index }])
+      if (!state || !mountedRef.current) return
+      switchAnchor.current = { previous, branchPointId, id: node.id, version: version.id }
+      setMenu(null)
+      setSideFocus(null)
+      setSelected(null)
+      await fetchTree()
+    } catch (failure) {
+      showNotice('error', failure.message)
+    } finally {
+      switchingRef.current = false
+    }
+  }, [layout, fetchTree, showNotice])
+
+  useEffect(() => {
+    const onChange = () => { if (!switchingRef.current) scheduleRefresh() }
+    window.addEventListener(VERSION_CHANGE, onChange)
+    return () => window.removeEventListener(VERSION_CHANGE, onChange)
+  }, [scheduleRefresh])
+
+  useLayoutEffect(() => {
+    const anchor = switchAnchor.current
+    const viewport = viewportRef.current
+    if (!anchor || !viewport) return
+    const current = layout.items.find(i => i.node.id === anchor.id && i.seg?.turn?.editHistory?.branchPointId === anchor.branchPointId)
+    if (current?.seg.turn.editHistory.activeVersionId !== anchor.version) return
+    switchAnchor.current = null
+    if (anchor.previous) {
+      viewport.scrollLeft += (current.x - anchor.previous.x) * zoom
+      viewport.scrollTop += (current.y - anchor.previous.y) * zoom
+    }
+    setSelected({ kind: 'turn', id: current.id, turn: current.seg.turn, node: current.node, fanout: current.fanout })
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      viewport.querySelector('.dswb-fft-stage')?.animate?.([{ opacity: .65 }, { opacity: 1 }], { duration: 155, easing: 'ease-out' })
+    }
+  }, [layout, zoom])
 
   const renderSideLink = (sides, turn) => {
     if (!sides?.length) return null
@@ -1633,7 +1699,7 @@ function ForkFamilyTreeCanvas({ sessionId, getSideId, openSession, liveRunningId
       <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4">
         <path d="M3.5 2.5h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-6L3 14v-2.5A2 2 0 0 1 1.5 9.5v-5a2 2 0 0 1 2-2ZM5 6h6M5 8.5h4" />
       </svg>
-      {sides.length} 侧聊
+      {sides.length}{turn && (turn.editHistory || turn.autoGroup || turn.interrupted) ? '' : ' 侧聊'}
     </button>
   }
 
@@ -1642,28 +1708,32 @@ function ForkFamilyTreeCanvas({ sessionId, getSideId, openSession, liveRunningId
     const edit = turn?.editHistory
     const sides = sidesBySession.get(node.id)?.get(turn.turn)
     const blankOrigin = sideFocus?.turn === turn.turn && sessionId === node.id && !sides?.length
-    if (!autoInfo && !edit && !sides?.length && !blankOrigin) return null
+    if (!autoInfo && !edit && !sides?.length && !blankOrigin && !turn.interrupted) return null
+    const compact = Number(Boolean(edit)) + Number(Boolean(sides?.length)) + Number(Boolean(autoInfo)) + Number(Boolean(turn.interrupted)) > 1
     return (
       <span className="dswb-fft-turn-badges">
         {blankOrigin && <span className="dswb-fft-origin">侧聊来源</span>}
+        {turn.interrupted && <span className="dswb-fft-interrupted" title="本轮已被打断" aria-label="已打断">{compact ? 'Ⅱ' : '已打断'}</span>}
         {renderSideLink(sides, turn)}
         {autoInfo && (
           <span
             className="dswb-fft-goal-pill"
             title={autoInfo.title}
           >
-            {autoInfo.badge}
+            {compact ? '×' + autoInfo.count : autoInfo.badge}
           </span>
         )}
         {edit && edit.totalVersions >= 2 && (
           <button
             type="button"
             className="dswb-fft-edit-pill"
+            aria-haspopup="dialog"
+            aria-expanded={editPopover?.turn === turn && editPopover?.node === node}
             title={`查看 T${turn.turn} 的 ${edit.totalVersions} 个编辑重发版本`}
             onDoubleClick={(ev) => ev.stopPropagation()}
             onClick={(ev) => openEditPopover(ev, node, turn)}
           >
-            ✎ {edit.totalVersions}版 ▾
+            ✎ {edit.versions.find(v => v.isActive)?.index}/{edit.totalVersions}
           </button>
         )}
       </span>
@@ -2116,7 +2186,7 @@ function ForkFamilyTreeCanvas({ sessionId, getSideId, openSession, liveRunningId
                           <span className="dswb-fft-stack-range">T{item.seg.firstTurn}–T{item.seg.lastTurn}</span>
                           {foldMeta.pills.length > 0 && (
                             <span className="dswb-fft-stack-badges">
-                              {foldMeta.pills.slice(0, 3).map((p) => (
+                              {(foldMeta.pills.length > 1 ? [{ key: 'mixed', text: '+' + foldMeta.autoTurns, label: foldMeta.pills.map(p => p.label).join('、') }] : foldMeta.pills).map((p) => (
                                 <span key={p.key} className={`dswb-fft-stack-badge${p.isEdit ? ' is-edit' : ''}`} title={p.label}>
                                   {p.text}
                                 </span>
@@ -2298,7 +2368,14 @@ function ForkFamilyTreeCanvas({ sessionId, getSideId, openSession, liveRunningId
           className="dswb-fft-edit-pop"
           role="dialog"
           aria-label={`T${editPopover.turn.turn} 编辑历史`}
-          style={{ left: editPopover.x, top: editPopover.y }}
+          ref={editPopoverRef}
+          onKeyDown={ev => {
+            if (ev.key !== 'Escape') return
+            ev.preventDefault()
+            ev.stopPropagation()
+            setEditPopover(null)
+            editPopover.anchor.focus({ preventScroll: true })
+          }}
           onClick={(ev) => ev.stopPropagation()}
         >
           <div className="dswb-fft-edit-pop-hdr">
@@ -2309,7 +2386,8 @@ function ForkFamilyTreeCanvas({ sessionId, getSideId, openSession, liveRunningId
             <button
               key={v.id}
               type="button"
-              className={`dswb-fft-edit-ver${v.isLatest ? ' is-latest' : ''}`}
+              aria-current={v.isActive ? 'true' : undefined}
+              className={`dswb-fft-edit-ver${v.isActive ? ' is-latest' : ''}`}
               onClick={() => switchEditVersion(editPopover.node, editPopover.turn.editHistory.branchPointId, v)}
             >
               <span className="dswb-fft-edit-ver-main">
@@ -2317,7 +2395,7 @@ function ForkFamilyTreeCanvas({ sessionId, getSideId, openSession, liveRunningId
                 <span className="dswb-fft-edit-ver-prev">{v.preview || '（无预览）'}</span>
                 {v.forkCount > 0 && <span className="dswb-fft-edit-ver-fork">⑂{v.forkCount}</span>}
               </span>
-              <span className="dswb-fft-edit-ver-tag">{v.isLatest ? '最新 · 主干' : (v.isActive ? '当前查看' : '切换')}</span>
+              <span className="dswb-fft-edit-ver-tag">{v.isActive ? '当前' : v.isLatest ? '切换到最新' : '切换'}</span>
             </button>
           ))}
         </div>
@@ -2445,6 +2523,13 @@ export function installForkFamilyTreeIntegration(ctx, deps = {}) {
   }
   const Shell = createForkFamilyTreeShell(ctx, deps)
   ctx.effect(() => {
+    const invalidateEdits = ({ detail }) => {
+      if (warmCache?.memberIds.has(detail.sessionId)) warmCache = null
+      for (const [key, entry] of warmFamilyLru) {
+        if (entry.memberIds.has(detail.sessionId)) warmFamilyLru.delete(key)
+      }
+    }
+    window.addEventListener(VERSION_CHANGE, invalidateEdits)
     const dispose = ctx.slots.inject(VIEW_SLOT_NAME, () =>
       ctx.slots.register(
         {
@@ -2459,6 +2544,8 @@ export function installForkFamilyTreeIntegration(ctx, deps = {}) {
       ),
     )
     return () => {
+      window.removeEventListener(VERSION_CHANGE, invalidateEdits)
+      warmFamilyLru.clear()
       try { dispose?.() } catch { /* ignore */ }
       cancelWarmTeardown()
       warmCache = null

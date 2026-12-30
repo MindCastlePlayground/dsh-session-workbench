@@ -177,6 +177,25 @@ export function activityViewRows(rows, view) {
     .sort((a, b) => b.sortAt - a.sortAt || a.id.localeCompare(b.id))
 }
 
+// Group before pagination. The most recent matching member places the family.
+export function messageFamilies(all, view) {
+  const parents = new Map(all.filter(r => r.origin !== 'side').map(r => [r.id, r]))
+  const groups = new Map()
+  for (const row of activityViewRows(all, view)) {
+    const key = row.origin === 'side' ? row.parentSession || row.id : row.id
+    let family = groups.get(key)
+    if (!family) {
+      family = { ...row, parent: parents.get(key), children: [] }
+      groups.set(key, family)
+    }
+    if (row.origin === 'side') family.children.push(row)
+    if (row.waiting) family.group = MESSAGE_GROUP.WAITING
+    family.failed ||= row.failed
+    family.unread ||= row.unread
+  }
+  return [...groups.values()]
+}
+
 export function projectActivity(items, byId, statuses, archivedIds, liveTimestamps, options = {}) {
   const counts = new Map()
   const workspaceExtras = new Map()
@@ -201,6 +220,7 @@ export function projectActivity(items, byId, statuses, archivedIds, liveTimestam
     const session = byId[id]
     if (session.origin === 'subagent') continue
     const side = session.origin === 'side'
+    if (side && options?.hiddenSides?.has(id)) continue
     const owner = side && states.has(session.parentId) ? session.parentId : id
     const workspace = workspaceOf.get(owner) ?? workspaceOf.get(id)
     const child = children.get(id)

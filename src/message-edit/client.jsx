@@ -11,6 +11,7 @@
  *   subsequent rows while editing via `data-dswb-edit-dim="1"`.
  */
 
+import { switchEdits, VERSION_CHANGE, publishVersion } from './switch.js'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -554,6 +555,11 @@ function MessageEditController(props) {
   }, [])
 
   useEffect(() => ensureStyleTag(), [])
+  useEffect(() => {
+    const update = event => applyVersionState(event.detail)
+    window.addEventListener(VERSION_CHANGE, update)
+    return () => window.removeEventListener(VERSION_CHANGE, update)
+  }, [applyVersionState])
 
   const fetchState = useCallback(async (sessionId) => {
     if (!sessionId || sessionId !== sessionRef.current) return
@@ -781,6 +787,7 @@ function MessageEditController(props) {
         return
       }
       applyVersionState(data)
+      publishVersion(data)
       setEditing(null)
       setModifiedFiles([])
       setEditAttachments([])
@@ -794,18 +801,12 @@ function MessageEditController(props) {
   const handleSwitchVersion = useCallback(async (branchPointId, targetVersionId) => {
     if (!sid || switching) return
     setSwitching(true)
-    setEditing(null)
     setError(null)
     try {
-      const res = await fetch(`${API_BASE}/switch`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ sessionId: sid, branchPointId, targetVersionId }),
-      })
-      const data = await res.json().catch(() => null)
-      if (res.ok && data && data.ok === true) {
-        applyVersionState(data)
-      }
+      const data = await switchEdits(sid, [{ branchPointId, versionId: targetVersionId }])
+      if (data) setEditing(null)
+    } catch (failure) {
+      setError(failure.message)
     } finally {
       setSwitching(false)
     }
