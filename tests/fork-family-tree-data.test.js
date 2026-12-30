@@ -66,6 +66,7 @@ test('forks follow the selected source version and pre-parsed parents stay compa
   const child = { id: 'fork', parentSession: 'main', inheritedEventCount: 6, events: childEvents }
   const hidden = buildForkFamilyTree([{ id: 'main', events: parentEvents }, child], 'main')
   assert.deepEqual(hidden.root.children, [])
+  assert.deepEqual(hidden.root.ownTurns[0].editHistory.versions.map(v => v.forkCount), [0, 1])
 
   const selectedNew = [...parentEvents, {
     seq: 11,
@@ -75,6 +76,8 @@ test('forks follow the selected source version and pre-parsed parents stay compa
   const visible = buildForkFamilyTree([{ id: 'main', events: selectedNew }, child], 'main')
   assert.equal(visible.root.children.length, 1)
   assert.equal(visible.root.children[0].forkTurn, 1)
+  assert.equal(visible.root.children[0].forkEditVersionIndex, 2)
+  assert.deepEqual(visible.root.ownTurns[0].editHistory.versions.map(v => v.forkCount), [0, 1])
 
   const preParsed = buildForkFamilyTree([
     { id: 'main', turns: [{ turn: 1, startSeq: 0, endSeq: 3 }], inactive: [{ start: 0, end: 3, edits: [{ branchPointId: 'bp', versionId: 'old', index: 1, active: false }] }] },

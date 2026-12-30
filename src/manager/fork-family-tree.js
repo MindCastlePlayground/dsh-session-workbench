@@ -514,6 +514,7 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
 
   // Break any accidental cycles by checking ancestry before linking.
   const childrenMap = new Map()
+  const hiddenForkCounts = new Map()
   const parentOf = new Map()
   for (const s of byId.values()) {
     const p = s.parentSession
@@ -523,7 +524,17 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
     const parent = byId.get(p)
     if (Number.isSafeInteger(s.inheritedEventCount) && s.inheritedEventCount > 0) {
       parent.inactive ??= eventVersions(parent.events)
-      if (editsAt(parent.inactive, s.inheritedEventCount - 1)) continue
+      const inactive = editsAt(parent.inactive, s.inheritedEventCount - 1)
+      if (inactive) {
+        // Keep the count in the version picker without drawing the hidden subtree.
+        const versionId = inactive.at(-1)?.versionId
+        if (versionId) {
+          const counts = hiddenForkCounts.get(p) ?? new Map()
+          counts.set(versionId, (counts.get(versionId) ?? 0) + 1)
+          hiddenForkCounts.set(p, counts)
+        }
+        continue
+      }
     }
     // Verify adding s -> p does not create a cycle.
     let walker = p
@@ -625,15 +636,15 @@ export function buildForkFamilyTree(rawSessions, currentSessionId) {
       .map((kidId) => buildNode(kidId, s, depth + 1))
       .filter(Boolean)
 
-    // Attribute child forks that originated from a superseded edit version.
-    const editForkCounts = new Map()
+    // Visible children belong to the selected version, which may not be the newest.
+    const editForkCounts = hiddenForkCounts.get(id) ?? new Map()
     for (const kid of rawKids) {
       if (!Number.isSafeInteger(kid.inheritedEventCount) || kid.inheritedEventCount <= 0) continue
       const atSeq = kid.inheritedEventCount - 1
       for (const t of ownTurns) {
         if (!t.editHistory?.versions?.length) continue
         for (const v of t.editHistory.versions) {
-          if (v.isLatest) continue
+          if (!v.isActive) continue
           const hit = Array.isArray(v.segments) && v.segments.some((sg) => atSeq >= sg.start && atSeq <= (sg.end ?? Infinity))
           if (hit) {
             kid.forkEditVersionId = v.id

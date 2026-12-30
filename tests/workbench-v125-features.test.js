@@ -73,7 +73,7 @@ test('Item 1: resolveForkTurn binary search resolves exact and between-turn cuts
   assert.equal(resolveForkTurn(turns, 19), 3)
 })
 
-test('Item 2: edit/resend keeps continuous logical turns, main trunk uses latest version, and old versions + forks stay attached', () => {
+test('Item 2: edit/resend keeps logical turns continuous, counts hidden forks and restores them on selection', () => {
   const events = [
     // Turn 1
     { seq: 0, type: 'turn/start', data: { turn: 1 }, time: 100 },
@@ -135,7 +135,18 @@ test('Item 2: edit/resend keeps continuous logical turns, main trunk uses latest
   ], 'parent')
   const t2 = tree.root.ownTurns[1]
   assert.equal(t2.editHistory.versions[0].forkCount, 1)
-  assert.equal(tree.root.children[0].forkEditVersionIndex, 1)
+  assert.deepEqual(tree.root.children, [])
+  assert.equal(tree.stats.sessionCount, 1)
+  const switched = buildForkFamilyTree([
+    { id: 'parent', events: [...events, {
+      seq: 13, type: 'hook/invoked', time: 600,
+      data: { source: EDIT_EVENT_SOURCE, op: 'switch', branchPointId: 'bp:3', toVersionId: 'v:3:0', closedTailEnd: 12, newTailStart: 14 },
+    }] },
+    { id: 'child', parentSession: 'parent', inheritedEventCount: 6, events: childEvents },
+  ], 'parent')
+  assert.equal(switched.root.ownTurns[1].preview, '旧版本 v1 提问')
+  assert.equal(switched.root.ownTurns[1].editHistory.versions[0].forkCount, 1)
+  assert.deepEqual(switched.root.children.map(c => [c.id, c.forkEditVersionIndex]), [['child', 1]])
 })
 
 test('Item 3: Goal mode turns merge into the triggering turn node and do not break resolveTurnStartSeq', () => {
